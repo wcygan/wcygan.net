@@ -79,6 +79,39 @@ test("a battery saver, or a screen that is slower than 60 Hz, costs no detail", 
   }
 });
 
+test("an iPhone that saves its battery keeps all the detail", () => {
+  const ladder = rungs(2.25, 1, 4, 1, true),
+    /** Pictures come every `each` ms however quickly they are drawn. Returns the lowest step, and how often one was timed. */
+    play = (each: number, cost: number) => {
+      const p = new Pace();
+      let lowest = 0,
+        timed = 0;
+      for (let t = 0, i = 0; t < 60_000; t += each, i++) {
+        p.next(each + ((i % 3) - 1) * 0.4, ladder.length - 1, () => {
+          timed++;
+          return cost;
+        });
+        lowest = Math.max(lowest, p.step);
+      }
+      return [lowest, timed];
+    };
+  for (const each of [33.3, 42, 50]) expect(play(each, 12)).toEqual([0, 1]);
+  expect(play(42, 20)).toEqual([0, 1]);
+});
+
+test("a drawing that is just too slow for the screen still loses detail", () => {
+  // It needs 19 ms, so the screen shows it only every second turn. A little less detail brings all turns back.
+  const p = new Pace(),
+    ms = () => 19 * 0.8 ** p.step;
+  for (let t = 0; t < 3_000; t += 16.7)
+    p.next(Math.ceil(ms() / 16.7) * 16.7, LAST, ms);
+  expect(p.step).toBe(1);
+});
+
+test("even the least detail is not a blur on a phone", () => {
+  expect(rungs(2.25, 1, 4, 1, true).at(-1)![0]).toBeGreaterThan(0.95);
+});
+
 test("a fast screen gets every one of its turns, if none are missed", () => {
   expect(
     [60, 75, 90, 100, 120, 144, 165, 240].map((rate) =>

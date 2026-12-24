@@ -94,7 +94,8 @@ The first version took ten seconds on an iPhone, because the phone was preparing
   the start. Behind the shore, one card shows a whole stand of trees.
 - On screens with fine dots, the picture is drawn at three quarters of the canvas
   in each direction, with four samples per pixel. The finish sharpens it, and nobody
-  can tell the difference.
+  can tell the difference. The canvas has up to three dots per CSS pixel on phones,
+  and up to two on computers.
 - Colors are kept as a root of the amount of light (`kept` and `opened` in
   `draw/light.ts`), so eight bits are enough, and a little grain hides the steps.
 - What moves is written into one buffer for each kind of thing. Copies that nobody
@@ -125,7 +126,11 @@ bar at the top from the page.
 | frame time  | The median and the longest time from one picture to the next, over the last 5 seconds. It is not the time that drawing takes, so it is never below what the screen allows |
 | late frames | Pictures that took more than one and a half times as long as wanted, over the last 5 seconds and since the film started                                                   |
 | quality     | The place on the ladder in `scene/pace.ts`, and the row of `LEVELS` in `scene/index.ts`. 1 is the most detail. Phones begin with scenery 2                                |
-| resolution  | The size of the picture in pixels, and pixels per CSS pixel. At most 2                                                                                                    |
+| resolution  | The size of the picture in pixels, and pixels per CSS pixel. At most 2.25 on phones, 2 elsewhere                                                                          |
+
+When pictures come late, the film first times one drawing. If that is quick, then
+something else sets the pace, and the detail stays. In Low Power Mode, Safari
+showed 24 pictures a second on an iPhone, whatever was drawn.
 
 `readings.ts` does the sums and `time.ts` shows them.
 
