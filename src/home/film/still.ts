@@ -46,7 +46,8 @@ export function choose(stills: Still[]): Chosen {
   const key = "bay-view-openings",
     places = stills.length / 2,
     seed = new URLSearchParams(location.search).get("seed");
-  let n = Number(seed) || 0;
+  // Whatever the address says, this has to be the number of a still.
+  let n = Math.abs(Math.trunc(Number(seed) % stills.length)) || 0;
   if (!seed) {
     // The places this tab saw last don't come again until half of them have been seen, so reloading always shows something else.
     let seen: number[] = [];

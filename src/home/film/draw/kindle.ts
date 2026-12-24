@@ -148,6 +148,7 @@ export function tryOut(
   gl.viewport(0, 0, 4, 4);
   gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, 2);
   gl.getError(); // waits until it is done
+  gl.enable(gl.DEPTH_TEST); // the film leaves it on, and this may be the film's own canvas
   gl.bindVertexArray(null);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }

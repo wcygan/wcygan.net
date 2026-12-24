@@ -113,6 +113,10 @@ test("no visit begins where one of the last eight did, unless the address asks f
     ["0", 0],
     ["7", 7],
     ["39", 7],
+    ["-1", 1],
+    ["1.5", 1],
+    ["Infinity", 0],
+    ["bay", 0],
   ] as const)
     expect(alone(choose, tab(`?seed=${seed}`))(STILLS).n).toBe(n);
   // Without its still, the picture falls back to the still's own address.

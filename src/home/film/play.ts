@@ -110,7 +110,10 @@ export class Film {
         seed = new URLSearchParams(location.search).get("seed");
       canvas.tabIndex = 0;
       canvas.setAttribute("role", "img");
-      canvas.setAttribute("aria-label", `${bay.ariaLabel}. ${HELP}`);
+      canvas.setAttribute(
+        "aria-label",
+        `${bay.getAttribute("aria-label")}. ${HELP}`,
+      );
       const scene = await start({
         kindled: lit,
         shaders: window.bayShaders!,

@@ -55,8 +55,15 @@ function run(
         );
     },
     rest = (window.bayPage = (run) => {
-      if (!run) fetchSoon(page);
-      else if (page[0]) void load(page[0]);
+      if (!page[0]) return;
+      const early = document.readyState === "loading";
+      if (!run || early) fetchSoon(page);
+      if (!run) return;
+      const go = () => void load(page[0]);
+      // React can't take over a page of which only the beginning has arrived.
+      if (early)
+        document.addEventListener("DOMContentLoaded", go, { once: true });
+      else go();
     });
   if (waits) {
     rest(true);

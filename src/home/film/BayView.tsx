@@ -37,6 +37,19 @@ const BEFORE: State = {
   follow: "baja",
   things: [],
 };
+/** Asks for the film's code up to four times. `load/insist.ts` does the same for its data, but sharing that would make the film wait for React's files. */
+async function fetchFilm(pauses = [400, 1_500, 4_000]) {
+  for (const pause of pauses)
+    try {
+      return await import("./play");
+    } catch {
+      await new Promise<unknown>((go) => {
+        if (navigator.onLine) setTimeout(go, pause);
+        else addEventListener("online", go, { once: true });
+      });
+    }
+  return import("./play");
+}
 /** Only the build writes it. When React arrives, it has already run. */
 const script = createIsomorphicFn()
   .server(stillScript)
@@ -87,7 +100,7 @@ export function BayView({
 
   const begin = (asked: boolean) => {
     setResting(false);
-    import("./play")
+    fetchFilm()
       .then(({ play }) => play(asked))
       .then(setFilm, () => setLost(true));
   };

@@ -92,6 +92,11 @@ export function homeFilmPlugin(): Plugin {
       film = [...needs(play.fileName)].map(address);
       page = [...needs(home.fileName, needs(start.fileName))].map(address);
       worker = address(makers.fileName);
+      const shared = film.filter((file) => page.includes(file));
+      if (shared.length)
+        this.error(
+          `The film would wait for the page's own code in ${shared.join(", ")}. Don't import from the film into a component`,
+        );
 
       const kept = new Set([makers.fileName]);
       for (const name of [
