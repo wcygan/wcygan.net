@@ -187,7 +187,7 @@ function WritingLink() {
   return (
     <Link
       className="post-back-link"
-      to="/"
+      to="/writing"
       hash="writing"
       hashScrollIntoView={false}
       onClick={(event) => {
@@ -204,7 +204,7 @@ function WritingLink() {
 
         event.preventDefault();
         void navigate({
-          to: "/",
+          to: "/writing",
           hash: "writing",
           hashScrollIntoView: false,
         }).then(() => {

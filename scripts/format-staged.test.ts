@@ -5,8 +5,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 let directory: string;
 const script = resolve("scripts/format-staged.mjs");
+/**
+ * The commit hook runs these tests, and there git names the repository in its own
+ * variables. With those, `git init` would change that repository's settings.
+ */
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+);
 const git = (...args: string[]) =>
-  spawnSync("git", args, { cwd: directory, encoding: "utf8" });
+  spawnSync("git", args, { cwd: directory, env, encoding: "utf8" });
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "staged-format-test-"));
   git("init", "-q");
@@ -21,7 +28,7 @@ async function run(exitCode = 0) {
   );
   return spawnSync(process.execPath, [script], {
     cwd: directory,
-    env: { ...process.env, PATH: `${directory}/bin:${process.env.PATH}` },
+    env: { ...env, PATH: `${directory}/bin:${env.PATH}` },
     encoding: "utf8",
   });
 }

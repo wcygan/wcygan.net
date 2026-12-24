@@ -1,0 +1,62 @@
+/** The shader of trees: their pictures on upright cards, the few that are drawn whole, and the painting of those pictures at the start. */
+import { AS, CELL, KINDS, SIDES, STRIP } from "./codes";
+import { AIR, GUST, HEAD, SCREEN } from "./light";
+
+/** The part of a tree's own space that its picture covers: x from -0.62 to 0.62, y from -0.05 to 1.05. It is seen from a little above. */
+const HALF = 0.62,
+  LOW = -0.05,
+  TALL = 1.1,
+  TILT = 0.13;
+
+export const vertex = /* glsl */ `${HEAD}
+  // A corner: its place from -0.5 to 0.5 of the crown's width and 0 to 1 of its height, its place in the picture of leaves, and sunlight, skylight, tone, and 1 for leaves.
+  layout(location = 0) in vec3 aAt; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aLight;
+  // A tree: x, height of the ground, z, height; width, kind, tint, how much of it shows (2 and more: drawn whole); and the height at which the sun clears what stands sunward.
+  layout(location = 3) in vec4 iPlace; layout(location = 4) in vec4 iShape; layout(location = 5) in float iClear;
+  uniform vec4 uClip[4]; uniform vec3 uEye, uFrom; uniform float uTime, uPass; uniform int uAs; ${GUST}
+  out vec3 vWorld, vSides, vTint; out vec2 vUv; out vec4 vLight;
+  void main() {
+    vUv = aUv; vLight = aLight; vSides = vTint = vWorld = vec3(0.0);
+    if (uAs == ${AS.painting}) {
+      float side = float(gl_InstanceID), a = (uFrom.x + side) / ${SIDES}.0 * 6.2831853; vec2 from = vec2(sin(a), cos(a)); float x = dot(aAt.xz, vec2(from.y, -from.x)), z = dot(aAt.xz, from) * uFrom.y;
+      gl_Position = vec4((x / ${HALF} + side * 2.0 + 1.0) / ${STRIP}.0 - 1.0, (aAt.y * ${Math.cos(TILT).toFixed(4)} - z * ${Math.sin(TILT).toFixed(4)} - ${(LOW + TALL / 2).toFixed(3)}) / ${(TALL / 2).toFixed(3)}, -z * .8 - aAt.y * .1, 1.0); return;
+    }
+    vec3 k = aAt * vec3(iShape.x, iPlace.w, iShape.x), g = gustAt(iPlace.xz); float up = aAt.y, beat = uTime * 1.25 + iPlace.x * .13 + iPlace.z * .07;
+    if (uAs == ${AS.card}) {
+      vec2 to = normalize(uEye.xz - iPlace.xz); float turn = atan(to.x, to.y) / 6.2831853 * ${SIDES}.0, first = floor(turn); up = aAt.y * ${TALL.toFixed(2)} + ${LOW.toFixed(2)};
+      k = vec3(to.y * aAt.x * ${HALF} * iShape.x, up * iPlace.w, -to.x * aAt.x * ${HALF} * iShape.x); vUv = vec2(aAt.x * .5 + .5, aAt.y + iShape.y);
+      vSides = vec3(mod(first, ${SIDES}.0), mod(first + 1.0, ${SIDES}.0), smoothstep(.22, .78, turn - first));
+    } else k += aLight.a * (.03 + .12 * min(g.z, 1.0)) * sin(vec3(5.1, 4.3, 4.7) * uTime * .8 + floor(aAt.yzx * 14.0) * 2.4 + iPlace.xzx);
+    up = max(up, 0.0); k.xz += (vec2(.10, -.04) * (.6 + .5 * sin(beat)) + g.xy * (.8 + .3 * sin(beat * 2.7))) * up * up;
+    vWorld = iPlace.xyz + k; vTint = vec3(iShape.z, mod(iShape.w, 2.0), iClear); vec4 w = vec4(vWorld, 1.0); gl_Position = vec4(dot(uClip[0], w), dot(uClip[1], w), dot(uClip[2], w), dot(uClip[3], w));
+    if (uAs == ${AS.card} && uPass < .5 && iShape.w > 1.99) gl_Position = vec4(0.0, 0.0, -9.0, 1.0); // drawn whole instead
+  }`;
+
+export const fragment = /* glsl */ `${HEAD}
+  ${AIR} ${SCREEN} uniform sampler2D uPicture, uLeaves, uNoise; uniform float uPass; uniform int uAs;
+  in vec3 vWorld, vSides, vTint; in vec2 vUv; in vec4 vLight; out vec4 color;
+  /** Coverage of a pixel at the edge of a leaf. */
+  float edge(float a) { return clamp((a - .45) / max(fwidth(a), .02) + .5, 0.0, 1.0); }
+  /** Color from sunlight, skylight and how light the leaf is; bark has none. The tint runs from bluish to golden green. */
+  vec3 leafy(vec3 f, float lit) {
+    vec3 leaf = mix(vec3(.026, .064, .017), vec3(.098, .165, .034), clamp((f.b - .25) / .75, 0.0, 1.0)) * mix(vec3(.74, .84, .92), vec3(1.24, 1.08, .84), vTint.x) * 1.24;
+    // The last part is sunlight that shines through thin leaves.
+    return mix(vec3(.115, .092, .070), leaf, smoothstep(.06, .2, f.b)) * (f.r * lit * SUNLIGHT * 1.5 + f.g * SKYLIGHT * vec3(1.05, 1.15, .92)) + leaf * f.r * lit * vec3(.95, .72, .02);
+  }
+  void main() {
+    vec3 f; float a;
+    if (uAs == ${AS.card}) {
+      // Leaves stir: the picture is pushed about by less than the size of a leaf.
+      vec2 at = vUv + (texture(uNoise, vWorld.xy * .21 + vWorld.z * .13 + uTime * vec2(.11, .07)).gb - .5) * .026 * (1.0 - smoothstep(150.0, 500.0, length(vWorld - uEye))), px = fwidth(vUv) * ${CELL}.0;
+      vec4 seen = mix(texture(uPicture, vec2(vSides.x + at.x, at.y) / vec2(${SIDES}.0, ${KINDS}.0)), texture(uPicture, vec2(vSides.y + at.x, at.y) / vec2(${SIDES}.0, ${KINDS}.0)), vSides.z);
+      a = seen.a * (1.0 + max(0.0, log2(max(px.x, px.y))) * .22); if (uPass < .5) a = edge(a) * vTint.y; else a = step(.45, a);
+      f = seen.rgb / max(seen.a, .02); f.rg *= f.rg;
+    } else {
+      vec2 l = texture(uLeaves, vUv).rg, px = fwidth(vUv) * 1024.0; bool bark = vLight.a < .5; if (bark) l = vec2(1.0);
+      float bright = .5 + .5 * l.r; f = vec3(vLight.rg * bright, bark ? 0.0 : .25 + .75 * clamp(vLight.b * .8 + l.r * .55 - .22, 0.0, 1.0));
+      a = bark ? 1.0 : uAs == ${AS.whole} ? edge(l.g * (1.0 + max(0.0, log2(max(px.x, px.y))) * .3)) : step(.42, l.g); if (uAs == ${AS.whole}) a *= vTint.y;
+    }
+    if (a < .06) discard;
+    if (uAs == ${AS.painting}) { color = vec4(sqrt(f.rg), f.b, 1.0); return; }
+    vec3 c = hazed(leafy(f, smoothstep(-1.5, 2.5, vWorld.y - vTint.z)), vWorld); color = vec4(uPass < .5 ? onScreen(c) : c, a);
+  }`;

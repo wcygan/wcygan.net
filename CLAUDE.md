@@ -190,8 +190,40 @@ spacing.
 
 The site name always links home. The homepage owns the only page `h1`; article
 pages reserve `h1` for the article title and use the compact identity variant.
-There is no `/posts` index: the homepage writing list is the index. The IndieWeb
-Webring footer closes every route, including the homepage.
+There is no `/posts` index: the writing list at `/writing` is the index. The
+IndieWeb Webring footer closes every route. On the film at `/` it is in the menu.
+
+## The film at `/`, and the homepage at `/writing`
+
+The first page of the site is a film of an evening on Williams Bay, drawn live,
+with the name and five links on top of it. The page that used to be there, with
+the full identity hero and the writing list, is now `/writing`. Everything that
+this guide says about the homepage, its hero, its scale and its composition is
+about `/writing`, which remains the visual reference for the pages people read.
+That includes the `/` in the list of routes under "Visual validation matrix".
+
+- `src/home/HomePage.tsx` and `home.css` hold the name, the links and the menu.
+  While the camera is high above the bay, the links lie in a row in the sky, and
+  pointing at one holds the camera there. When it dives, they fold into the menu
+  button at the top right. Hovering opens the menu until the pointer leaves, and a
+  click keeps it open.
+- `src/home/film/` is the film. Its README explains the parts, and the rules that
+  keep its start quick. The scripts that make its data, its stills and the models
+  of the icons are in another project, `baja-boat-236`.
+- `src/home/icons/` draws the five moving icons with one small shader, after the
+  film has started. `*.webp` are stills of their first moment, for the time before
+  that, reduced motion, and browsers that can't draw them.
+- Starting fast matters most. `src/home/film/first.ts` writes scripts into the
+  page's HTML that begin with the shaders and the data before any other code has
+  arrived. For the same reason `/` loads neither `app.css` nor web fonts, and
+  links between it and other pages load a new document. Compare the start before
+  and after any change, on a phone if possible: `/?time` shows how long each step
+  took.
+- The credit for OpenStreetMap is required. It is at the bottom left at first,
+  and in the menu later.
+- After a visual change, check the overview, the dive, and the menu with a mouse,
+  the keyboard and touch. Under reduced motion there must be only a still with a
+  Play button. `/?seed=7`, or any other number, always shows the same visit.
 
 ## Homepage hero and identity
 
@@ -247,8 +279,8 @@ pages remain quiet and editorial.
 The compact variant is the only shared article header: a small Inter name/role
 line followed by the five text links. It does not render the Canvas wordmark or
 model media. Article pages place a visible 44px `← Writing` link before the post
-title and after its content. It returns to and focuses the homepage Writing
-section while browser Back and Forward preserve reading positions. Keep the
+title and after its content. It returns to and focuses the Writing section of
+`/writing` while browser Back and Forward preserve reading positions. Keep the
 page `h1` exclusively for the article title.
 
 ## Homepage composition

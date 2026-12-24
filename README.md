@@ -31,7 +31,7 @@ helpers are executed via `uv run`.
 ## Create a new post
 
 Drop a new `.mdx` file into `src/posts/` with YAML frontmatter (`title`, `date`,
-`description`, `tags`). It will appear automatically on the homepage.
+`description`, `tags`). It will appear automatically at `/writing`.
 
 ## Download Resume
 
