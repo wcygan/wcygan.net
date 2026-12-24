@@ -202,6 +202,9 @@ this guide says about the homepage, its hero, its scale and its composition is
 about `/writing`, which remains the visual reference for the pages people read.
 That includes the `/` in the list of routes under "Visual validation matrix".
 
+Load the repository's `$wcygan-home-film` skill before changing or debugging any
+of this.
+
 - `src/home/HomePage.tsx` and `home.css` hold the name, the links and the menu.
   While the camera is high above the bay, the links lie in a row in the sky, and
   pointing at one holds the camera there. When it dives, they fold into the menu

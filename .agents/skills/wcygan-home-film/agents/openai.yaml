@@ -1,0 +1,4 @@
+interface:
+  display_name: "Home Page Film"
+  short_description: "Change the Williams Bay film on the home page"
+  default_prompt: "Use $wcygan-home-film to change or debug the film, links or menu on the first page of wcygan.net."
