@@ -1,6 +1,7 @@
 /** Everyone in the picture: one jointed figure, drawn many times in one batch with its own pose and clothes. */
 import { MADE, ON } from "../draw/codes";
-import { PLACED, type Live, type Painter, type Solid } from "../draw/painter";
+import type { Live, Painter, Solid } from "../draw/painter";
+import { PLACED } from "../draw/uses";
 import type { View } from "../draw/view";
 import { Shape, clamp, join, type Mesh } from "./kit";
 import * as THREE from "./math";
@@ -34,6 +35,8 @@ export interface Person {
   joints: Float32Array;
   look: Uint32Array;
   hidden: boolean;
+  /** Moves in every picture, even where nobody sees it. */
+  always?: boolean;
   /** Seconds left of waving at the pointer, and whether it is still close. */
   hello?: number;
   met?: boolean;
@@ -113,68 +116,91 @@ export function person(
 
 // ---- Poses
 
-const set = (p: Person, v: Partial<Record<keyof typeof J, number>>) => {
-  for (const k in v) p.joints[J[k as keyof typeof J]] = v[k as keyof typeof J]!;
-};
+/** All joints at once, in the order of J. A list of numbers would leave behind something to clean up for every person in every picture. */
+export function pose(
+  { joints: j }: Person,
+  armL: number,
+  outL: number,
+  elbowL: number,
+  lean: number,
+  armR: number,
+  outR: number,
+  elbowR: number,
+  turn: number,
+  hipL: number,
+  kneeL: number,
+  hipR: number,
+  kneeR: number,
+) {
+  j[0] = armL;
+  j[1] = outL;
+  j[2] = elbowL;
+  j[3] = lean;
+  j[4] = armR;
+  j[5] = outR;
+  j[6] = elbowR;
+  j[7] = turn;
+  j[8] = hipL;
+  j[9] = kneeL;
+  j[10] = hipR;
+  j[11] = kneeR;
+}
 
 export function stand(p: Person, t = 0, seed = 0) {
-  const s = Math.sin(t * 0.9 + seed) * 0.03;
-  set(p, {
-    armL: 0.06 + s,
-    outL: 0.1,
-    elbowL: 0.18,
-    armR: 0.06 - s,
-    outR: 0.1,
-    elbowR: 0.18,
-    lean: 0,
-    turn: Math.sin(t * 0.31 + seed * 3) * 0.5,
-    hipL: 0.02,
-    kneeL: 0.04,
-    hipR: -0.02,
-    kneeR: 0.04,
-  });
+  const s = Math.sin(t * 0.9 + seed) * 0.03,
+    turn = Math.sin(t * 0.31 + seed * 3) * 0.5;
+  pose(
+    p,
+    0.06 + s,
+    0.1,
+    0.18,
+    0,
+    0.06 - s,
+    0.1,
+    0.18,
+    turn,
+    0.02,
+    0.04,
+    -0.02,
+    0.04,
+  );
 }
 /** `phase` advances by one full turn every two steps. `run` goes from a stroll (0) to a sprint (1). */
 export function stride(p: Person, phase: number, run = 0) {
   const s = Math.sin(phase),
     c = Math.cos(phase),
     hip = 0.42 + run * 0.5,
-    knee = 0.6 + run * 0.95;
-  set(p, {
-    hipL: s * hip + run * 0.22,
-    kneeL: 0.1 + run * 0.25 + Math.max(0, c) * knee,
-    hipR: -s * hip + run * 0.22,
-    kneeR: 0.1 + run * 0.25 + Math.max(0, -c) * knee,
-    armL: -s * (0.38 + run * 0.75),
-    elbowL: 0.22 + run * 1.2,
-    outL: 0.08,
-    armR: s * (0.38 + run * 0.75),
-    elbowR: 0.22 + run * 1.2,
-    outR: 0.08,
-    lean: 0.03 + run * 0.2,
-    turn: 0,
-  });
+    knee = 0.6 + run * 0.95,
+    arm = s * (0.38 + run * 0.75),
+    elbow = 0.22 + run * 1.2,
+    bend = 0.1 + run * 0.25;
+  pose(
+    p,
+    -arm,
+    0.08,
+    elbow,
+    0.03 + run * 0.2,
+    arm,
+    0.08,
+    elbow,
+    0,
+    s * hip + run * 0.22,
+    bend + Math.max(0, c) * knee,
+    -s * hip + run * 0.22,
+    bend + Math.max(0, -c) * knee,
+  );
 }
 export function sit(p: Person, knees = 1.45, back = 0.12) {
-  set(p, {
-    hipL: 1.5,
-    kneeL: knees,
-    hipR: 1.46,
-    kneeR: knees,
-    lean: -back,
-    armL: 0.5,
-    elbowL: 0.75,
-    outL: 0.12,
-    armR: 0.45,
-    elbowR: 0.8,
-    outR: 0.12,
-    turn: 0,
-  });
+  pose(p, 0.5, 0.12, 0.75, -back, 0.45, 0.12, 0.8, 0, 1.5, knees, 1.46, knees);
 }
-export function wave(p: Person, t: number, both = false) {
-  set(p, { armR: 0.1, outR: 2.5 + Math.sin(t * 9) * 0.28, elbowR: 0.25 });
-  if (both)
-    set(p, { armL: 0.1, outL: 2.5 + Math.sin(t * 9 + 1) * 0.28, elbowL: 0.25 });
+export function wave({ joints: j }: Person, t: number, both = false) {
+  j[J.armR] = 0.1;
+  j[J.outR] = 2.5 + Math.sin(t * 9) * 0.28;
+  j[J.elbowR] = 0.25;
+  if (!both) return;
+  j[J.armL] = 0.1;
+  j[J.outL] = 2.5 + Math.sin(t * 9 + 1) * 0.28;
+  j[J.elbowL] = 0.25;
 }
 /** Raise an arm to the pointer and lower it again, on top of whatever the person is doing. */
 function greet(p: Person, t: number) {
@@ -185,15 +211,12 @@ function greet(p: Person, t: number) {
 }
 const HELLO = 2.2;
 /** Hands on a wheel. */
-export function steer(p: Person) {
-  set(p, {
-    armL: 0.95,
-    elbowL: 0.55,
-    outL: 0.1,
-    armR: 1.0,
-    elbowR: 0.5,
-    outR: 0.1,
-  });
+export function steer({ joints: j }: Person) {
+  j[J.armL] = 0.95;
+  j[J.outL] = j[J.outR] = 0.1;
+  j[J.elbowL] = 0.55;
+  j[J.armR] = 1;
+  j[J.elbowR] = 0.5;
 }
 
 const UPPER = 0.282,
@@ -275,10 +298,10 @@ export function figure(fine: boolean): Mesh {
     limb = fine ? 6 : 3;
   let now = 0;
   const part = (id: number, draw: (s: Shape) => void) => {
-    const s = new Shape();
+    const s = new Shape(0.2);
     now = id;
     draw(s);
-    parts.push(s.mesh(MADE.person, 0.2));
+    parts.push(s.mesh(MADE.person));
   };
   const slot = (id: number) => (id << 16) | (now << 8);
   const rings = (s: Shape, list: number[][], id: number) => {
@@ -495,8 +518,13 @@ const SPAN = PLACED / 4,
   NEAR = 0,
   FAR = 1;
 
+/** Most people are out of sight, and move only in one of this many pictures. By the time they come into view they are where they should be. */
+const REST = 8;
+
 export class Crowd {
   readonly people: Person[] = [];
+  /** Which of those who rest move now, or everyone. */
+  private turn = -1;
   private readonly batches: { solid: Solid; places: Live; n: number }[];
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
@@ -541,11 +569,18 @@ export class Crowd {
     height = 800,
   ) {
     for (const b of this.batches) b.n = 0;
-    const { m, q, e, v, s, at } = this,
+    const { m, q, e, v, s, at, people, turn } = this,
       eye = camera.position;
-    for (const p of this.people) {
-      p.act?.(p, t, dt);
-      if (p.hidden) continue;
+    this.turn = (turn + 1) % REST;
+    for (let i = 0; i < people.length; i++) {
+      const p = people[i];
+      v.set(p.x, p.y, p.z);
+      if (p.on) v.applyMatrix4(p.on.matrixWorld);
+      const near =
+        pixelsPerMetreAtOne / v.distanceTo(eye) > 1.2 &&
+        view.sees(v.x, v.y + 0.8, v.z, 4);
+      if (near || p.always || turn < 0 || i % REST === turn) p.act?.(p, t, dt);
+      if (p.hidden || !near) continue;
       if (p.hello) {
         p.hello = Math.max(0, p.hello - dt);
         if (p.act) greet(p, t);

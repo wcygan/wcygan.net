@@ -1,6 +1,6 @@
 /** The summer breeze, plus the gusts a moving pointer sends across the water. */
 import { GUSTS } from "../draw/codes";
-import { WIND } from "../draw/light";
+import { WIND } from "../draw/sun";
 
 /** The breeze comes from the west-southwest, as it often does here in summer. */
 export const WIND_FROM = (250 * Math.PI) / 180;

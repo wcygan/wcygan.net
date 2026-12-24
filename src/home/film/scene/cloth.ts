@@ -115,7 +115,7 @@ export class Cloth {
           const x = uy * vz - uz * vy,
             y = uz * vx - ux * vz,
             z = ux * vy - uy * vx,
-            l = 32767 / (Math.hypot(x, y, z) || 1);
+            l = 32767 / (Math.sqrt(x * x + y * y + z * z) || 1);
           N[16 * k + 6] = x * l;
           N[16 * k + 7] = y * l;
           N[16 * k + 8] = z * l;

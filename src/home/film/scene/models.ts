@@ -1,6 +1,11 @@
 /** Every shape that comes in copies, ready for the graphics card. Making them takes a while, so it is done away from the page. */
 import { MADE } from "../draw/codes";
-import type { Boat, Part } from "../pack/boat";
+import {
+  STEP,
+  type boat,
+  type lite as readLite,
+  type Part,
+} from "../pack/boat";
 import * as shapes from "./boats";
 import type { Model, Seat } from "./boats";
 import { Shape, order, type Mesh, type V3 } from "./kit";
@@ -107,68 +112,71 @@ export function makeModels(): Models {
   return { made, people: [figure(true), figure(false)] };
 }
 
-/** The photo-based Baja: its body, its glass, a much simpler copy of it all, and two parts that turn, each drawn around its own middle. */
+/** The photo-based Baja from afar: a much simpler copy of it all. It comes quickly, and with it where two parts turn. */
+export interface Lite {
+  lite: Mesh;
+  propellerAt: V3;
+  wheelAt: V3;
+  /** The line the steering wheel turns around. */ axis: V3;
+}
+/** The same boat up close: its body, its glass, and what turns, each drawn around its own middle. */
 export interface Baja {
   body: Mesh;
   glass: Mesh;
-  lite: Mesh;
   propeller: Mesh;
   wheel: Mesh;
-  /** Where those middles are. */ propellerAt: V3;
-  wheelAt: V3;
-  /** The line the steering wheel turns around. */ axis: V3;
 }
 /** The model floats this much too high. */
 const SINK = 0.46;
 
-export function makeBaja({ step, hub, axis, parts }: Boat): Baja {
-  const mesh = (
-    { pos, facing, color, index }: Part,
-    made: number,
-    [x, y, z]: V3,
-  ): Mesh => {
-    const n = pos.length / 4,
-      corners = new ArrayBuffer(32 * n),
-      F = new Float32Array(corners),
-      S = new Int16Array(corners),
-      B = new Uint8Array(corners);
-    let reach = 0;
-    for (let i = 0; i < n; i++) {
-      const a = (F[8 * i] = pos[4 * i] * step - x),
-        b = (F[8 * i + 1] = pos[4 * i + 1] * step - y),
-        c = (F[8 * i + 2] = pos[4 * i + 2] * step - z);
-      reach = Math.max(reach, a * a + b * b + c * c);
-      for (let k = 0; k < 3; k++) {
-        S[16 * i + 6 + k] = facing[4 * i + k] * 258;
-        B[32 * i + 20 + k] = color[4 * i + k];
-      }
-      S[16 * i + 9] = made * 258;
-      B[32 * i + 23] = 255;
+function hull(
+  { pos, facing, color, index }: Part,
+  made: number = MADE.baja,
+  sink = SINK,
+): Mesh {
+  const n = pos.length / 4,
+    corners = new ArrayBuffer(32 * n),
+    F = new Float32Array(corners),
+    S = new Int16Array(corners),
+    B = new Uint8Array(corners);
+  let reach = 0;
+  for (let i = 0; i < n; i++) {
+    const a = (F[8 * i] = pos[4 * i] * STEP),
+      b = (F[8 * i + 1] = pos[4 * i + 1] * STEP - sink),
+      c = (F[8 * i + 2] = pos[4 * i + 2] * STEP);
+    reach = Math.max(reach, a * a + b * b + c * c);
+    for (let k = 0; k < 3; k++) {
+      S[16 * i + 6 + k] = facing[4 * i + k] * 258;
+      B[32 * i + 20 + k] = color[4 * i + k];
     }
-    return { corners, index: order(index, n), reach: Math.sqrt(reach) };
-  };
-  const low = [1e9, 1e9, 1e9],
-    high = [-1e9, -1e9, -1e9];
-  {
-    const { pos } = parts.propeller;
-    for (let i = 0; i < pos.length; i++)
-      if (i % 4 < 3) {
-        low[i % 4] = Math.min(low[i % 4], pos[i]);
-        high[i % 4] = Math.max(high[i % 4], pos[i]);
-      }
+    S[16 * i + 9] = made * 258;
+    B[32 * i + 23] = 255;
   }
-  const middle = low.map((v, i) => ((v + high[i]) / 2) * step) as unknown as V3,
-    at = ([x, y, z]: V3): V3 => [x, y - SINK, z],
-    hull: V3 = [0, SINK, 0],
+  return { corners, index: order(index, n), reach: Math.sqrt(reach) };
+}
+export function makeLite({
+  lite,
+  screw,
+  hub,
+  axis,
+}: ReturnType<typeof readLite>): Lite {
+  const at = ([x, y, z]: V3): V3 => [x, y - SINK, z],
     ahead = axis[2] < 0 ? -1 : 1;
   return {
-    body: mesh(parts.body, MADE.baja, hull),
-    glass: mesh(parts.glass, MADE.glass, hull),
-    lite: mesh(parts.lite, MADE.baja, hull),
-    propeller: mesh(parts.propeller, MADE.baja, middle),
-    wheel: mesh(parts.wheel, MADE.baja, hub),
-    propellerAt: at(middle),
+    lite: hull(lite),
+    propellerAt: at(screw),
     wheelAt: at(hub),
     axis: axis.map((v) => v * ahead) as unknown as V3,
   };
 }
+export const makeBaja = ({
+  body,
+  glass,
+  propeller,
+  wheel,
+}: ReturnType<typeof boat>): Baja => ({
+  body: hull(body),
+  glass: hull(glass, MADE.glass),
+  propeller: hull(propeller, MADE.baja, 0),
+  wheel: hull(wheel, MADE.baja, 0),
+});

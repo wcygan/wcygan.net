@@ -42,8 +42,8 @@ export interface Bay extends LandInfo {
   shoreFar: Shoreline;
   /** x, z, yaw, half length, half width, height of the ground, and above it of the eaves and the ridge; the roof's red, green and blue, and a number for the walls. */
   houses: number[];
-  /** x, height of the ground, z, height of the tree, and a tint from 0 to 1. */
-  trees: Float32Array;
+  /** Trees around the bay, and farther out: x, z, height, and a tint from 0 to 1. */
+  trees: { near: Float32Array; far: Float32Array };
 }
 export interface Land extends Bay {
   near: Ground;
@@ -139,57 +139,48 @@ export function land(book: Book, from?: Land): Land {
     sun: [info[14], info[15]],
     yerkes: info.slice(16, 19) as V,
     ...lists,
-    trees: trees(book, near.area, far.area, from?.trees),
+    trees: {
+      near: trees(book, near.area, 0.5, from?.trees.near),
+      far: trees(book, far.area, 1.5, from?.trees.far),
+    },
   };
 }
 
-/** The scanned trees around the bay to a quarter of a metre, and the ones farther out to three quarters. */
-function trees(book: Book, near: Rect, far: Rect, from?: Float32Array) {
-  const out: number[] = [],
-    inside = (i: number) =>
-      Math.abs(from![5 * i]) < near[2] / 2 &&
-      Math.abs(from![5 * i + 2]) < near[3] / 2;
-  for (const [area, cell, rise] of [
-    [near, 0.25, 5],
-    [far, 0.75, 2],
-  ] as [Rect, number, number][])
-    book.part((c) => {
-      const mine =
-        from &&
-        Array.from({ length: from.length / 5 }, (_, i) => i).filter(
-          (i) => inside(i) === (area === near),
+/** Width in metres of the squares that may each hold a stand of trees. */
+export const STAND = 40;
+/** The woods behind the shore, which come after everything else: 1 in every square of the outer land where a stand of trees grows. */
+export const woods = (book: Book, from?: Pick<Shoreline, "columns" | "data">) =>
+  book.part((c) => map(c, from));
+
+/** The scanned trees of one area, to `cell` metres. Heights come in steps of two metres and tints in steps of a seventh, because every tree gets a little of its own anyway. */
+function trees(book: Book, area: Rect, cell: number, from?: Float32Array) {
+  const out: number[] = [];
+  book.part((c) => {
+    let tint = 0,
+      change = 0;
+    scatter(
+      c,
+      (u, v, k) => {
+        const tree = from?.subarray(4 * k, 4 * k + 4),
+          height =
+            10 + c.number(28 * WIDE, tree && Math.round(tree[2] / 2) - 10);
+        change = c.number(
+          (29 + digits(change)) * WIDE,
+          tree && Math.round(tree[3] * 7) - tint,
         );
-      let y = 0,
-        tint = 0;
-      scatter(
-        c,
-        (u, v, k) => {
-          const tree = mine && from.subarray(5 * mine[k], 5 * mine[k] + 5);
-          y += c.number(
-            (20 + Math.min(7, digits(y))) * WIDE,
-            tree && Math.round(tree[1] * rise) - y,
-          );
-          const height =
-            20 + c.number(28 * WIDE, tree && Math.round(tree[3] * 2) - 20);
-          tint += c.number(29 * WIDE, tree && Math.round(tree[4] * 21) - tint);
-          out.push(
-            area[0] + u * cell,
-            y / rise,
-            area[1] + v * cell,
-            height / 2,
-            tint / 21,
-          );
-        },
-        mine && {
-          width: Math.ceil(area[2] / cell) + 1,
-          height: Math.ceil(area[3] / cell) + 1,
-          places: mine.map((i) => [
-            Math.round((from[5 * i] - area[0]) / cell),
-            Math.round((from[5 * i + 2] - area[1]) / cell),
-          ]),
-        },
-      );
-    });
+        tint += change;
+        out.push(area[0] + u * cell, area[1] + v * cell, height * 2, tint / 7);
+      },
+      from && {
+        width: Math.ceil(area[2] / cell) + 1,
+        height: Math.ceil(area[3] / cell) + 1,
+        places: Array.from({ length: from.length / 4 }, (_, i) => [
+          Math.round((from[4 * i] - area[0]) / cell),
+          Math.round((from[4 * i + 1] - area[1]) / cell),
+        ]),
+      },
+    );
+  });
   return Float32Array.from(out);
 }
 

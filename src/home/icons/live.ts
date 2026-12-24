@@ -1,5 +1,5 @@
 /** Draws the five icons live, in the places where the page shows stills of them. */
-import { kindle, kindled, snuff } from "../film/draw/kindle";
+import { link } from "../film/draw/kindle";
 import { HOME_LINKS, type IconId } from "../links";
 import file from "./icons.bin?url";
 import { MOVES, START } from "./moves";
@@ -132,9 +132,7 @@ export async function bringToLife(
   if (typeof DecompressionStream === "undefined") return null;
   const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl2", { alpha: true, antialias: true });
-  gl?.getExtension("KHR_parallel_shader_compile");
-  const lit = kindle(gl, [[vertex, fragment]]);
-  if (!gl || !lit) return null;
+  if (!gl) return null;
   stage.append(canvas);
 
   let frame = 0;
@@ -148,10 +146,10 @@ export async function bringToLife(
   canvas.addEventListener("webglcontextlost", stop, { signal });
   signal.addEventListener("abort", () => {
     stop();
-    snuff(lit);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
   });
 
-  const [bytes] = await Promise.all([
+  const [bytes, program] = await Promise.all([
     fetch(file, { signal }).then((answer) => {
       if (!answer.ok || !answer.body)
         throw new Error(`The icons are missing: ${answer.status}`);
@@ -159,11 +157,11 @@ export async function bringToLife(
         answer.body.pipeThrough(new DecompressionStream("deflate-raw")),
       ).arrayBuffer();
     }),
-    kindled(lit, () => {}, signal),
+    link(gl, [vertex, fragment]),
   ]);
   signal.throwIfAborted();
   if (over) return null;
-  const draw = prepare(gl, lit.programs[0]!, bytes);
+  const draw = prepare(gl, program, bytes);
 
   const views = HOME_LINKS.map(({ icon }) => {
     const box = links.querySelector<HTMLElement>(`[data-icon=${icon}]`)!;

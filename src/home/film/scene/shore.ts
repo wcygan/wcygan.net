@@ -1,6 +1,6 @@
 /** The shoreline: piers, buoys and flags, the village beach, and everyone walking, sitting and fishing along it. */
 import { jumper, lapSwimmer, lying, sitting, swimmer } from "./bathing";
-import { WIND } from "../draw/light";
+import { WIND } from "../draw/sun";
 import type { Cloth, Patch } from "./cloth";
 import type { Copies } from "./copies";
 import {
@@ -735,25 +735,24 @@ export class Shore {
             undefined,
             [0xb98a4b, 0x2b2320, 0xe9dfc8, 0x7a4a26][g % 4],
           ),
-          place = { x: 0, y: 0, z: 0, yaw: 0 },
           seed = random() * 9;
         crowd.add(
           person(random, {
             hidden: true,
             act: (p: Person, t) => {
-              spot(along(t, 1.5), way * 1.15, place, way);
+              spot(along(t, 1.5), way * 1.15, p, way);
               copies.move(
                 slot,
                 this.m.compose(
                   this.p.set(
-                    place.x,
-                    place.y + 0.03 * Math.abs(Math.sin(t * 9 + seed)),
-                    place.z,
+                    p.x,
+                    p.y + 0.03 * Math.abs(Math.sin(t * 9 + seed)),
+                    p.z,
                   ),
                   this.q.setFromEuler(
                     this.e.set(
                       0.05 * Math.sin(t * 9 + seed),
-                      place.yaw + 0.15 * Math.sin(t * 0.9 + seed),
+                      p.yaw + 0.15 * Math.sin(t * 0.9 + seed),
                       0,
                     ),
                   ),

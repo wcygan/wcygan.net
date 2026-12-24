@@ -171,10 +171,21 @@ export abstract class Craft {
   x = 0;
   z = 0;
   y = 0;
-  yaw = 0;
   pitch = 0;
   roll = 0;
   speed = 0;
+  private bearing = 0;
+  /** The way ahead. It is kept because so much asks for it. */
+  fx = 0;
+  fz = -1;
+  get yaw() {
+    return this.bearing;
+  }
+  set yaw(angle) {
+    this.bearing = angle;
+    this.fx = -Math.sin(angle);
+    this.fz = -Math.cos(angle);
+  }
   /** Extra shove from the person watching: a click sets it to 1 and it fades. */
   cheer = 0;
   protected readonly beat: number;
@@ -204,12 +215,6 @@ export abstract class Craft {
       roll:
         0.02 * k * (Math.sin(t * 1.45 + b * 0.6) + 0.5 * Math.sin(t * 2.6 + b)),
     };
-  }
-  get fx() {
-    return -Math.sin(this.yaw);
-  }
-  get fz() {
-    return -Math.cos(this.yaw);
   }
 }
 

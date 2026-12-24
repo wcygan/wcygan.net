@@ -3,7 +3,7 @@ import { MADE } from "../draw/codes";
 import type { Ground, Land } from "../pack/land";
 import { harbor } from "./harbor";
 import { HeightMap, type Heights } from "./heights";
-import { Shape, gloss, join, mulberry, type Mesh, type V3 } from "./kit";
+import { Shape, cut, gloss, join, mulberry, type Mesh, type V3 } from "./kit";
 import { Lake } from "./lake";
 import { Relief } from "./land";
 import { Shore } from "./shore";
@@ -42,11 +42,11 @@ export function makeScenery(land: Land, heights: Heights): Scenery {
     things,
   });
   return {
-    far: terrain(land.far, MADE.hills),
-    near: terrain(land.near, MADE.lawn),
-    lakeside: join(lakeside, observatory(land.yerkes)),
-    inland,
-    piers: join(wood.mesh(MADE.boards), things.mesh()),
+    far: cut(terrain(land.far, MADE.hills), 1200),
+    near: cut(terrain(land.near, MADE.lawn), 260),
+    lakeside: cut(join(lakeside, observatory(land.yerkes)), 260),
+    inland: cut(inland, 260),
+    piers: cut(join(wood.mesh(MADE.boards), things.mesh()), 180),
   };
 }
 
@@ -54,8 +54,8 @@ export function makeScenery(land: Land, heights: Heights): Scenery {
 function houses({ houses }: Land, lake: Lake) {
   const random = mulberry(12),
     near = new Shape(),
-    lakeside = new Shape(),
-    inland = new Shape();
+    lakeside = new Shape(1),
+    inland = new Shape(1);
   let to = inland;
   for (let i = 0; i < houses.length; i += 12) {
     const [x, z, a, l, w, base, eave, ridge, red, green, blue, wall] =
@@ -231,8 +231,8 @@ function houses({ houses }: Land, lake: Lake) {
     });
   }
   return {
-    lakeside: lakeside.mesh(MADE.wall, 1),
-    inland: join(inland.mesh(MADE.wall, 1), near.mesh()),
+    lakeside: lakeside.mesh(MADE.wall),
+    inland: join(inland.mesh(MADE.wall), near.mesh()),
   };
 }
 
@@ -248,32 +248,47 @@ function terrain({ pos, index }: Ground, made: number): Mesh {
     const a = 3 * index[t],
       b = 3 * index[t + 1],
       c = 3 * index[t + 2],
-      ux = pos[b] - pos[a],
-      uy = pos[b + 1] - pos[a + 1],
-      uz = pos[b + 2] - pos[a + 2],
-      vx = pos[c] - pos[a],
-      vy = pos[c + 1] - pos[a + 1],
-      vz = pos[c + 2] - pos[a + 2];
+      ax = pos[a],
+      ay = pos[a + 1],
+      az = pos[a + 2],
+      ux = pos[b] - ax,
+      uy = pos[b + 1] - ay,
+      uz = pos[b + 2] - az,
+      vx = pos[c] - ax,
+      vy = pos[c + 1] - ay,
+      vz = pos[c + 2] - az;
+    // As long as twice the area, so large ones count for more.
     const x = uy * vz - uz * vy,
       y = uz * vx - ux * vz,
       z = ux * vy - uy * vx;
-    for (const k of [a, b, c]) {
-      way[k] += x;
-      way[k + 1] += y;
-      way[k + 2] += z;
-    } // larger ones count for more
+    way[a] += x;
+    way[a + 1] += y;
+    way[a + 2] += z;
+    way[b] += x;
+    way[b + 1] += y;
+    way[b + 2] += z;
+    way[c] += x;
+    way[c + 1] += y;
+    way[c + 2] += z;
   }
-  for (let i = 0; i < n; i++) {
-    const o = 3 * i,
-      k = 32767 / (Math.hypot(way[o], way[o + 1], way[o + 2]) || 1);
-    for (let j = 0; j < 3; j++) {
-      F[8 * i + j] = pos[o + j];
-      S[16 * i + 6 + j] = way[o + j] * k;
-    }
+  for (let i = 0, o = 0; i < n; i++, o += 3) {
+    const x = pos[o],
+      y = pos[o + 1],
+      z = pos[o + 2],
+      a = way[o],
+      b = way[o + 1],
+      c = way[o + 2],
+      k = 32767 / (Math.sqrt(a * a + b * b + c * c) || 1);
+    F[8 * i] = x;
+    F[8 * i + 1] = y;
+    F[8 * i + 2] = z;
+    S[16 * i + 6] = a * k;
+    S[16 * i + 7] = b * k;
+    S[16 * i + 8] = c * k;
     S[16 * i + 9] = made * 258;
-    reach = Math.max(reach, Math.hypot(pos[o], pos[o + 1], pos[o + 2]));
+    reach = Math.max(reach, x * x + y * y + z * z);
   }
-  return { corners, index, reach };
+  return { corners, index, reach: Math.sqrt(reach) };
 }
 
 /** Yerkes Observatory on its hill: a simplified stand-in with one great dome and two small ones. */

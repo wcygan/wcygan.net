@@ -1,17 +1,19 @@
 /** Puts the traffic on screen: hulls, crews, sails, tow ropes, wakes and spray. */
 import { ON } from "../draw/codes";
+import type { View } from "../draw/view";
 import { PADDLE, SCOWS, type Rig, type ScowClass, type Seat } from "./boats";
 import type { Cloth, Patch } from "./cloth";
 import type { Copies } from "./copies";
 import { clamp, lerp, mulberry } from "./kit";
 import * as THREE from "./math";
-import type { Baja, Made } from "./models";
+import type { Lite, Made } from "./models";
 import {
   HAT,
   J,
   VEST,
   hold,
   person,
+  pose,
   sit,
   stand,
   steer,
@@ -115,7 +117,7 @@ export class FleetView {
 
   constructor(
     private readonly d: {
-      baja: Baja;
+      baja: Lite;
       made: Record<string, Made>;
       cloth: Cloth;
       wakes: Wakes;
@@ -262,7 +264,8 @@ export class FleetView {
               0.06 +
               (craft.flying ? 0.14 : 0.025 * Math.abs(Math.sin(t * 6.1 + own)));
             p.pitch = -1.47 - (craft.flying ? 0.14 : 0);
-            p.joints.set([
+            pose(
+              p,
               0,
               0,
               0,
@@ -275,7 +278,7 @@ export class FleetView {
               kick,
               -0.06 - kick * 0.4,
               kick * 1.3,
-            ]);
+            );
             for (const k of [-1, 1] as const)
               hold(p, k, seat.x + k * 0.2, seat.y + 0.15, -0.56);
             if (craft.cheer > 0.25 || (craft.flying && i === 0)) {
@@ -358,20 +361,7 @@ export class FleetView {
             if (oar === "kayak") {
               // Each blade goes in ahead of the paddler and is pulled back.
               p.y = seat.y + 0.1 - 0.92 * p.size;
-              p.joints.set([
-                0,
-                0,
-                0,
-                0.1,
-                0,
-                0,
-                0,
-                -0.12 * c,
-                1.52,
-                0.25,
-                1.48,
-                0.2,
-              ]);
+              pose(p, 0, 0, 0, 0.1, 0, 0, 0, -0.12 * c, 1.52, 0.25, 1.48, 0.2);
               grip.set(0, seat.y + 0.43 * p.size, seat.z - 0.4);
               line.set(1, -0.42 * s, -0.55 * c).normalize();
               for (const k of [-1, 1] as const)
@@ -393,7 +383,8 @@ export class FleetView {
                 reach = standing ? 0.62 : 0.5;
               if (standing) {
                 p.y = seat.y;
-                p.joints.set([
+                pose(
+                  p,
                   0,
                   0,
                   0,
@@ -406,10 +397,11 @@ export class FleetView {
                   0.26,
                   0.06,
                   0.24,
-                ]);
+                );
               } else {
                 p.y = seat.y + 0.1 - 0.92 * p.size;
-                p.joints.set([
+                pose(
+                  p,
                   0,
                   0,
                   0,
@@ -422,7 +414,7 @@ export class FleetView {
                   0.35,
                   1.48,
                   0.3,
-                ]);
+                );
               }
               grip.set(k * 0.12, high + over * 0.12, seat.z - 0.36 - 0.06 * c);
               tip.set(
@@ -614,8 +606,8 @@ export class FleetView {
       }
   }
 
-  /** Put every boat and all that belongs to it where it is now. */
-  update(t: number, dt: number, eye: THREE.Vector3) {
+  /** Put every boat and all that belongs to it where it is now. Sails that are not in `view`, nor close to it, stay as they were. */
+  update(t: number, dt: number, eye: THREE.Vector3, view: View) {
     const { copies, cloth, wind, foam, fleet, baja } = this.d,
       { m, q, e, a, one } = this;
     for (const { craft: c, node, slot, foam: white } of this.afloat) {
@@ -640,11 +632,13 @@ export class FleetView {
               ),
         );
     }
-    // The Baja, from the photo-based model: its full shape up close, and a simple copy for afar and for reflections.
+    // The Baja, from the photo-based model: its full shape up close, once that is here, and a simple copy for afar and for reflections.
     const { matrixWorld: at } = this.nodes.get("baja")!,
-      close = eye.distanceTo(a.set(fleet.baja.x, 1, fleet.baja.z)) < 150;
+      close =
+        copies.filled("baja") &&
+        eye.distanceTo(a.set(fleet.baja.x, 1, fleet.baja.z)) < 150;
     for (const name of ["baja", "baja-propeller", "baja-wheel"])
-      copies.show(name, close ? ON.screen : 0);
+      copies.show(name, close ? ON.screen | ON.shadow : 0);
     copies.show("baja-lite", close ? ON.mirror : ON.all);
     copies.move(this.baja.hull, at);
     copies.move(this.baja.lite, at);
@@ -689,8 +683,10 @@ export class FleetView {
         : 0,
     );
 
-    for (const s of this.sails)
-      this.trim(s, t, wind.at(s.craft.x, s.craft.z), cloth);
+    for (const s of this.sails) {
+      const { x, z } = s.craft;
+      if (view.sees(x, 6, z, 40)) this.trim(s, t, wind.at(x, z), cloth);
+    }
     for (const r of this.ropes) this.tow(r, eye, cloth);
   }
 

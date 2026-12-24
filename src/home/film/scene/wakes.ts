@@ -1,11 +1,7 @@
 /** Wakes, white water along hulls, and spray: where they are and how strong. The lake's shader draws them. */
 import { KIND } from "../draw/codes";
-import {
-  AFLOAT_BYTES,
-  type Live,
-  type Painter,
-  type Solid,
-} from "../draw/painter";
+import type { Live, Painter, Solid } from "../draw/painter";
+import { AFLOAT_BYTES } from "../draw/uses";
 
 const ROWS = 72,
   FLOATS = AFLOAT_BYTES / 4,
@@ -53,7 +49,7 @@ export class Wakes {
             b = (w * ROWS + ((r + 1) % ROWS)) * COLUMNS + c;
           index.push(a, a + 1, b + 1, a, b + 1, b);
         }
-    painter.addAfloat(KIND.wake, this.live, Uint16Array.from(index));
+    painter.addAfloat(this.live, Uint16Array.from(index), KIND.wake);
     this.live.send();
   }
 
@@ -169,7 +165,7 @@ export class HullFoam {
     private readonly capacity: number,
   ) {
     this.live = painter.live(capacity * 4 * AFLOAT_BYTES);
-    this.drawn = painter.addAfloat(KIND.foam, this.live, fours(capacity));
+    this.drawn = painter.addAfloat(this.live, fours(capacity), KIND.foam);
     this.drawn.copies = 0;
   }
 
@@ -257,7 +253,7 @@ export class Spray {
 
   constructor(painter: Painter) {
     this.live = painter.live(DROPS * 4 * AFLOAT_BYTES);
-    this.drawn = painter.addAfloat(KIND.spray, this.live, fours(DROPS));
+    this.drawn = painter.addAfloat(this.live, fours(DROPS));
     this.drawn.copies = 0;
   }
 
@@ -329,6 +325,10 @@ export class Spray {
           a[to + 2] = d[o + 2];
           a[to + 3] = d[o + 3];
           a[to + 4] = sizes[i];
+          a[to + 5] = (i * 0.618) % 1;
+          a[to + 6] = s[k];
+          a[to + 7] = s[k + 1];
+          a[to + 8] = s[k + 2];
         }
         n++;
       }

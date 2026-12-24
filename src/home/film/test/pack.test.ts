@@ -1,16 +1,18 @@
 /** Checks that what goes into the packed files comes out of them again. */
-import { readFile } from "node:fs/promises";
 import { expect, test } from "vitest";
-import { boat } from "../pack/boat";
+import { heightsOf } from "../load/heights";
+import { close } from "../pack/around";
+import { boat, lite } from "../pack/boat";
 import { ReadBook, WriteBook, type Book } from "../pack/book";
 import { WIDE, type Coder } from "../pack/coder";
-import { land } from "../pack/land";
+import { land, woods } from "../pack/land";
 import { map, picks, rows, scatter } from "../pack/lists";
 import { mesh, type Mesh } from "../pack/mesh";
+import { HeightMap } from "../scene/heights";
 import { mulberry } from "../scene/kit";
+import { plant } from "../scene/woods";
+import { bay, file } from "./world";
 
-const file = async (name: string) =>
-  new Uint8Array(await readFile(new URL(`../files/${name}`, import.meta.url)));
 /** Writes something with one description, then reads it with the same one. */
 function there<T, F>(tell: (c: Coder, from?: F) => T, from: F): [T, number] {
   const book = new WriteBook();
@@ -148,32 +150,73 @@ test("tables, places, maps and choices come back", () => {
 });
 
 test("the land stays the same when it is read and written again, and the boat is whole", async () => {
-  const bytes = await file("land.bin"),
+  const bytes = bay.land,
+    from = new ReadBook(bytes),
     book = new WriteBook(),
-    read = land(new ReadBook(bytes));
+    read = land(from),
+    map = woods(from);
   land(book, read);
+  woods(book, map);
   expect(Buffer.compare(book.finish(), bytes)).toBe(0);
-  const { hub, parts } = boat(new ReadBook(await file("baja.bin")) as Book);
-  expect(hub.every(Number.isFinite)).toBe(true);
-  for (const [name, { pos, facing, color, index }] of Object.entries(parts)) {
-    expect(index.length).toBeGreaterThan(1500);
-    expect(Math.max(...index)).toBe(pos.length / 4 - 1);
-    expect([facing.length, color.length]).toEqual([pos.length, pos.length]);
-    expect(name).toBeTruthy();
+  // Every tree is on the ground and above the lake.
+  const { all, single } = plant(read, map, {
+    near: new HeightMap(heightsOf(read.near, 2)),
+    far: new HeightMap(heightsOf(read.far, 12)),
+  });
+  expect(single).toBe((read.trees.near.length + read.trees.far.length) / 4);
+  expect(all.length / 5 - single).toBeGreaterThan(5000);
+  for (let i = 0; i < all.length; i += 5) {
+    expect(all[i + 1]).toBeGreaterThan(0);
+    expect(all[i + 1]).toBeLessThan(120);
+    expect(all[i + 3]).toBeGreaterThan(0);
   }
+  const { lite: afar, ...turning } = lite(new ReadBook(bay.lite) as Book);
+  for (const v of Object.values(turning))
+    expect(v.every(Number.isFinite)).toBe(true);
+  const close = boat(new ReadBook(await file("baja.bin")) as Book);
+  for (const { pos, facing, color, index } of [...Object.values(close), afar]) {
+    expect(index.length).toBeGreaterThan(700);
+    let last = 0;
+    for (const i of index) last = Math.max(last, i);
+    expect(last).toBe(pos.length / 4 - 1);
+    expect([facing.length, color.length]).toEqual([pos.length, pos.length]);
+  }
+  // The boat has to look good up close, and still come quickly.
+  expect(close.body.index.length / 3).toBeGreaterThan(30_000);
+  expect(close.body.index.length / 3).toBeLessThan(50_000);
 });
 
-test("a file that ends too early is noticed", async () => {
-  const bytes = await file("land.bin");
+test("a file that ends too early is noticed", () => {
+  const bytes = bay.land;
   expect(() => land(new ReadBook(bytes.subarray(0, bytes.length / 2)))).toThrow(
     "ends too early",
   );
 });
 
-test("no picture has see-through parts, because Safari forgets their colors", async () => {
-  for (const name of ["near", "far", "shade", "clouds"]) {
-    const text = Buffer.from(await file(`${name}.avif`)).toString("latin1");
+test("no picture has see-through parts, because Safari forgets their colors", () => {
+  for (const name of ["near", "far", "shade", "clouds"] as const) {
+    const text = Buffer.from(bay[name]).toString("latin1");
     expect(text.slice(4, 12)).toBe("ftypavif");
     expect(text).not.toContain("auxiliary:alpha");
   }
+});
+
+test("a picture that goes all the way around has no step where it begins", () => {
+  const chance = mulberry(5),
+    [width, height, channels] = [200, 40, 4],
+    before = Uint8Array.from({ length: width * height * channels }, (_, i) =>
+      Math.floor(i / channels) % width < width / 2
+        ? 250 - chance() * 30
+        : chance() * 30,
+    ),
+    after = before.slice();
+  close(after, width, channels);
+  before.forEach((was, i) => {
+    const x = Math.floor(i / channels) % width;
+    if (x === 0)
+      expect(
+        Math.abs(after[i] - after[i + (width - 1) * channels]),
+      ).toBeLessThan(2);
+    if (Math.min(x, width - 1 - x) >= 32) expect(after[i]).toBe(was);
+  });
 });

@@ -1,6 +1,6 @@
 /** Things the packed files and the code must agree on. */
 import { expect, test } from "vitest";
-import { SUN_AT } from "../draw/light";
+import { SUN_AT } from "../draw/sun";
 import { OPENINGS } from "../openings";
 import { PARTIES } from "../scene/places";
 import { land, lake, waters } from "./world";

@@ -1,4 +1,5 @@
 import { createBuilder } from "vite";
+import { letFilmGoFirst } from "./home-film-html.ts";
 import { renderDiagrams } from "./render-diagrams.mjs";
 import { verifyProductionPrerender } from "./verify-prerender.ts";
 
@@ -19,6 +20,7 @@ try {
 try {
   const builder = await createBuilder({}, null);
   await builder.buildApp();
+  await letFilmGoFirst(".output/public");
   await verifyProductionPrerender();
   process.exit(0);
 } catch (error) {
