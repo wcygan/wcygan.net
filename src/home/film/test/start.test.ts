@@ -15,6 +15,9 @@ const alone = <A extends unknown[], R>(
     ...Object.values(browser),
   );
 
+/** Comparing long lists number by number takes slow computers many seconds. */
+const same = (a: Uint8Array | ArrayBuffer, b: Uint8Array) =>
+  Buffer.from(a instanceof ArrayBuffer ? new Uint8Array(a) : a).equals(b);
 const chance = mulberry(3),
   parts = Object.fromEntries(
     PACKED.map((name, n) => [
@@ -25,7 +28,9 @@ const chance = mulberry(3),
   all = bind(parts);
 
 test("the parts of the first file come out as they went in", () => {
-  expect(unbind(all)).toEqual(parts);
+  const out = unbind(all);
+  expect(Object.keys(out)).toEqual([...PACKED]);
+  for (const name of PACKED) expect(same(out[name], parts[name])).toBe(true);
 });
 
 test("each part goes to its worker once, however the file arrives", async () => {
@@ -76,13 +81,12 @@ test("each part goes to its worker once, however the file arrives", async () => 
       ),
     ),
   );
-  workers.forEach(({ got }, n) =>
-    expect(got.map(([name, part]) => [name, new Uint8Array(part)])).toEqual(
-      jobs
-        .filter(([, w]) => w === n)
-        .map(([name]) => [name, parts[name as Packed]]),
-    ),
-  );
+  workers.forEach(({ got }, n) => {
+    expect(got.map(([name]) => name)).toEqual(
+      jobs.filter(([, w]) => w === n).map(([name]) => name),
+    );
+    for (const [name, part] of got) expect(same(part, parts[name])).toBe(true);
+  });
 });
 
 /** What `choose` finds in a browser whose tab remembers what it has seen. */
