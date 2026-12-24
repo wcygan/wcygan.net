@@ -1,0 +1,416 @@
+/*
+ * All that the home page needs besides the film's own styles. It loads neither
+ * app.css nor web fonts, because those would hold up the first picture.
+ */
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+/* Phones color their own bars with this: it is the color at the top of the sky. */
+body {
+  background: #a2a6b8;
+}
+
+.home {
+  --ink: #14222c;
+  --glass: rgb(253 241 226 / 0.7);
+  --top: max(18px, env(safe-area-inset-top));
+  --left: max(18px, env(safe-area-inset-left));
+  --right: max(18px, env(safe-area-inset-right));
+  position: relative;
+  height: 100dvh;
+  min-height: 320px;
+  overflow: hidden;
+  color: var(--ink);
+  font:
+    600 15px/1.35 Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+.home main,
+.home-film {
+  height: 100%;
+}
+.home header * {
+  box-sizing: border-box;
+}
+.home header a {
+  color: inherit;
+}
+.home :is(a, .home-button):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* The name lies on the sky. Once the camera is down at the water, it gets a small pane of its own. */
+.home h1 {
+  position: absolute;
+  z-index: 4;
+  left: var(--left);
+  top: var(--top);
+  display: flex;
+  align-items: center;
+  height: 44px;
+  margin: 0;
+  padding: 0 14px;
+  border-radius: 14px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  white-space: nowrap;
+  background: var(--glass);
+  transition:
+    background-color 0.6s,
+    font-size 0.6s;
+}
+.home[data-place="sky"] h1 {
+  font-size: 25px;
+  background-color: transparent;
+}
+
+/* Three lines. They cross when a click keeps the menu open. */
+.home-button {
+  position: absolute;
+  z-index: 6;
+  right: var(--right);
+  top: var(--top);
+  width: 48px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  cursor: pointer;
+  transition:
+    opacity 0.5s 0.25s,
+    transform 0.5s 0.25s,
+    background-color 0.2s;
+}
+.home-button:hover,
+.home[data-open="true"] .home-button {
+  background-color: rgb(253 241 226 / 0.92);
+}
+.home[data-place="sky"] .home-button {
+  opacity: 0;
+  visibility: hidden;
+  transform: scale(0.7);
+  transition: none;
+}
+.home-button i {
+  position: absolute;
+  left: 14px;
+  top: 21px;
+  width: 20px;
+  height: 2.2px;
+  border-radius: 2px;
+  background: currentColor;
+  color: var(--ink);
+  transition:
+    transform 0.28s cubic-bezier(0.3, 0.7, 0.3, 1),
+    opacity 0.2s;
+}
+.home-button i:first-child {
+  transform: translateY(-6.5px);
+}
+.home-button i:last-child {
+  transform: translateY(6.5px);
+}
+.home[data-pinned="true"] .home-button i:first-child {
+  transform: rotate(45deg);
+}
+.home[data-pinned="true"] .home-button i:nth-child(2) {
+  opacity: 0;
+}
+.home[data-pinned="true"] .home-button i:last-child {
+  transform: rotate(-45deg);
+}
+
+/* The links begin as a row in the sky. */
+.home-links {
+  position: absolute;
+  z-index: 5;
+  top: calc(var(--top) - 4px);
+  right: calc(var(--right) - 18px);
+  padding: 0 18px 40px;
+  transform-origin: calc(100% - 42px) 26px;
+}
+.home-links ul {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-links li a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 14px 6px 12px;
+  border-radius: 12px;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 0.2s;
+}
+@media (hover: hover) {
+  .home-links li a:hover {
+    background-color: rgb(255 250 243 / 0.62);
+  }
+}
+.home-links footer {
+  display: none;
+}
+
+/* The pictures reach beyond their boxes, because the icons move about. */
+.home-icon {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+.home-icon img {
+  position: absolute;
+  inset: -45%;
+  width: 190%;
+  max-width: none;
+  height: 190%;
+}
+.home[data-live="true"] .home-icon img {
+  visibility: hidden;
+}
+.home-live,
+.home-live canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.home-live {
+  z-index: 1;
+}
+
+/* As the camera dives, the row folds into the three lines. */
+.home[data-place="folding"] .home-links {
+  opacity: 0;
+  transform: scale(0.55) translateY(-6px);
+  pointer-events: none;
+  transition:
+    opacity 0.5s 0.05s,
+    transform 0.6s cubic-bezier(0.5, 0, 0.8, 0.5);
+}
+
+/* From then on it is a menu below them. */
+.home[data-place="menu"] .home-links {
+  top: calc(var(--top) + 52px);
+  right: var(--right);
+  width: 248px;
+  padding: 10px;
+  border-radius: 18px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  transform-origin: calc(100% - 24px) 0;
+  transition:
+    opacity 0.22s,
+    transform 0.3s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+/* Keeps it open while the pointer crosses the gap below the button. */
+.home[data-place="menu"] .home-links::before {
+  content: "";
+  position: absolute;
+  inset: -14px 0 100%;
+}
+.home[data-place="menu"] .home-links ul {
+  display: grid;
+  gap: 2px;
+}
+.home[data-place="menu"] .home-links li a {
+  gap: 20px;
+  padding: 9px 16px 9px 18px;
+  font-size: 17px;
+}
+.home[data-place="menu"] .home-icon {
+  width: 44px;
+  height: 44px;
+}
+.home[data-place="menu"] .home-links footer {
+  display: block;
+  margin: 8px 4px 0;
+  padding: 4px 0 2px;
+  border-top: 1px solid rgb(20 34 44 / 0.16);
+  font-size: 11px;
+  font-weight: 400;
+  text-align: center;
+  white-space: nowrap;
+}
+.home[data-place="menu"] .home-links footer p {
+  margin: 0;
+}
+.home[data-place="menu"] .home-links footer a {
+  display: inline-block;
+  padding: 6px 1px;
+  text-underline-offset: 2px;
+}
+.home[data-place="menu"][data-open="true"] .home-links li {
+  animation: home-link 0.34s cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+}
+@keyframes home-link {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+.home[data-place="menu"][data-open="false"] .home-links {
+  opacity: 0;
+  visibility: hidden;
+  transform: scale(0.86) translateY(-8px);
+  transition:
+    opacity 0.18s,
+    transform 0.2s,
+    visibility 0s 0.2s;
+}
+
+/* From above there is nothing to pick yet, so the film's own buttons come with the dive. */
+.home
+  .bay[data-above="true"]:not(:has(button:focus-visible))
+  :is(.bay-tools, .bay-things) {
+  opacity: 0;
+  pointer-events: none;
+}
+.home .bay-loading,
+.home .bay-failed {
+  bottom: calc(48px + env(safe-area-inset-bottom));
+}
+/* Later the credit is in the menu. */
+.home-credit {
+  position: absolute;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  margin: 0;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgb(20 26 34 / 0.5);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 400;
+  transition: opacity 0.6s;
+}
+.home-credit a {
+  color: inherit;
+  text-underline-offset: 2px;
+}
+.home:not([data-place="sky"]) .home-credit {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.6s,
+    visibility 0s 0.6s;
+}
+
+@media (max-width: 900px) {
+  .home:not([data-place="menu"]) .home-links {
+    top: var(--top);
+  }
+  .home:not([data-place="menu"]) .home-links li a {
+    gap: 8px;
+    padding: 6px 7px;
+  }
+  .home:not([data-place="menu"]) .home-icon {
+    width: 32px;
+    height: 32px;
+  }
+}
+/* Phones: the row lies below the name, with the words below the icons. */
+@media (max-width: 760px) {
+  .home {
+    --top: max(14px, env(safe-area-inset-top));
+    --left: max(12px, env(safe-area-inset-left));
+    --right: max(12px, env(safe-area-inset-right));
+  }
+  .home[data-place="sky"] h1 {
+    font-size: 28px;
+  }
+  .home:not([data-place="menu"]) .home-links {
+    top: calc(var(--top) + 44px);
+    left: 0;
+    right: 0;
+    padding: 10px 8px 16px;
+    transform-origin: calc(100% - 36px) -22px;
+  }
+  .home:not([data-place="menu"]) .home-links ul {
+    gap: 0;
+    max-width: 440px;
+  }
+  .home:not([data-place="menu"]) .home-links li {
+    flex: 1 1 0;
+  }
+  .home:not([data-place="menu"]) .home-links li a {
+    flex-direction: column;
+    gap: 12px;
+    padding: 8px 0 6px;
+    font-size: 12.5px;
+  }
+  .home:not([data-place="menu"]) .home-icon {
+    width: 40px;
+    height: 40px;
+  }
+}
+/* A phone on its side is too low for a list, so the menu is a row as well. */
+@media (max-height: 520px) {
+  .home[data-place="menu"] .home-links {
+    width: auto;
+  }
+  .home[data-place="menu"] .home-links ul {
+    display: flex;
+  }
+  .home[data-place="menu"] .home-links li {
+    flex: 1 1 0;
+  }
+  .home[data-place="menu"] .home-links li a {
+    flex-direction: column;
+    gap: 8px;
+    min-width: 78px;
+    padding: 8px 6px 6px;
+    font-size: 13px;
+  }
+  .home[data-place="menu"] .home-links footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 18px;
+  }
+}
+/* So is a small window, or a page that someone has zoomed into. */
+@media (max-height: 520px) and (max-width: 540px) {
+  .home[data-place="menu"] .home-links {
+    left: var(--left);
+  }
+  .home[data-place="menu"] .home-links li a {
+    min-width: 0;
+    padding: 8px 0 6px;
+    font-size: 12.5px;
+  }
+  .home[data-place="menu"] .home-links footer {
+    display: block;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home :is(h1, .home-button, .home-button i, .home-links, .home-credit, li) {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+@media (forced-colors: active) {
+  .home-button i {
+    background: ButtonText;
+  }
+}

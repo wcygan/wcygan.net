@@ -13,6 +13,7 @@ import {
   blogPostIndexPlugin,
   readBlogPosts,
 } from "./scripts/blog-post-index-plugin";
+import { homeFilmPlugin } from "./scripts/home-film-plugin";
 import { siteMetadataPlugin } from "./scripts/site-metadata-plugin";
 import { postReloadPlugin } from "./scripts/post-reload-plugin";
 import { recmaPostToc, remarkPostToc } from "./scripts/remark-post-toc";
@@ -49,6 +50,7 @@ export default defineConfig(({ command }) => ({
   },
   plugins: [
     blogPostIndexPlugin(),
+    homeFilmPlugin(),
     mdx({
       remarkPlugins: [
         remarkFrontmatter,
@@ -158,6 +160,7 @@ export default defineConfig(({ command }) => ({
       srcDirectory: "src",
       pages: [
         { path: "/" },
+        { path: "/writing" },
         ...readBlogPosts(
           fileURLToPath(new URL("./src/posts", import.meta.url)),
           false,

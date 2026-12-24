@@ -29,7 +29,7 @@ await mkdir(output, { recursive: true });
 
 const session = `reading-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
 const routes = [
-  "/",
+  "/writing",
   "/talking-to-my-computer",
   "/change-data-capture",
   "/n-plus-one-sql-query",
@@ -80,7 +80,7 @@ async function open(route: string) {
   await browser(
     "wait",
     "--fn",
-    route === "/"
+    route === "/writing"
       ? "!!document.querySelector('#writing + .home-writing-list a')"
       : "!!document.querySelector('.post-content') && document.querySelector('.post-content').textContent.trim().length > 80 && !/^Loading\\.{3}$/.test(document.querySelector('.post-content').textContent.trim())",
   );
@@ -142,7 +142,7 @@ async function inspect(route: string, viewport: string) {
       const navigation = [...article.querySelectorAll('a.post-back-link')];
       check(navigation.length === 2, 'Expected top and bottom Writing links');
       for (const link of navigation) {
-        check(link.getAttribute('href') === '/#writing', 'Writing navigation must return to /#writing');
+        check(link.getAttribute('href') === '/writing#writing', 'Writing navigation must return to /writing#writing');
         check(text(link) === '← Writing', 'Writing navigation must have the direct name ← Writing');
         check(link.getBoundingClientRect().height >= 44, 'Writing navigation needs a 44px target');
       }
@@ -180,7 +180,7 @@ async function inspect(route: string, viewport: string) {
 
 async function checkKeyboard() {
   context = "keyboard navigation";
-  await open("/");
+  await open("/writing");
   await browser("press", "Tab");
   assert(
     await evaluate("document.activeElement?.matches('a.skip-link')"),
@@ -199,7 +199,7 @@ async function checkKeyboard() {
   await browser(
     "wait",
     "--fn",
-    "location.pathname === '/' && location.hash === '#writing' && document.activeElement?.id === 'writing' && Math.abs(document.getElementById('writing').getBoundingClientRect().top) < 1",
+    "location.pathname === '/writing' && location.hash === '#writing' && document.activeElement?.id === 'writing' && Math.abs(document.getElementById('writing').getBoundingClientRect().top) < 1",
   );
   await screenshot("keyboard-writing-return");
   console.log("✓ Skip link and Writing return move keyboard focus");
@@ -228,7 +228,7 @@ async function checkKeyboard() {
   await browser(
     "wait",
     "--fn",
-    `location.pathname === '/' && !!document.querySelector('#writing + .home-writing-list a') && Math.abs(scrollY - ${homeY}) < 2`,
+    `location.pathname === '/writing' && !!document.querySelector('#writing + .home-writing-list a') && Math.abs(scrollY - ${homeY}) < 2`,
   );
   await screenshot("history-writing-back");
   await browser("forward");
@@ -282,7 +282,11 @@ async function checkToc() {
 
 try {
   console.log(`Verifying ${base.origin}; evidence: ${output}`);
-  await browser("open", "--ignore-https-errors", new URL("/", base).href);
+  await browser(
+    "open",
+    "--ignore-https-errors",
+    new URL("/writing", base).href,
+  );
   for (const [width, height] of [
     [1440, 900],
     [390, 844],
@@ -291,7 +295,7 @@ try {
     for (const route of routes) {
       await open(route);
       await inspect(route, `${width}x${height}`);
-      const name = route === "/" ? "home" : route.slice(1);
+      const name = route.slice(1);
       await screenshot(`${name}-${width}`);
       const primitive = await evaluate<string | null>(
         "document.querySelector('.post-content pre') ? '.post-content pre' : document.querySelector('.post-content figure') ? '.post-content figure' : null",

@@ -8,10 +8,24 @@ import {
 import { useEffect } from "react";
 import { IdentityCard } from "~/components/IdentityCard";
 import { installCodeCopy } from "~/lib/code-copy";
-import "~/styles/app.css";
+import appStyles from "~/styles/app.css?url";
+
+const styleLinks = [
+  { rel: "stylesheet", href: appStyles },
+  { rel: "preconnect", href: "https://fonts.googleapis.com" },
+  {
+    rel: "preconnect",
+    href: "https://fonts.gstatic.com",
+    crossOrigin: "anonymous" as const,
+  },
+  {
+    rel: "stylesheet",
+    href: "https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,100..900;1,100..900&display=swap",
+  },
+];
 
 export const Route = createRootRoute({
-  head: () => ({
+  head: ({ matches }) => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
@@ -23,16 +37,10 @@ export const Route = createRootRoute({
     ],
     links: [
       { rel: "icon", href: "/favicon.ico" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      {
-        rel: "preconnect",
-        href: "https://fonts.gstatic.com",
-        crossOrigin: "anonymous",
-      },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,100..900;1,100..900&display=swap",
-      },
+      // The film on the home page brings its own styles, and must not wait.
+      ...(matches.some(({ routeId }) => (routeId as string) === "/")
+        ? []
+        : styleLinks),
       {
         rel: "alternate",
         type: "application/rss+xml",
@@ -51,9 +59,23 @@ export const Route = createRootRoute({
 
 function RootDocument() {
   const location = useLocation();
-  const isHomePage = location.pathname === "/";
+  const isWritingPage = location.pathname.replace(/\/$/, "") === "/writing";
 
   useEffect(() => installCodeCopy(), []);
+
+  if (location.pathname === "/") {
+    return (
+      <html lang="en">
+        <head>
+          <HeadContent />
+        </head>
+        <body>
+          <Outlet />
+          <Scripts />
+        </body>
+      </html>
+    );
+  }
 
   return (
     <html lang="en">
@@ -66,13 +88,23 @@ function RootDocument() {
         </a>
         <div className="site-shell min-h-screen">
           <div className="container site-container">
-            {isHomePage ? <IdentityCard variant="full" /> : null}
+            {isWritingPage ? (
+              <>
+                {/* The canvas of the wordmark reaches over it. */}
+                <a className="post-back-link relative z-10" href="/">
+                  ← Home
+                </a>
+                <IdentityCard variant="full" />
+              </>
+            ) : null}
 
             <main
               id="main-content"
               tabIndex={-1}
               className={
-                isHomePage ? "main-section home-main-section" : "main-section"
+                isWritingPage
+                  ? "main-section home-main-section"
+                  : "main-section"
               }
             >
               <Outlet />

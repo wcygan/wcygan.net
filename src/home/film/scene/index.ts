@@ -1,0 +1,1088 @@
+/**
+ * Williams Bay on a July evening, following a boat across it. No React in here: `BayView.tsx` gives it a canvas
+ * and passes on what people do. Nothing touches `window` until `start` runs, so pages can be rendered on a server.
+ */
+import { ON } from "../draw/codes";
+import { kindled, snuff, type Kindled } from "../draw/kindle";
+import { Painter, type Moment } from "../draw/painter";
+import { View } from "../draw/view";
+import type { Loading } from "../load/index";
+import type { PartName, Parts } from "../load/make";
+import { beginning } from "../openings";
+import { Anchored } from "./anchored";
+import { Cloth } from "./cloth";
+import { Copies } from "./copies";
+import { Director } from "./director";
+import { FleetView } from "./fleet";
+import { harbor } from "./harbor";
+import { HeightMap } from "./heights";
+import { mulberry, nothing } from "./kit";
+import { Lake } from "./lake";
+import { Relief } from "./land";
+import { MailJumper } from "./mail";
+import { Vector3 } from "./math";
+import { Beat, Pace, Screen, rungs, turnsFor60, type Rung } from "./pace";
+import { Crowd } from "./people";
+import { Waters } from "./places";
+import { CELL } from "./prints";
+import { Shore } from "./shore";
+import { Finder, sights, subjects, type Subject } from "./subjects";
+import { makeFleet, type Fleet } from "./traffic";
+import { Trees, type TreeDetail } from "./trees";
+import { Glare, Mirror, Sunlight } from "./views";
+import { HullFoam, Spray, Wakes } from "./wakes";
+import { Fish, Gulls } from "./wild";
+import { Wind } from "./wind";
+
+export interface Spot {
+  id: string;
+  name: string;
+  fact: string;
+}
+export interface Listing {
+  id: string;
+  button: string;
+}
+
+export interface Options {
+  /** Resolves once the still is on the screen. Nothing may stop the page before that. */
+  shown: Promise<void>;
+  /** A canvas that nothing has drawn in yet, with its shaders on the way. Closing the scene uses it up. */
+  kindled: Kindled;
+  /** Where the canvas goes with its first picture, and what it fills. Safari would stop the page for one that is there while the graphics card is busy. */
+  room: HTMLElement;
+  /** Follows the named thing on screen. */
+  label: HTMLElement;
+  /** The scene's parts, from `load`. They may still be on their way. */
+  parts: Loading;
+  signal?: AbortSignal;
+  /** Whether a plain mouse wheel zooms, or only with Ctrl or Command held, so pages can still scroll. */
+  wheel?: "zoom" | "modifier";
+  /** `page`: one finger moves the picture only sideways, because up and down scrolls the page. */
+  touch?: "own" | "page";
+  /** Which first picture to begin with, below BEGINNINGS. The picture it starts from is always the same, so a still can stand in for it. */
+  beginning: number;
+  /** Decides where the Baja and the camera go from there. */
+  seed: number;
+  /** Whether time runs from the start. */
+  playing?: boolean;
+  /** The thing being pointed at, or just arrived at. */
+  onSpot?: (spot: Spot | null) => void;
+  /** What the camera stays with: 'baja' unless someone asked to see something else. */
+  onFollow?: (id: string) => void;
+  onReady?: (things: Listing[]) => void;
+  onPlaying?: (playing: boolean) => void;
+  /** The camera has left the place high above the shore where the film begins. */
+  onDive?: () => void;
+  /** The browser took the graphics away, as it may after a sleep. Start again on a fresh canvas. */
+  onLost?: () => void;
+}
+
+export interface Scene {
+  visit(id: string): void;
+  /** Back to following the Baja. */
+  home(): void;
+  zoom(factor: number): void;
+  play(on: boolean): void;
+  /** While on, the camera stays where the film begins. After that this changes nothing. */
+  wait(on: boolean): void;
+  dispose(): void;
+  /** For tests and tuning. */
+  readonly inspect: Inspect;
+}
+
+export interface Inspect {
+  painter: Painter;
+  director: Director;
+  fleet: Fleet;
+  things: Subject[];
+  seed: number;
+  stats: () => Record<string, number>;
+  /** Let some seconds pass at once, then draw. */
+  step: (seconds: number) => void;
+  /** Draw one picture from anywhere. */
+  from: (
+    eye: [number, number, number],
+    to: [number, number, number],
+    fov?: number,
+  ) => void;
+  /** Keep to one level of detail, or let it adapt again. */
+  hold: (level: number | null) => void;
+  /** Called after each picture with the time it was due and the seconds that passed in it. */
+  watch: ((now: number, dt: number) => void) | null;
+}
+
+/** From everything on to the least a slow device can manage. `mirror` is the size of the reflection picture. */
+const LEVELS: { mirror: number; shadow: number; trees: TreeDetail }[] = [
+  { mirror: 0.5, shadow: 1, trees: { near: 62, reach: 4200 } },
+  { mirror: 0.34, shadow: 1, trees: { near: 45, reach: 3400 } },
+  { mirror: 0.25, shadow: 2, trees: { near: 28, reach: 2700 } },
+  { mirror: 0, shadow: 3, trees: { near: 0, reach: 2200 } },
+];
+/** Metres to each side that the shadow picture may cover. */
+const SHADOWS = [64, 100, 160, 260];
+/** Seconds without a touch before the camera leaves something else and returns to the Baja. */
+const PATIENCE = 22;
+/** Seconds that a resting pointer still points at things, and that a name stays up once the camera is there. */
+const POINTING = 2.5,
+  NAMED = 5;
+
+/** Remembers when something was done, for measuring. */
+const note = (what: string) => performance.mark(`bay ${what}`);
+/** Lets the page breathe between heavy steps. A message comes back at once, while browsers hold back timers that follow each other. */
+const breathe = () =>
+  new Promise<void>((done) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      done();
+    };
+    port2.postMessage(0);
+  });
+
+export async function start(o: Options): Promise<Scene> {
+  const { gl } = o.kindled,
+    canvas = gl.canvas as HTMLCanvasElement,
+    coarse = matchMedia("(pointer: coarse)").matches,
+    lost = () => o.onLost?.();
+  canvas.addEventListener("webglcontextlost", lost);
+  const undo: (() => void)[] = [
+    () => {
+      canvas.removeEventListener("webglcontextlost", lost);
+      snuff(o.kindled);
+    },
+  ];
+  const stop = () => {
+    for (const f of undo.splice(0).reverse()) f();
+  };
+  if (gl.isContextLost()) {
+    lost();
+    return new Promise(() => {});
+  } // it happened before anyone listened
+  try {
+    return await build(o, coarse, undo, stop);
+  } catch (error) {
+    stop();
+    throw error;
+  }
+}
+
+async function build(
+  o: Options,
+  coarse: boolean,
+  undo: (() => void)[],
+  stop: () => void,
+): Promise<Scene> {
+  const {
+      signal,
+      seed,
+      kindled: { gl },
+    } = o,
+    canvas = gl.canvas as HTMLCanvasElement,
+    pause = async () => {
+      await breathe();
+      signal?.throwIfAborted();
+    },
+    { opening, boats: number } = beginning(o.beginning);
+  // While the files load, learn how often the screen can show a picture.
+  const screen = new Screen();
+  let count = requestAnimationFrame(function tick(now) {
+    screen.offer(now);
+    count = requestAnimationFrame(tick);
+  });
+  undo.push(() => cancelAnimationFrame(count));
+  // Everything goes to the graphics card as soon as it is here, and the shaders are tried out as soon as they are ready. While the card is busy with that, the page goes on with the scene.
+  note("code");
+  const painter = new Painter(o.kindled, coarse ? 1024 : 2048),
+    use = async <N extends PartName, T>(name: N, by: (part: Parts[N]) => T) => {
+      const part = await o.parts[name];
+      signal?.throwIfAborted();
+      note(name);
+      return by(part);
+    };
+  const parts = {
+    land: use("land", (p) => {
+      painter.setShore(p.bay.shoreNear, p.bay.shoreFar);
+      return p;
+    }),
+    shade: use("shade", (p) => {
+      painter.setShade(p);
+      return p;
+    }),
+    trees: use("trees", (p) => {
+      painter.keep(...p.crowns);
+      return p;
+    }),
+    shapes: use("shapes", (p) => {
+      painter.setNoise(p.noise);
+      painter.setCloth(p.cloth);
+      return { ...p, board: painter.photo(p.board) };
+    }),
+    baja: use("baja", (p) => {
+      painter.keep(p.body, p.glass, p.lite, p.propeller, p.wheel);
+      return p;
+    }),
+    near: use("near", (p) => painter.photo(p)),
+    far: use("far", (p) => painter.photo(p)),
+    clouds: use("clouds", (p) =>
+      painter.setClouds(p, (mulberry(o.beginning ^ 0x3c1f)() - 0.5) * 1.8),
+    ),
+    scenery: use("scenery", (p) => {
+      painter.keep(...Object.values(p));
+      return p;
+    }),
+  };
+  const ready = o.shown.then(() =>
+    kindled(
+      o.kindled,
+      (some) => {
+        painter.begin(some);
+        note(`shaders ${some}`);
+      },
+      signal,
+    ),
+  );
+  for (const p of [ready, ...Object.values(parts)]) p.catch(() => {}); // each is awaited below
+
+  // ---- The world
+  const [
+      { bay: land, heights, spare },
+      shade,
+      { crowns, leaves },
+      shapes,
+      baja,
+    ] = await Promise.all([
+      parts.land,
+      parts.shade,
+      parts.trees,
+      parts.shapes,
+      parts.baja,
+    ]),
+    { made } = shapes;
+  const [x0, z0, w0, d0] = land.near.area,
+    lake = new Lake(land.shoreNear, land.shoreFar, {
+      area: [x0, -(z0 + d0), w0, d0],
+      columns: shade.width,
+      data: shade.data,
+    }),
+    relief = new Relief(land, new HeightMap(heights)),
+    wind = new Wind(); // the shade picture's first row is the south edge
+  const trees = new Trees(painter, land.trees, crowns, lake),
+    copies = new Copies(painter);
+  for (const [name, model] of Object.entries(made))
+    copies.shape(
+      name,
+      model,
+      name === "fish" || name === "gull" || name === "board"
+        ? ON.screen
+        : name === "spar"
+          ? ON.screen | ON.shadow
+          : ON.all,
+      name === "board" ? shapes.board : undefined,
+    );
+  copies.shape("baja", baja);
+  copies.shape("baja-lite", { body: baja.lite });
+  copies.shape("baja-propeller", { body: baja.propeller });
+  copies.shape("baja-wheel", { body: baja.wheel });
+  await pause();
+  note("world");
+  const waters = new Waters(spare),
+    fleet = makeFleet(land, waters, opening, number),
+    { mail } = fleet;
+  await pause();
+  note("fleet");
+  const wakes = new Wakes(painter, 24),
+    foam = new HullFoam(painter, 24),
+    spray = new Spray(painter),
+    cloth = new Cloth(painter),
+    crowd = new Crowd(painter, shapes.people, 760);
+  // The triangles of all that stands still were made in a worker by going through the same steps.
+  harbor(
+    land,
+    copies,
+    [0, 1, 2].map((i) => made[`harbor-${i}`].length),
+    nothing,
+  );
+  const shore = new Shore({
+    land,
+    lake,
+    ground: relief.ground,
+    cloth,
+    copies,
+    crowd,
+    spray,
+    wind,
+    wood: nothing,
+    things: nothing,
+  });
+  await pause();
+  note("shore");
+  const boats = new FleetView({
+      baja,
+      made,
+      cloth,
+      wakes,
+      foam,
+      spray,
+      crowd,
+      copies,
+      fleet,
+      wind,
+    }),
+    anchored = new Anchored(fleet, copies, crowd, spray);
+  shore.addFlag(CELL.usa, boats.nodes.get("mail")!, [0, 5.72, 12.5], 1.7);
+  shore.addFlag(CELL.usa, boats.nodes.get("woodie")!, [0, 1.75, 3.6], 0.7);
+  shore.addFlag(CELL.usa, boats.nodes.get("cove-1")!, [1.1, 3.1, 3.4], 0.8);
+  shore.addFlag(CELL.usa, boats.nodes.get("lone-1")!, [1.1, 3.1, 3.4], 0.8);
+  shore.addMarks(fleet.courses.flatMap((c) => [c.lee, c.windward]));
+  new MailJumper(
+    mail,
+    fleet.stops,
+    boats.nodes.get("mail")!,
+    crowd,
+    copies,
+    mulberry(8),
+  );
+  await pause();
+  note("boats");
+
+  // ---- The view
+  const finder = new Finder(subjects(land, fleet, shore.strollers)),
+    director = new Director(
+      fleet.baja,
+      sights(fleet, land),
+      (x, z, soon) => Math.max(relief.top(x, z), fleet.over(x, z, soon)),
+      (x, z) => waters.room(x, z),
+      opening,
+      seed,
+    ),
+    { camera } = director;
+  const view = new View(),
+    mirror = new Mirror(),
+    sun = new Sunlight(),
+    glare = new Glare(),
+    v = new Vector3();
+  /** Open water a little way ahead of the camera. */
+  const ahead = (random: () => number) => {
+    const { ahead: way, position: at } = camera,
+      far = 26 + random() * 50,
+      across = (random() - 0.5) * far * 0.8,
+      l = Math.hypot(way.x, way.z) || 1,
+      x = at.x + (way.x * far - way.z * across) / l,
+      z = at.z + (way.z * far + way.x * across) / l;
+    return lake.shore(x, z) > 5 &&
+      waters.room(x, z) > -44 &&
+      Math.hypot(x - fleet.baja.x, z - fleet.baja.z) > 9
+      ? ([x, z] as const)
+      : null;
+  };
+  const gulls = new Gulls(copies, mail, shore.perches),
+    fish = new Fish(copies, spray, ahead);
+  cloth.seal();
+  copies.seal();
+  note("boats and people");
+  await pause();
+
+  const pace = new Pace(),
+    beat = new Beat();
+  let ladder: Rung[] = [];
+  let width = 1,
+    height = 1,
+    ratio = 1,
+    level = 0,
+    stay = 1,
+    held: number | null = null,
+    t = 40,
+    frame = 0;
+  let playing = o.playing ?? true,
+    visible = true,
+    awake = !document.hidden,
+    raf = 0,
+    last = 0,
+    dirty = true;
+  let hover: Subject | null = null,
+    visit: Subject | null = null,
+    shownSpot = "",
+    touched = 0,
+    moved = 0,
+    named = 0;
+  const pointer = { x: 0, y: 0, inside: false, px: 0, py: 0 };
+
+  const size = () => {
+    width = Math.max(1, o.room.clientWidth);
+    height = Math.max(1, o.room.clientHeight);
+    // Phones and tablets keep to 60 pictures a second. With more they soon get hot, and then they slow down.
+    ladder = rungs(
+      Math.min(devicePixelRatio || 1, 2, Math.sqrt(8.4e6 / (width * height))),
+      coarse ? 1 : 0,
+      LEVELS.length,
+      turnsFor60(screen.turn),
+      coarse,
+    );
+    applySize();
+  };
+  const applySize = () => {
+    [ratio, level, stay] =
+      ladder[(pace.step = Math.min(pace.step, ladder.length - 1))];
+    if (held !== null) [ratio, level] = [ladder[0][0], held];
+    pace.aim(stay * screen.turn, stay < turnsFor60(screen.turn));
+    const wide = Math.max(1, Math.floor(width * ratio)),
+      high = Math.max(1, Math.floor(height * ratio)),
+      { mirror: share } = LEVELS[level];
+    if (canvas.width !== wide) canvas.width = wide;
+    if (canvas.height !== high) canvas.height = high;
+    director.resize(width, height);
+    dirty = true;
+    if (share)
+      painter.resize(
+        Math.round(Math.min(1100, wide * share)),
+        Math.round(Math.min(700, high * share)),
+      );
+  };
+  /** Height in pixels of something one metre tall, one metre away. */
+  const scale = () => (height * camera.lens) / 2;
+
+  // The picture of shadows covers what is around the boat.
+  let reach = 0;
+  const aimSun = () => {
+    const want = director.distance * 1.15 + 26,
+      n = SHADOWS.findIndex((s) => s >= want),
+      next = SHADOWS[n < 0 ? SHADOWS.length - 1 : n];
+    if (
+      next > reach ||
+      (next < reach * 0.99 && SHADOWS[SHADOWS.indexOf(reach) - 1] > want * 1.12)
+    )
+      reach = next;
+    v.copy(director.focus).lerp(camera.position, 0.25);
+    sun.look(v.x, 0, v.z, reach, coarse ? 1024 : 2048);
+  };
+
+  /** Move the world on by dt seconds, and the camera with it. */
+  const advance = (dt: number) => {
+    t += dt;
+    wind.update(dt);
+    fleet.step(t, dt, (x, z) => wind.at(x, z));
+    boats.trail(t, dt, camera.position);
+    fish.update(dt);
+  };
+  const see = () => {
+    view.set(
+      camera.clip.elements,
+      camera.position.x,
+      camera.position.y,
+      camera.position.z,
+    );
+  };
+  const look = (dt: number, still = false) => {
+    director.update(t, dt, still);
+    see();
+  };
+  /** Put every boat, flag and float where it is now. */
+  const settle = (dt: number) => {
+    boats.update(t, dt, camera.position);
+    anchored.update(t);
+    shore.update(t);
+  };
+  const side = [0, 0, 0],
+    up = [0, 0, 0],
+    way = [0, 0, 0],
+    moment: Moment = {
+      time: 0,
+      view,
+      ahead: way,
+      side,
+      up,
+      aspect: 1,
+      lens: 1,
+      mirrored: null,
+      sun: sun.view,
+      edge: 0,
+      shadows: true,
+      glare: glare.now,
+      gusts: wind.now,
+      ways: wind.ways,
+    };
+  const draw = (dt: number) => {
+    const l = LEVELS[level],
+      aim =
+        pointer.inside && playing && last - moved < POINTING * 1000
+          ? pointer
+          : null,
+      { aspect, lens, position: at } = camera;
+    frame++;
+    crowd.update(t, dt, camera, view, scale(), aim, height);
+    gulls.update(t, dt, camera, aim, height);
+    cloth.update();
+    spray.update(dt);
+    wakes.send();
+    foam.send();
+    trees.sort(
+      camera,
+      view,
+      director.focus,
+      l.trees,
+      dt || 1,
+      dirty,
+      director.standing,
+    );
+    aimSun();
+    glare.update(camera, at.y - lake.shadeTop(at.x, at.z), dt || 1);
+    const mirrored = l.mirror ? mirror.look(camera) : null,
+      shadows = dirty || frame % l.shadow === 0;
+    copies.send([
+      [ON.screen, view],
+      ...(mirrored ? [[ON.mirror, mirrored] as const] : []),
+      ...(shadows ? [[ON.shadow, sun.view] as const] : []),
+    ]);
+    camera.ahead.toArray(way);
+    v.copy(camera.right)
+      .multiplyScalar(aspect / lens)
+      .toArray(side);
+    v.copy(camera.up).divideScalar(lens).toArray(up);
+    painter.paint(
+      Object.assign(moment, {
+        time: t,
+        aspect,
+        lens,
+        mirrored,
+        edge: sun.edge,
+        shadows,
+      }),
+    );
+    dirty = false;
+  };
+
+  // ---- Names
+  const tell = (s: Subject | null) => {
+    const key = s?.id ?? "";
+    if (key === shownSpot) return;
+    shownSpot = key;
+    measure = 15;
+    o.onSpot?.(s && { id: s.id, name: s.name, fact: s.fact });
+    canvas.style.cursor = hover ? "pointer" : "";
+  };
+  let measure = 0,
+    wide = 240,
+    tallLabel = 70;
+  const placeLabel = () => {
+    const s = finder.all.find((x) => x.id === shownSpot);
+    if (!s) return;
+    // React fills in the new words a moment later, so keep measuring for a few frames.
+    if (measure > 0) {
+      measure--;
+      const box = o.label.firstElementChild as HTMLElement | null;
+      if (box) {
+        wide = box.offsetWidth;
+        tallLabel = box.offsetHeight;
+      }
+    }
+    const at = s.where();
+    v.set(at.x, at.y, at.z);
+    const d = v.distanceTo(camera.position);
+    camera.see(v);
+    const x = Math.min(width - 12, Math.max(12, (v.x * 0.5 + 0.5) * width)),
+      y =
+        (0.5 - v.y * 0.5) * height -
+        Math.min(height * 0.3, (s.size * scale()) / d) -
+        10;
+    o.label.style.transform = `translate(${x.toFixed(1)}px, ${Math.max(tallLabel + 10, Math.min(height - 40, y)).toFixed(1)}px)`;
+    o.label.style.setProperty(
+      "--shift",
+      `${(Math.min(0, width - 12 - x - wide / 2) || Math.max(0, 12 + wide / 2 - x)).toFixed(1)}px`,
+    );
+    o.label.dataset.off = String(
+      v.z > 1 || Math.abs(v.x) > 1.15 || Math.abs(v.y) > 1.2,
+    );
+  };
+  const greet = (s: Subject, k: number) => {
+    const c = s.craft;
+    if (c) {
+      c.cheer = Math.max(c.cheer, k);
+      if ("boat" in c) {
+        const b = c.boat as { cheer: number };
+        b.cheer = Math.max(b.cheer, k * 0.8);
+      }
+    } else
+      for (const r of fleet.rafted)
+        if (r.party.party.id === s.id) r.cheer = Math.max(r.cheer, k);
+  };
+  const go = (s: Subject) => {
+    greet(s, 1);
+    s.choose?.();
+    if (s.id === "baja") {
+      home();
+      return;
+    }
+    visit = s;
+    o.onFollow?.(s.id);
+    director.visit(s, t);
+    if (!playing) director.cut(t);
+    named = performance.now();
+    wake();
+  };
+  const home = () => {
+    const away = visit;
+    visit = null;
+    o.onFollow?.("baja");
+    director.home(t, !playing);
+    if (away && !playing) director.cut(t);
+    wake();
+  };
+
+  // ---- Pointer, touch, wheel and keys
+  const spotAt = (e: { clientX: number; clientY: number }) => {
+    const b = canvas.getBoundingClientRect(),
+      scale = width / b.width;
+    return { x: (e.clientX - b.left) * scale, y: (e.clientY - b.top) * scale };
+  }; // it is a little larger during the first seconds
+  const touches = new Map<number, { x: number; y: number }>();
+  let grabbed: { x: number; y: number; far: number; mine?: boolean } | null =
+      null,
+    spread = 0,
+    blown = 0;
+  const lastWater = new Vector3(1e9, 0, 0);
+  const point = (x: number, y: number, touch: boolean) => {
+    pointer.px = x;
+    pointer.py = y;
+    pointer.x = (x / width) * 2 - 1;
+    pointer.y = 1 - (y / height) * 2;
+    pointer.inside = true;
+    moved = performance.now();
+    if (!touch) director.point(pointer.x, pointer.y);
+    const p = director.water(pointer.x, pointer.y);
+    if (!p) {
+      lastWater.x = 1e9;
+      return;
+    }
+    const dx = p.x - lastWater.x,
+      dz = p.z - lastWater.z,
+      far = Math.hypot(dx, dz),
+      radius = Math.min(75, Math.max(5, p.distanceTo(camera.position) * 0.085)),
+      now = performance.now();
+    if (far > 1e6) {
+      lastWater.copy(p);
+      return;
+    }
+    if (playing && far > radius * 0.42 && now - blown > 90) {
+      wind.blow(
+        p.x,
+        p.z,
+        dx,
+        dz,
+        radius,
+        0.45 + Math.min(0.75, (far / radius) * 0.3),
+      );
+      blown = now;
+      lastWater.copy(p);
+    }
+  };
+  const on = <K extends keyof HTMLElementEventMap>(
+    name: K,
+    f: (e: HTMLElementEventMap[K]) => void,
+    options?: AddEventListenerOptions,
+  ) => {
+    canvas.addEventListener(name, f, options);
+    undo.push(() => canvas.removeEventListener(name, f, options));
+  };
+  on("pointerdown", (e) => {
+    if (e.button > 0) return;
+    const p = spotAt(e);
+    canvas.setPointerCapture(e.pointerId);
+    touches.set(e.pointerId, p);
+    grabbed = { ...p, far: 0 };
+    if (touches.size === 2) {
+      const [a, b] = [...touches.values()];
+      spread = Math.hypot(a.x - b.x, a.y - b.y);
+      grabbed.far = 99;
+    }
+    point(p.x, p.y, e.pointerType !== "mouse");
+    wake();
+  });
+  on("pointermove", (e) => {
+    const p = spotAt(e),
+      before = touches.get(e.pointerId);
+    if (before && grabbed) {
+      touches.set(e.pointerId, p);
+      const dx = p.x - before.x,
+        dy = p.y - before.y;
+      grabbed.far += Math.hypot(dx, dy);
+      if (touches.size >= 2) {
+        const [a, b] = [...touches.values()],
+          now = Math.hypot(a.x - b.x, a.y - b.y);
+        if (spread > 0 && now > 0) director.zoom(spread / now);
+        spread = now;
+        director.drag(dx / 2, dy / 2, height);
+      } else if (grabbed.far > (e.pointerType === "mouse" ? 4 : 9)) {
+        // The browser takes a moment to tell a scroll from a drag. Don't move the picture for a swipe that will scroll the page.
+        grabbed.mine ??=
+          o.touch !== "page" ||
+          e.pointerType === "mouse" ||
+          Math.abs(p.x - grabbed.x) > Math.abs(p.y - grabbed.y);
+        if (grabbed.mine) {
+          director.drag(dx, dy, height);
+          canvas.style.cursor = "grabbing";
+        }
+      }
+    }
+    if (touches.size < 2) point(p.x, p.y, e.pointerType !== "mouse");
+    wake();
+  });
+  /** A click on open water makes a fish jump there, bigger when it is far away. */
+  const poke = () => {
+    const p = playing ? director.water(pointer.x, pointer.y) : null;
+    if (!p || lake.shore(p.x, p.z) < 3) return;
+    fish.jump(
+      p.x,
+      p.z,
+      Math.min(5, Math.max(1, p.distanceTo(camera.position) / 42)),
+    );
+    wind.blow(
+      p.x,
+      p.z,
+      0,
+      -1,
+      Math.max(4, p.distanceTo(camera.position) * 0.04),
+      0.7,
+    );
+  };
+  const release = (e: PointerEvent) => {
+    const tapped =
+      grabbed &&
+      grabbed.far <= (e.pointerType === "mouse" ? 4 : 9) &&
+      touches.size === 1 &&
+      e.type === "pointerup";
+    touches.delete(e.pointerId);
+    spread = 0;
+    if (tapped) {
+      const s = finder.find(
+        pointer.px,
+        pointer.py,
+        camera,
+        width,
+        height,
+        e.pointerType === "mouse" ? 24 : 38,
+        hover,
+      );
+      if (s) go(s);
+      else poke();
+    }
+    if (!touches.size) {
+      grabbed = null;
+      canvas.style.cursor = "";
+      if (e.pointerType !== "mouse") pointer.inside = false;
+    }
+    wake();
+  };
+  on("pointerup", release);
+  on("pointercancel", release);
+  on("pointerleave", (e) => {
+    if (e.pointerType === "mouse" && !touches.size) {
+      pointer.inside = false;
+      hover = null;
+      director.point(0, 0);
+      lastWater.x = 1e9;
+      wake();
+    }
+  });
+  on(
+    "wheel",
+    (e) => {
+      if (o.wheel === "modifier" && !e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const lines = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1;
+      director.zoom(
+        Math.exp(
+          Math.max(
+            -0.5,
+            Math.min(0.5, e.deltaY * lines * (e.ctrlKey ? 0.009 : 0.0016)),
+          ),
+        ),
+      );
+      wake();
+    },
+    { passive: false },
+  );
+  on("keydown", (e) => {
+    const step = height * 0.14,
+      moves: Record<string, () => void> = {
+        ArrowLeft: () => director.drag(step, 0, height),
+        ArrowRight: () => director.drag(-step, 0, height),
+        ArrowUp: () => director.drag(0, step * 0.5, height),
+        ArrowDown: () => director.drag(0, -step * 0.5, height),
+        "+": () => director.zoom(0.75),
+        "=": () => director.zoom(0.75),
+        "-": () => director.zoom(1.34),
+        _: () => director.zoom(1.34),
+        Escape: home,
+        "0": home,
+        Home: home,
+        " ": () => play(!playing),
+      };
+    const f = moves[e.key];
+    if (!f || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    f();
+    wake();
+  });
+
+  // ---- The loop: runs while in view; a still picture is redrawn only when something changes.
+  let settling = 0;
+  /** From 0 to 1 in the first moments, while the still gives way to this picture: the world starts to move from standing, so the two never differ. */
+  let begun = 0;
+  /** Until the camera leaves the place where the film begins. */
+  let above = true;
+  const tick = (now: number) => {
+    raf = 0;
+    if (screen.offer(now)) {
+      const rows = ladder.length;
+      size();
+      if (pace.step) {
+        pace.step += Math.max(0, ladder.length - rows);
+        applySize();
+      }
+    }
+    const ms = last ? now - last : stay * screen.turn;
+    if (last && ms < (stay - 0.5) * screen.turn) {
+      raf = requestAnimationFrame(tick);
+      return;
+    }
+    last = now;
+    const dt = Math.min(0.05, beat.step(ms, screen.turn) / 1000);
+    settling -= dt;
+    if (playing) begun = Math.min(1, begun + dt / 0.8);
+    const passed = playing ? dt * begun * begun : 0;
+    if (visit && !touches.size && playing && now - touched > PATIENCE * 1000)
+      home();
+    if (playing) advance(passed);
+    look(dt);
+    if (above && !director.opening) {
+      above = false;
+      o.onDive?.();
+    }
+    settle(passed);
+    // Things drift past a resting pointer; that isn't pointing.
+    if (pointer.inside && !touches.size && now - moved < POINTING * 1000) {
+      const s = finder.find(
+        pointer.px,
+        pointer.py,
+        camera,
+        width,
+        height,
+        20,
+        hover,
+      );
+      if (s !== hover) {
+        hover = s;
+        if (s) greet(s, 0.35);
+      }
+      canvas.style.cursor = hover ? "pointer" : "";
+    } else if (!touches.size) {
+      hover = null;
+      canvas.style.cursor = "";
+    }
+    if (visit && !director.arrived(t)) named = now;
+    tell(hover ?? (now - named < NAMED * 1000 ? visit : null));
+    draw(passed);
+    placeLabel();
+    inspect.watch?.(now, dt);
+    if (playing && held === null && pace.next(ms, ladder.length - 1))
+      applySize();
+    if (playing || settling > 0) raf = requestAnimationFrame(tick);
+    else last = 0;
+  };
+  const wake = () => {
+    touched = performance.now();
+    settling = 1.5;
+    if (!raf && visible && awake) {
+      last = 0;
+      raf = requestAnimationFrame(tick);
+    }
+  };
+  const rest = () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    last = 0;
+    pace.fresh();
+  };
+  const play = (now: boolean) => {
+    if (playing !== now) {
+      playing = now;
+      o.onPlaying?.(now);
+    }
+    wake();
+  };
+
+  const seen = new IntersectionObserver(
+      ([e]) => {
+        visible = e.isIntersecting;
+        if (visible) wake();
+        else rest();
+      },
+      { rootMargin: "60px" },
+    ),
+    sized = new ResizeObserver(() => {
+      size();
+      wake();
+    });
+  const hidden = () => {
+    awake = !document.hidden;
+    if (awake) wake();
+    else rest();
+  };
+  document.addEventListener("visibilitychange", hidden);
+  undo.push(
+    rest,
+    () => seen.disconnect(),
+    () => sized.disconnect(),
+    () => document.removeEventListener("visibilitychange", hidden),
+  );
+
+  const inspect: Inspect = {
+    painter,
+    director,
+    fleet,
+    seed,
+    things: finder.all,
+    watch: null,
+    stats: () => ({
+      calls: painter.calls,
+      triangles: painter.triangles,
+      trees: trees.shown,
+      people: crowd.shown,
+      everyone: crowd.people.length,
+      average: pace.average,
+      step: pace.step,
+      ratio,
+      level,
+      turn: screen.turn,
+      stay,
+      t,
+    }),
+    step(seconds) {
+      for (let s = 0; s < seconds; s += 1 / 30) {
+        advance(1 / 30);
+        look(1 / 30);
+        settle(1 / 30);
+        crowd.update(t, 1 / 30, camera, view, 1);
+      }
+      dirty = true;
+      draw(0);
+    },
+    from(eye, to, fov = 38) {
+      playing = false;
+      look(0, true);
+      camera.position.set(...eye);
+      camera.lookAt(...to);
+      camera.fov = fov;
+      camera.near = 0.3;
+      camera.update();
+      see();
+      director.focus.set(...to);
+      director.distance = camera.position.distanceTo(director.focus);
+      settle(0);
+      dirty = true;
+      draw(0);
+      rest();
+    },
+    hold(l) {
+      held = l;
+      applySize();
+    },
+  };
+
+  // ---- First picture
+  // Eight seconds happen before anyone looks, so every boat already has a wake behind it.
+  t = -8;
+  for (let i = 0; i < 160; i++) {
+    advance(1 / 20);
+    if (i % 40 === 39) await pause();
+  }
+  // This moment is what the still picture shows. From here on every visit goes its own way.
+  size();
+  fleet.depart(t, seed);
+  look(0, true);
+  settle(0);
+  note("head start");
+  const [scenery, near, far] = await Promise.all([
+    parts.scenery,
+    parts.near,
+    parts.far,
+    parts.clouds,
+    ready,
+  ]);
+  signal?.throwIfAborted();
+  note("go");
+  painter.send();
+  painter.add(scenery.piers, ON.all);
+  painter.add(scenery.lakeside, ON.screen | ON.mirror);
+  painter.add(scenery.inland, ON.screen);
+  painter.add(scenery.near, ON.screen | ON.mirror, {
+    picture: near,
+    box: land.near.area,
+    oneSided: true,
+  });
+  painter.add(scenery.far, ON.screen | ON.mirror, {
+    picture: far,
+    box: land.far.area,
+    oneSided: true,
+  });
+  painter.paintForest(crowns, leaves);
+  cancelAnimationFrame(count);
+  o.room.append(canvas);
+  draw(0);
+  note("first picture");
+  o.onPlaying?.(playing);
+  o.onReady?.(
+    finder.all.flatMap(({ id, button }) => (button ? [{ id, button }] : [])),
+  );
+  await Promise.race([
+    new Promise(requestAnimationFrame),
+    new Promise((done) => setTimeout(done, 100)),
+  ]);
+  await pause(); // it is on its way to the screen
+  // Time a few pictures, and start with as much detail as this device can keep up.
+  {
+    const pixel = new Uint8Array(4),
+      once = () => {
+        const a = performance.now();
+        draw(0);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return performance.now() - a;
+      };
+    for (; ; pace.step++, applySize(), await pause()) {
+      const enough = stay * screen.turn * 0.9;
+      let least = Infinity;
+      for (let i = 0, spent = 0; i < 4 && spent < 60 && least > enough; i++) {
+        const ms = once();
+        spent += ms;
+        least = Math.min(least, ms);
+      }
+      if (least < enough || pace.step >= ladder.length - 1) break;
+    }
+  }
+  note("ready");
+  sized.observe(o.room);
+  seen.observe(canvas);
+  wake();
+
+  return {
+    visit(id) {
+      const s = finder.all.find((x) => x.id === id);
+      if (s) go(s);
+    },
+    home,
+    play,
+    wait(on) {
+      director.waits = on;
+    },
+    dispose: stop,
+    zoom(factor) {
+      director.zoom(factor);
+      wake();
+    },
+    inspect,
+  };
+}
+
+// A running scene can't swap its parts, so while developing, a change to any scene file reloads the page.
+if (import.meta.hot) import.meta.hot.accept(() => location.reload());
