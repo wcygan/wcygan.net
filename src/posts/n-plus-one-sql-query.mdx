@@ -44,9 +44,11 @@ one query:
 
 ```python
 def batch_query(db, order_ids):
+    placeholders = ", ".join("?" for _ in order_ids)
+
     return db.query(
-        "SELECT id, total FROM orders WHERE id IN (?)",
-        [order_ids],
+        f"SELECT id, total FROM orders WHERE id IN ({placeholders})",
+        order_ids,
     )
 ```
 

@@ -1,0 +1,325 @@
+/* Replication and Failover: three P0 replicas, a crash, an election, a refusal. */
+.kafka-failover-demo {
+  margin-block: 32px;
+}
+
+.kafka-failover-demo .article-graphic-title {
+  margin: 0 0 12px;
+}
+
+.kafka-failover-stage {
+  position: relative;
+  block-size: 400px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #f7f6f3;
+}
+
+.kafka-failover-label {
+  white-space: nowrap;
+  pointer-events: none;
+  color: #63635e;
+  font:
+    500 12px/1.2 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+/* Broker identity colours, darkened for AA text; Scene.tsx sets the 3D fills. */
+.kafka-failover-demo [data-broker="0"] {
+  --broker: #d4682f;
+  --broker-ink: #a14615;
+}
+
+.kafka-failover-demo [data-broker="1"] {
+  --broker: #2f6fbf;
+  --broker-ink: #23589c;
+}
+
+.kafka-failover-demo [data-broker="2"] {
+  --broker: #23927f;
+  --broker-ink: #156e5e;
+}
+
+.kafka-failover-label-actor b[data-broker] {
+  color: var(--broker-ink);
+  font-weight: 700;
+}
+
+.kafka-failover-label-actor b[data-control] {
+  color: #6a3fa0;
+  font-weight: 700;
+}
+
+.kafka-failover-label-actor {
+  display: grid;
+  justify-items: center;
+  color: #21201c;
+  font-weight: 600;
+}
+
+.kafka-failover-label-actor > span {
+  color: #63635e;
+  font-weight: 500;
+}
+
+.kafka-failover-label-actor [data-role="leader"] {
+  color: #21201c;
+  font-weight: 600;
+}
+
+.kafka-failover-label-actor [data-role="crashed"],
+.kafka-failover-label-actor [data-sync="out of sync"] {
+  color: #c12e46;
+}
+
+.kafka-failover-label-actor [data-sync="suspect"] {
+  color: #866100;
+  font-weight: 600;
+}
+
+.kafka-failover-label-actor [data-sync="in sync"] {
+  color: #187636;
+}
+
+.kafka-failover-label-record {
+  color: #21201c;
+  font-weight: 700;
+}
+
+/* Every moving signal names itself on a chip in its own colour. */
+.kafka-failover-label-signal span:not(:empty) {
+  display: inline-block;
+  padding: 2px 5px;
+  border-radius: 3px;
+  color: #fdfdfc;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.kafka-failover-label-signal [data-kind="fetch"] {
+  background: var(--broker-ink);
+}
+
+.kafka-failover-label-signal [data-kind="ack"] {
+  background: #187636;
+}
+
+.kafka-failover-label-signal [data-kind="reject"] {
+  background: #c12e46;
+}
+
+.kafka-failover-label-signal [data-kind="metadata"] {
+  background: #21201c;
+}
+
+/* Shown only while the election travels to the new leader. */
+.kafka-failover-label-badge span {
+  display: inline-block;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #6a3fa0;
+  color: #fdfdfc;
+  font-weight: 600;
+}
+
+.kafka-failover-results {
+  display: flex;
+  gap: 4px;
+  margin-block-start: 3px;
+}
+
+.kafka-failover-results em {
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.kafka-failover-results [data-ok="true"] {
+  background: #dcefdf;
+  color: #187636;
+}
+
+.kafka-failover-results [data-ok="false"] {
+  background: #f8e3e7;
+  color: #c12e46;
+}
+
+/* A crashed broker: an unmistakable red cross on its corner. */
+.kafka-failover-label-crash span {
+  display: grid;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 50%;
+  background: #c12e46;
+  color: #fdfdfc;
+  font-weight: 700;
+}
+
+.kafka-failover-label-readout {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  color: #21201c;
+}
+
+.kafka-failover-label-readout b {
+  font-weight: 600;
+}
+
+.kafka-failover-label-readout b[data-low="true"] {
+  color: #c12e46;
+}
+
+.kafka-failover-pips {
+  display: flex;
+  gap: 4px;
+}
+
+/*
+ * Each pip wears its broker's colour while in sync, gains an amber ring while
+ * a crashed broker is still listed, and turns gray once removed.
+ */
+.kafka-failover-pips i {
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: color-mix(
+    in srgb,
+    var(--broker-ink) calc(var(--sync, 1) * 100%),
+    #b9b7af
+  );
+  box-shadow: 0 0 0 calc(var(--crash, 0) * var(--sync, 1) * 2px) #e0a100;
+  color: #fdfdfc;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.kafka-failover-controls,
+.kafka-failover-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kafka-failover-controls {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+
+.kafka-failover-controls button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #21201c;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.kafka-failover-controls button:disabled {
+  color: #8d8c86;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kafka-failover-controls button:not(:disabled):hover {
+    background: #efeee9;
+  }
+}
+
+.kafka-failover-status {
+  display: grid;
+  gap: 8px;
+}
+
+.kafka-failover-status p {
+  margin: 0;
+  color: #21201c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.kafka-failover-status [role="status"] {
+  min-block-size: 3em;
+}
+
+.site-container .post-content .kafka-failover-status .kafka-failover-readout {
+  color: #63635e;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+.site-container .post-content .kafka-failover-status table {
+  inline-size: 100%;
+  margin: 4px 0 0;
+  border-collapse: collapse;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+.site-container .post-content .kafka-failover-status :is(th, td) {
+  padding: 4px 8px 4px 0;
+  border: 0;
+  border-block-end: 1px solid #e4e3de;
+  background: none;
+  color: #21201c;
+  font: inherit;
+  text-align: start;
+}
+
+.site-container .post-content .kafka-failover-status thead th {
+  color: #63635e;
+}
+
+.site-container .post-content .kafka-failover-status [data-role="crashed"],
+.site-container .post-content .kafka-failover-status [data-sync="out of sync"] {
+  color: #c12e46;
+}
+
+.site-container .post-content .kafka-failover-status [data-sync="suspect"] {
+  color: #866100;
+}
+
+@media (max-width: 639px) {
+  .kafka-failover-stage {
+    block-size: 280px;
+  }
+
+  .kafka-failover-label {
+    font-size: 10px;
+  }
+
+  .kafka-failover-label-signal span {
+    font-size: 9px;
+  }
+
+  /*
+   * Too little room beside the logs: replies to the producer keep their
+   * green or red chip, and the producer's tally names each outcome.
+   */
+  .kafka-failover-label-signal span[data-track^="producer"] {
+    display: none;
+  }
+
+  .site-container .post-content .kafka-failover-status table {
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kafka-failover-controls button {
+    transition: none;
+  }
+}

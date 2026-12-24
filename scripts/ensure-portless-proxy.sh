@@ -47,9 +47,27 @@ stop_portless_proxy_on_port() {
   bun --bun "$PORTLESS_BIN" proxy stop -p "$port" >/dev/null 2>&1 || kill "$pid" >/dev/null 2>&1 || true
 }
 
+# The Portless command asks for a password on every port below 1024. macOS does
+# not need one here. Job control gives the proxy its own process group, so Ctrl+C
+# stops the dev server without stopping the shared proxy.
+start_http_proxy_without_password() {
+  mkdir -p "$STATE_DIR"
+  set -m
+  nohup bun scripts/portless-http-proxy.ts "$STATE_DIR" "$PROXY_PORT" \
+    </dev/null >>"$STATE_DIR/proxy.log" 2>&1 &
+  set +m
+
+  for _ in {1..50}; do
+    port_is_listening "$PROXY_PORT" && return 0
+    sleep 0.1
+  done
+}
+
 # Portless can leave its fallback proxy running on 1355 after a previous
 # startup. Stop only that Portless-owned process before starting the target.
-stop_portless_proxy_on_port 1355
+if [[ "$PROXY_PORT" != "1355" ]]; then
+  stop_portless_proxy_on_port 1355
+fi
 
 proxy_pid="$(pid_on_port "$PROXY_PORT")"
 if [[ -n "$proxy_pid" ]] && ! is_portless_pid "$proxy_pid"; then
@@ -59,7 +77,9 @@ if [[ -n "$proxy_pid" ]] && ! is_portless_pid "$proxy_pid"; then
 fi
 
 if ! port_is_listening "$PROXY_PORT"; then
-  if [[ "$HTTPS" == "0" ]]; then
+  if [[ "$HTTPS" == "0" && "$PROXY_PORT" -lt 1024 && "$(uname)" == "Darwin" ]]; then
+    start_http_proxy_without_password
+  elif [[ "$HTTPS" == "0" ]]; then
     bun --bun "$PORTLESS_BIN" proxy start --port "$PROXY_PORT" --no-tls || true
   else
     bun --bun "$PORTLESS_BIN" proxy start --port "$PROXY_PORT" --https || true
@@ -94,7 +114,8 @@ diagnose_hidden_port_holder() {
       echo "" >&2
       echo "Root cause: Tailscale Serve is bound to local port 443 (target: $serve_target)." >&2
       echo "Its network extension holds the socket, so lsof shows no listener." >&2
-      echo "Move Serve to port 8443, then retry this command:" >&2
+      echo "Move Serve to a port that \`tailscale serve status\` does not already list." >&2
+      echo "For example, if 8443 is free:" >&2
       echo "  tailscale serve --https=8443 --bg $serve_target" >&2
       echo "  tailscale serve --https=443 off" >&2
       return 0

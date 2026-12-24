@@ -8,9 +8,7 @@ imageAlt: The NYSE trading floor ringed with screens streaming quotes
 imageCaption: "Updates being streamed to a trading floor."
 ---
 
-import { CdcPropagationAnimation } from "~/components/CdcPropagationAnimation";
 import { CdcWalKafkaDemo } from "~/components/CdcWalKafkaDemo";
-import { DataRetentionCascadeDemo } from "~/components/DataRetentionCascadeDemo";
 import { IncrementalEtlFlowDemo } from "~/components/IncrementalEtlFlowDemo";
 
 Someone subscribes to your website, so the application executes this SQL against the database:
@@ -21,76 +19,20 @@ SET plan = 'pro'
 WHERE id = 42;
 ```
 
-Now your derived data stores (such as [Redis](https://en.wikipedia.org/wiki/Redis) or [OpenSearch](<https://en.wikipedia.org/wiki/OpenSearch_(software)>)) may be out of sync, showing `free` instead of `pro`.
+Now your derived data stores (such as [Redis](https://en.wikipedia.org/wiki/Redis) or [OpenSearch](<https://en.wikipedia.org/wiki/OpenSearch_(software)>)) may be out of sync, showing `free` instead of `pro`. [Change Data Capture](https://en.wikipedia.org/wiki/Change_data_capture) ("CDC") reconciles the difference in near-real time by propagating database changes to downstream systems.
 
-[Change Data Capture](https://en.wikipedia.org/wiki/Change_data_capture) ("CDC") is a pattern that you can use to reconcile the differences in near-real time by propagating database changes to downstream systems in a reliable way when eventual consistency is tolerable.
-
-<CdcPropagationAnimation />
-
-CDC has a few steps:
-
-1. Postgres [commits](https://www.postgresql.org/docs/current/sql-commit.html) an [UPDATE](https://www.postgresql.org/docs/current/sql-update.html), recording it in the [write-ahead log](https://www.postgresql.org/docs/current/wal-intro.html).
-2. [Debezium](https://debezium.io/documentation/reference/stable/connectors/postgresql.html) reads the logical-decoding stream and writes a change record to a table-specific [Kafka topic](https://kafka.apache.org/intro/).
-3. A consumer applies the record to a derived data store.
+Postgres records the committed update in its [write-ahead log](https://www.postgresql.org/docs/current/wal-intro.html). [Debezium](https://debezium.io/documentation/reference/stable/connectors/postgresql.html) reads that log and writes a change record to a [Kafka topic](https://kafka.apache.org/intro/). Downstream systems consume the topic in order and track their position in it, so they never poll the source table.
 
 <CdcWalKafkaDemo />
 
-A key insight is that downstream systems do not need to poll source tables directly; they consume an ordered stream of committed changes and track their position in that stream. In this example, clients can consume from the `app.public.users` topic while keeping track of their [offset](https://kafka.apache.org/43/design/design/#consumer-position) in the stream of events.
-
-A simplified Debezium-style update record might look like this:
-
-```json
-{
-  "topic": "app.public.users",
-  "key": {
-    "id": 42
-  },
-  "value": {
-    "before": {
-      "id": 42,
-      "plan": "free"
-    },
-    "after": {
-      "id": 42,
-      "plan": "pro"
-    },
-    "source": {
-      "schema": "public",
-      "table": "users",
-      "lsn": 24023128
-    },
-    "op": "u"
-  }
-}
-```
-
-### Example: Data Retention
-
-Let's say you need a data retention pipeline: whenever a parent entity is deleted, every service holding related data should purge its own copy. This is useful to enforce retention policies and tenant offboarding. One approach is to [choreograph](https://learn.microsoft.com/en-us/azure/architecture/patterns/choreography) the operations across microservices, letting each service know when a parent entity has been deleted so it can delete the entities it owns. For example, when a customer is deleted, the order service should delete all orders for that customer.
-
-Instead of implementing a [transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html) in each microservice to reliably publish "Purge Events", you can let the deletion itself be the event. A [Flink](https://flink.apache.org/) job listens to the change streams, and for every delete (`op: "d"`) it publishes a purge event to a unified [Kafka](https://kafka.apache.org/) topic. Each service subscribes to that topic and deletes any related data on its end. Because those deletes produce their own change records, the cascade is self-propagating: deleting a customer emits a purge event, the order service deletes its orders, and those order deletes flow back through CDC as the next round of purge events.
-
-<DataRetentionCascadeDemo />
+You can run this pipeline locally with [wcygan/change-data-capture-demo](https://github.com/wcygan/change-data-capture-demo).
 
 ## At LinkedIn
 
-Change Data Capture at LinkedIn is powered by [Brooklin](https://www.linkedin.com/blog/engineering/open-source/brooklin-open-source), which helps stream database updates with low latency. A major benefit of this system is isolation between applications and online databases. Applications can scale independently from the database, which avoids the risk of bringing down the database.
+Change Data Capture at LinkedIn is powered by [Brooklin](https://www.linkedin.com/blog/engineering/open-source/brooklin-open-source), which streams database updates with low latency. It isolates applications from the online databases, so they can scale without the risk of bringing down the database.
 
-### Incremental ETL
+One use is analytics. Questions such as "What were the top 5 products purchased by English-speaking customers this week?" join tables that are not located in the same database. We answer them from offline data in [HDFS](https://apache.github.io/hadoop/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html#Introduction), away from the online databases that are performing work on behalf of a customer.
 
-For questions such as...
-
-- "What were the top 5 products purchased by English-speaking customers this week?"
-- "Which marketing campaigns drove paid upgrades from customers who first signed up on a mobile device?"
-
-... you typically need to join tables that are not located in the same database (e.g., `users`, `orders`, `product_catalog`)
-
-To decouple analytical queries from transaction processing, companies typically maintain a data lake. The data lake helps avoid resource contention with the online databases that are performing work on behalf of a customer.
-
-At LinkedIn, we store offline data in [HDFS](https://apache.github.io/hadoop/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html#Introduction). We use [Trino](https://trino.io/), [Opal](https://www.linkedin.com/blog/engineering/data-management/opal-building-a-mutable-dataset-in-data-lake), and [OpenHouse](https://www.linkedin.com/blog/engineering/open-source/open-sourcing-openhouse) to query and manage the datasets. The datasets are initialized based on a snapshot of the database (such as [mysqldump](https://dev.mysql.com/doc/refman/9.7/en/mysqldump.html)) and kept in sync through change streams with [Brooklin](https://www.linkedin.com/blog/engineering/data-streaming-processing/streaming-data-pipelines-with-brooklin), [Kafka](https://kafka.apache.org/), and [Gobblin](https://gobblin.apache.org/docs/).
+The offline datasets start from a snapshot of the database, then stay in sync through change streams with Brooklin, [Kafka](https://kafka.apache.org/), and [Gobblin](https://gobblin.apache.org/docs/). [Opal](https://www.linkedin.com/blog/engineering/data-management/opal-building-a-mutable-dataset-in-data-lake) applies each change to the offline rows.
 
 <IncrementalEtlFlowDemo />
-
-## Try it yourself
-
-Run the companion demo repository to exercise the same CDC pipeline locally: [wcygan/change-data-capture-demo](https://github.com/wcygan/change-data-capture-demo).

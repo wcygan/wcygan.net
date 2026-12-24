@@ -8,51 +8,19 @@ imageAlt: A UPS delivery truck unloading packages on a route
 imageCaption: "A worker delivers packages."
 ---
 
-import { WorkflowActivitiesDemo } from "~/components/WorkflowActivitiesDemo";
-import { DurableTaskLoopDemo } from "~/components/DurableTaskLoopDemo";
-import { WorkerCrashModesDemo } from "~/components/WorkerCrashModesDemo";
-import { RetryIdempotencyDemo } from "~/components/RetryIdempotencyDemo";
+import {
+  TemporalIdempotencyDemo,
+  TemporalRecoveryDemo,
+} from "~/components/TemporalDemos";
 
-A workflow engine like [Temporal](https://temporal.io/) (or [DBOS](https://www.dbos.dev/), [Conductor](https://conductor-oss.org/), [Restate](https://www.restate.dev/)) keeps long-running work alive across crashes, restarts, and partial failures.
+My team, [LBP Checkout & Ordering](https://www.linkedin.com/blog/engineering/platform-platformization/evolving-the-linkedin-business-platform), uses [Temporal](https://temporal.io/) to orchestrate order placement from the checkout page. When someone clicks the `Place Order` button, we start a workflow that waits for payment to succeed, then fulfills their order by provisioning a subscription.
 
-Temporal does that by running a [Workflow Execution](https://docs.temporal.io/workflow-execution) and persisting an [Event History](https://docs.temporal.io/workflow-execution/event#event-history), an append-only record similar to a [Commit Log](/commit-log). The Event History records facts such as a workflow starting, an Activity being scheduled, an Activity completing, a timer firing, a signal arriving.
+Steps in the workflow can fail. For example, the provisioning service may be down temporarily due to an incident. When it is available again, the workflow can proceed, giving the customer access to the subscription they purchased.
 
-## Workflows vs Activities
+Temporal survives failures by saving progress in an [Event History](https://docs.temporal.io/workflow-execution/event#event-history), an append-only record similar to a [commit log](/commit-log). If a Worker crashes, another Worker [replays the history](https://docs.temporal.io/workflows#resuming-a-workflow) to rebuild the workflow's state. Completed steps do not run again, because their results are already recorded.
 
-→ A **Workflow** [defines](https://docs.temporal.io/workflow-definition) the overall flow of the application by organizing a series of [activities](https://docs.temporal.io/activities) and are carried out by running that code, which results in an [execution](https://docs.temporal.io/workflow-execution).
+<TemporalRecoveryDemo />
 
-→ An **Activity** executes a single, well-defined unit of work, such as: a database write, an API call, or sending an email.
+Durable execution records progress, but it does not make side effects exactly once. If a Worker charges a card and then crashes before completion is recorded, a retry may charge the card again. Temporal recommends making each step [idempotent](https://docs.temporal.io/activity-definition#idempotency), for example by sending an idempotency key with the payment.
 
-<WorkflowActivitiesDemo />
-
-## Orchestration
-
-A Temporal application orchestrates many components. The [Temporal Service](https://docs.temporal.io/temporal-service) stores history, schedules tasks, and coordinates state transitions. [Workers](https://docs.temporal.io/workers#worker) poll [Task Queues](https://docs.temporal.io/task-queue), execute Workflow and Activity code, and report results back to the service. When a Worker resumes a Workflow, [it replays the Event History](https://docs.temporal.io/workflows#resuming-a-workflow) to rebuild the workflow state. Completed activites won't be recomputed because their results are serialized and stored in [ActivityTaskCompleted](https://docs.temporal.io/references/events#activitytaskcompleted) in the Event History.
-
-<DurableTaskLoopDemo />
-
-## Retries and idempotency
-
-Durable execution records progress, but it does not make side effects exactly once. If a Worker sends an email and then crashes before completion is recorded, a retry may run that code again. Temporal [retries Activities](https://docs.temporal.io/encyclopedia/retry-policies#activity-execution) by default. It's recommended that [Activities are idempotent](https://docs.temporal.io/activity-definition#idempotency): use idempotency keys, unique constraints, guarded updates, or similar techniques to avoid performing a side effect more than once.
-
-<RetryIdempotencyDemo />
-
-## Worker crash mechanics
-
-If a Worker dies during a [Workflow Task](https://docs.temporal.io/tasks#workflow-task), another Worker can replay the Event History and continue the workflow execution from the same point. If it dies during an [Activity Task](https://docs.temporal.io/tasks#activity-task), Temporal cannot know whether the external side effect happened; it waits for a [timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures#start-to-close-timeout), then retries if the Activity's policy allows it.
-
-<WorkerCrashModesDemo />
-
-## At LinkedIn
-
-My team, [LBP Checkout & Ordering](https://www.linkedin.com/blog/engineering/platform-platformization/evolving-the-linkedin-business-platform), uses [Temporal](https://temporal.io/) to orchestrate Order placement from the checkout page. When someone clicks the `Place Order` button, we start a workflow that waits for payment to succed, then proceed to fulfill their order by provisioning a subscription.
-
-Temporal is useful here because of [its ability to survive failures](https://temporal.io/blog/what-is-durable-execution#1-durable-execution-virtualizes-execution); steps in the workflow can fail, but will eventually succeed. For example, the provisioning service may be down temporarily due to an incident. When it is available again, the workflow can proceed and fulfill a customer's order, allowing them access to the subscription they purchased.
-
-## References
-
-- [Temporal: What is Temporal?](https://docs.temporal.io/temporal)
-- [Temporal: Workflows](https://docs.temporal.io/workflows)
-- [Temporal: Workflow Execution](https://docs.temporal.io/workflow-execution)
-- [Temporal: Activities](https://docs.temporal.io/activities)
-- [Temporal: Events and Event History](https://docs.temporal.io/workflow-execution/event)
+<TemporalIdempotencyDemo />

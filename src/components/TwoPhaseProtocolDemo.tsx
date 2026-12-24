@@ -74,7 +74,11 @@ export function TwoPhaseProtocolDemo({ phase }: { phase: Phase }) {
   const title = phase === "prepare" ? "Prepare" : "Commit or Abort";
   const id = `two-phase-${phase}`;
   const yesVotesReceived = frame.yesVotesReceived ?? 0;
-  const tally = `${yesVotesReceived}/2 = ${yesVotesReceived === 2 ? "COMMIT" : "ABORT"}`;
+  // The outcome is unknown until every vote has arrived.
+  const allVotesReceived = frame.votesReceived === 2;
+  const tally = allVotesReceived
+    ? `${yesVotesReceived}/2 = ${yesVotesReceived === 2 ? "COMMIT" : "ABORT"}`
+    : `${yesVotesReceived}/2 YES`;
   const playing = intent !== "paused" && !reduced && !done;
 
   useEffect(() => {
@@ -246,10 +250,7 @@ export function TwoPhaseProtocolDemo({ phase }: { phase: Phase }) {
                 ? route.slice(1).reverse()
                 : route.slice(1);
             const label =
-              messageIndex >= 0
-                ? wireMessage!.labels[messageIndex]
-                : (visibleFrame.decision ??
-                  (phase === "prepare" ? "PREPARE" : "DECISION"));
+              messageIndex >= 0 ? wireMessage!.labels[messageIndex] : undefined;
             return (
               <g
                 key={target}
@@ -268,13 +269,16 @@ export function TwoPhaseProtocolDemo({ phase }: { phase: Phase }) {
                       : `url(#${id}-arrow-${tone})`
                   }
                 />
-                <text
-                  x={port(PARTICIPANTS[target], "top")[0]}
-                  y="168"
-                  className="two-phase-route-label"
-                >
-                  {label}
-                </text>
+                {label && (
+                  <text
+                    x={port(PARTICIPANTS[target], "top")[0] + 12}
+                    y="224"
+                    textAnchor="start"
+                    className="two-phase-route-label"
+                  >
+                    {label}
+                  </text>
+                )}
               </g>
             );
           })}
@@ -304,7 +308,13 @@ export function TwoPhaseProtocolDemo({ phase }: { phase: Phase }) {
                 x="200"
                 y="125"
                 className="two-phase-vote-rule"
-                data-tone={yesVotesReceived === 2 ? "commit" : "no"}
+                data-tone={
+                  allVotesReceived
+                    ? yesVotesReceived === 2
+                      ? "commit"
+                      : "no"
+                    : "info"
+                }
                 textAnchor="middle"
               >
                 {tally}

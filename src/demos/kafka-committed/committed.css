@@ -1,0 +1,257 @@
+/* Committed Offsets: when a consumer commits decides what a crash costs. */
+.kafka-committed-demo {
+  margin-block: 32px;
+}
+
+.kafka-committed-demo .article-graphic-title {
+  margin: 0 0 12px;
+}
+
+.kafka-committed-stage {
+  position: relative;
+  block-size: 380px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #f7f6f3;
+}
+
+.kafka-committed-label {
+  white-space: nowrap;
+  pointer-events: none;
+  color: #63635e;
+  font:
+    500 12px/1.2 Lilex,
+    monospace;
+  font-feature-settings: normal;
+  text-align: center;
+}
+
+/* Order id over amount, like a record's key over its value. */
+.kafka-committed-label-record b,
+.kafka-committed-label-record span {
+  display: block;
+}
+
+.kafka-committed-label-record b {
+  color: #21201c;
+}
+
+.kafka-committed-label-repeat span {
+  display: inline-block;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #fbefd5;
+  color: #7a5200;
+  font-weight: 600;
+}
+
+/* Readouts start at their anchor and extend right, away from the lanes. */
+.kafka-committed-start {
+  display: grid;
+  justify-items: start;
+  transform: translateX(50%);
+  text-align: start;
+  line-height: 1.3;
+}
+
+.kafka-committed-start b {
+  color: #21201c;
+  font-weight: 600;
+}
+
+.kafka-committed-position[data-lane="after"] {
+  color: #3f6797;
+}
+
+.kafka-committed-position[data-lane="before"] {
+  color: #7d5ba6;
+}
+
+.kafka-committed-position[data-state="crashed"] {
+  color: #c12e46;
+  font-weight: 600;
+}
+
+.kafka-committed-flag {
+  color: #21201c;
+}
+
+.kafka-committed-flag::before {
+  content: "";
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 6px;
+  margin-inline-end: 4px;
+  background: #21201c;
+  vertical-align: 1px;
+}
+
+.kafka-committed-risk[data-lane="after"] {
+  color: #7a5200;
+}
+
+.kafka-committed-risk[data-lane="before"] {
+  color: #a3243a;
+}
+
+.kafka-committed-risk::before {
+  content: "";
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 6px;
+  margin-inline-end: 4px;
+  vertical-align: 1px;
+}
+
+.kafka-committed-risk[data-lane="after"]::before {
+  background: #e2b04a;
+}
+
+.kafka-committed-risk[data-lane="before"]::before {
+  background: #e59aa7;
+}
+
+.kafka-committed-controls,
+.kafka-committed-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kafka-committed-controls {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+
+.kafka-committed-controls button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #21201c;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.kafka-committed-controls button:disabled {
+  color: #8d8c86;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kafka-committed-controls button:not(:disabled):hover {
+    background: #efeee9;
+  }
+}
+
+.kafka-committed-status {
+  display: grid;
+  gap: 8px;
+}
+
+.kafka-committed-status p {
+  min-block-size: 4.5em;
+  margin: 0;
+  color: #21201c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.site-container .post-content .kafka-committed-status table {
+  inline-size: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.site-container .post-content .kafka-committed-status :is(th, td) {
+  padding: 4px 8px 4px 0;
+  border: 0;
+  border-block-end: 1px solid #e4e3de;
+  background: none;
+  color: #21201c;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.site-container .post-content .kafka-committed-status thead th {
+  color: #63635e;
+}
+
+.kafka-committed-status tbody th i {
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: 6px;
+  border-radius: 2px;
+}
+
+.kafka-committed-status th[data-lane="after"] i {
+  background: #3f6797;
+}
+
+.kafka-committed-status th[data-lane="before"] i {
+  background: #7d5ba6;
+}
+
+.site-container .post-content .kafka-committed-status td[data-cost="twice"] {
+  color: #7a5200;
+  font-weight: 600;
+}
+
+.site-container .post-content .kafka-committed-status td[data-cost="skipped"] {
+  color: #a3243a;
+  font-weight: 600;
+}
+
+.kafka-committed-short {
+  display: none;
+}
+
+@media (max-width: 639px) {
+  .kafka-committed-stage {
+    block-size: 270px;
+  }
+
+  .kafka-committed-label {
+    font-size: 10px;
+  }
+
+  /* Slots are too narrow for amounts; the order id names each record. */
+  .kafka-committed-label-record span {
+    display: none;
+  }
+
+  .site-container .post-content .kafka-committed-status table {
+    font-size: 11px;
+  }
+
+  .site-container .post-content .kafka-committed-status :is(th, td) {
+    padding-inline-end: 5px;
+  }
+
+  .kafka-committed-long {
+    display: none;
+  }
+
+  .kafka-committed-short {
+    display: inline;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kafka-committed-controls button {
+    transition: none;
+  }
+}

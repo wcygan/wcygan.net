@@ -1,0 +1,169 @@
+/* Retained Records: one partition log, three consumer-group positions. */
+.kafka-retained-demo {
+  margin-block: 32px;
+}
+
+.kafka-retained-demo .article-graphic-title {
+  margin: 0 0 12px;
+}
+
+.kafka-retained-stage {
+  position: relative;
+  block-size: 320px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #f7f6f3;
+}
+
+.kafka-retained-demo [data-group="shipping"] {
+  --group-color: #b0551f;
+  --group-dot: #d87842;
+}
+
+.kafka-retained-demo [data-group="fraud"] {
+  --group-color: #3f6797;
+  --group-dot: #527cad;
+}
+
+.kafka-retained-demo [data-group="analytics"] {
+  --group-color: #4c6c51;
+  --group-dot: #66886b;
+}
+
+.kafka-retained-label {
+  white-space: nowrap;
+  pointer-events: none;
+  color: #45443e;
+  font:
+    500 12px/1 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+.kafka-retained-label-group span {
+  color: var(--group-color);
+  font-weight: 600;
+}
+
+/* The group's position, as a numbered tag over its cursor. */
+.kafka-retained-label-chip span {
+  display: inline-block;
+  min-inline-size: 22px;
+  padding: 3px 5px;
+  border-radius: 3px;
+  background: var(--group-dot);
+  color: #fff;
+  font-weight: 600;
+  text-align: center;
+}
+
+.kafka-retained-controls,
+.kafka-retained-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kafka-retained-controls {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+
+.kafka-retained-controls button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #21201c;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.kafka-retained-controls button:disabled {
+  color: #8d8c86;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kafka-retained-controls button:not(:disabled):hover {
+    background: #efeee9;
+  }
+}
+
+.kafka-retained-status {
+  display: grid;
+  gap: 12px;
+}
+
+.kafka-retained-status p {
+  min-block-size: 3em;
+  margin: 0;
+  color: #21201c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.site-container .post-content .kafka-retained-status table {
+  inline-size: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.site-container .post-content .kafka-retained-status :is(th, td) {
+  padding: 4px 8px 4px 0;
+  border: 0;
+  border-block-end: 1px solid #e4e3de;
+  background: none;
+  color: #21201c;
+  font: inherit;
+  text-align: start;
+}
+
+.site-container .post-content .kafka-retained-status thead th {
+  color: #63635e;
+}
+
+.kafka-retained-status tbody th i {
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: 6px;
+  border-radius: 2px;
+  background: var(--group-dot);
+}
+
+@media (max-width: 639px) {
+  .kafka-retained-stage {
+    block-size: 240px;
+  }
+
+  .kafka-retained-label {
+    font-size: 10px;
+  }
+
+  .kafka-retained-label-chip span {
+    min-inline-size: 16px;
+    padding: 2px 3px;
+  }
+
+  .site-container .post-content .kafka-retained-status table {
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kafka-retained-controls button {
+    transition: none;
+  }
+}

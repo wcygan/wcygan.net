@@ -2,6 +2,7 @@
 hooks = true
 
 [mcp_servers.blender]
+enabled = false
 command = "/Users/wcygan/.nix-profile/bin/uv"
 args = ["--directory", "/Users/wcygan/Development/tools/blender_mcp/mcp", "run", "--frozen", "blender-mcp"]
 

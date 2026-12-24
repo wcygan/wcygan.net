@@ -1,25 +1,19 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import {
-  preferredTransparentIdentityVideoFormat,
-  type TransparentIdentityVideoFormat,
-} from "~/lib/identity-model-video";
 import { socials } from "~/lib/socials";
-
-type AnimatedModelId = "github" | "linkedin" | "projects";
-type ModelId = AnimatedModelId | "resume" | "email";
+import type { IdentityModelId } from "./identity-models/models";
+import type { IdentityScene } from "./identity-models/scene";
 
 type IdentityModel = {
   ariaLabel: string;
   href: string;
-  id: ModelId;
+  id: IdentityModelId | "resume" | "email";
   label: string;
-  poster: string;
+  /** Still image of the 3D model, for links that have one. */
+  poster?: string;
   rel?: string;
   target?: "_blank";
-  videoHevc?: string;
-  videoWebm?: string;
 };
 
 const RESUME_HREF = "/will_cygan_resume.pdf";
@@ -30,7 +24,6 @@ const IDENTITY_MODELS: readonly IdentityModel[] = [
     href: RESUME_HREF,
     id: "resume",
     label: "Resume",
-    poster: "/identity-card/resume-still.webp",
     rel: "noopener noreferrer",
     target: "_blank",
   },
@@ -39,111 +32,121 @@ const IDENTITY_MODELS: readonly IdentityModel[] = [
     href: "mailto:wcygan.io@gmail.com",
     id: "email",
     label: "Email",
-    poster: "/identity-card/email-still.webp",
   },
   {
     ariaLabel: "Open GitHub profile",
     href: socials.github,
     id: "github",
     label: "GitHub",
-    poster: "/identity-card/github-still.png",
+    poster: "/identity-card/github-model.webp",
     rel: "noopener noreferrer me",
     target: "_blank",
-    videoHevc: "/identity-card/github-spin-safari.mov",
-    videoWebm: "/identity-card/github-spin.webm",
   },
   {
     ariaLabel: "Open LinkedIn profile",
     href: socials.linkedin,
     id: "linkedin",
     label: "LinkedIn",
-    poster: "/identity-card/linkedin-still.png",
+    poster: "/identity-card/linkedin-model.webp",
     rel: "noopener noreferrer me",
     target: "_blank",
-    videoHevc: "/identity-card/linkedin-spin-safari.mov",
-    videoWebm: "/identity-card/linkedin-spin.webm",
   },
   {
     ariaLabel: "Open Nu Sync projects",
     href: "https://nu-sync.net/",
     id: "projects",
     label: "Projects",
-    poster: "/identity-card/die-still.png",
+    poster: "/identity-card/projects-model.webp",
     rel: "noopener noreferrer",
     target: "_blank",
-    videoHevc: "/identity-card/die-spin-safari.mov",
-    videoWebm: "/identity-card/die-spin.webm",
   },
 ];
-
-const ANIMATED_MODEL_IDS = new Set<AnimatedModelId>([
-  "github",
-  "linkedin",
-  "projects",
-]);
-
-const MODEL_MOTIONS: Readonly<
-  Record<AnimatedModelId, { playbackRate: number; startPhase: number }>
-> = {
-  github: { playbackRate: 0.82, startPhase: 0 },
-  linkedin: { playbackRate: 1, startPhase: 0 },
-  projects: { playbackRate: 1.04, startPhase: 0 },
-};
 
 type IdentityCardProps = {
   variant: "full" | "compact";
 };
 
-function useSceneActivity(hostRef: RefObject<HTMLElement | null>) {
-  const [isActive, setIsActive] = useState(false);
+type SavesData = Navigator & { connection?: { saveData?: boolean } };
+
+/**
+ * Replaces the still images with live 3D models once they are in view. Returns
+ * whether the live models are showing; the stills cover every other case,
+ * including reduced motion, data saving, and missing or lost WebGL.
+ */
+function useIdentityScene(hostRef: RefObject<HTMLElement | null>, on: boolean) {
+  const [isLive, setIsLive] = useState(false);
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
+    if (!on || !host || (navigator as SavesData).connection?.saveData) return;
 
-    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let isIntersecting = false;
+    let isUnavailable = false;
+    let loading = 0;
+    let scene: IdentityScene | null = null;
 
-    const updateActivity = () => {
-      setIsActive(
-        isIntersecting &&
-          document.visibilityState === "visible" &&
-          !motionQuery.matches,
-      );
+    const stop = () => {
+      loading += 1;
+      scene?.dispose();
+      scene = null;
+      setIsLive(false);
+    };
+    const fail = () => {
+      isUnavailable = true;
+      stop();
+    };
+    const start = async () => {
+      const attempt = (loading += 1);
+      try {
+        const { createIdentityScene } = await import("./identity-models/scene");
+        if (attempt !== loading) return;
+        scene = createIdentityScene({
+          host,
+          onReady: () => setIsLive(true),
+          onLost: fail,
+        });
+        update();
+      } catch {
+        if (attempt === loading) fail();
+      }
+    };
+    let isStarted = false;
+    const update = () => {
+      if (isUnavailable) return;
+      if (reducedMotion.matches) {
+        isStarted = false;
+        stop();
+        return;
+      }
+      const isActive = isIntersecting && document.visibilityState === "visible";
+      if (isActive && !isStarted) {
+        isStarted = true;
+        void start();
+      }
+      scene?.setActive(isActive);
     };
 
     const observer = new IntersectionObserver(
       ([entry]) => {
         isIntersecting = entry?.isIntersecting ?? false;
-        updateActivity();
+        update();
       },
       { threshold: 0.05 },
     );
-
     observer.observe(host);
-    document.addEventListener("visibilitychange", updateActivity);
-    motionQuery.addEventListener("change", updateActivity);
+    document.addEventListener("visibilitychange", update);
+    reducedMotion.addEventListener("change", update);
 
     return () => {
       observer.disconnect();
-      document.removeEventListener("visibilitychange", updateActivity);
-      motionQuery.removeEventListener("change", updateActivity);
+      document.removeEventListener("visibilitychange", update);
+      reducedMotion.removeEventListener("change", update);
+      stop();
     };
-  }, [hostRef]);
+  }, [hostRef, on]);
 
-  return isActive;
-}
-
-function useTransparentIdentityVideoFormat() {
-  const [format, setFormat] = useState<TransparentIdentityVideoFormat | null>(
-    null,
-  );
-
-  useEffect(() => {
-    setFormat(preferredTransparentIdentityVideoFormat(window.navigator));
-  }, []);
-
-  return format;
+  return isLive;
 }
 
 function AsciiWordmark() {
@@ -424,168 +427,55 @@ function AsciiWordmark() {
 
 function IdentityLinks({ variant }: Pick<IdentityCardProps, "variant">) {
   const hostRef = useRef<HTMLElement>(null);
-  const videoRefs = useRef<Partial<Record<AnimatedModelId, HTMLVideoElement>>>(
-    {},
-  );
-  const initializedModels = useRef(new Set<AnimatedModelId>());
-  const [playingModels, setPlayingModels] = useState<
-    ReadonlySet<AnimatedModelId>
-  >(new Set());
-  const isSceneActive = useSceneActivity(hostRef);
-  const transparentVideoFormat = useTransparentIdentityVideoFormat();
-  const models =
-    variant === "full"
-      ? IDENTITY_MODELS.filter((model) =>
-          ANIMATED_MODEL_IDS.has(model.id as AnimatedModelId),
-        )
-      : IDENTITY_MODELS;
-
-  const configureModel = (id: AnimatedModelId, video: HTMLVideoElement) => {
-    const motion = MODEL_MOTIONS[id];
-    video.playbackRate = motion.playbackRate;
-
-    if (initializedModels.current.has(id)) return;
-
-    const duration = video.duration;
-    if (!Number.isFinite(duration) || duration <= 0) return;
-
-    video.currentTime = duration * motion.startPhase;
-    initializedModels.current.add(id);
-  };
-
-  useEffect(() => {
-    const videos = Object.entries(videoRefs.current) as Array<
-      [AnimatedModelId, HTMLVideoElement | undefined]
-    >;
-
-    if (!isSceneActive) {
-      videos.forEach(([, video]) => video?.pause());
-      setPlayingModels(new Set());
-      return;
-    }
-
-    videos.forEach(([id, video]) => {
-      if (!video) return;
-
-      configureModel(id, video);
-      void video.play().catch(() => undefined);
-    });
-  }, [isSceneActive, transparentVideoFormat]);
+  const isFull = variant === "full";
+  const isLive = useIdentityScene(hostRef, isFull);
+  const models = isFull
+    ? IDENTITY_MODELS.filter((model) => model.poster)
+    : IDENTITY_MODELS;
 
   return (
     <nav
       aria-label="Profile links"
       className={`identity-card__links identity-card__links--${variant}`}
+      data-live={isFull ? isLive : undefined}
       ref={hostRef}
     >
-      {models.map((model) => {
-        const videoSource =
-          transparentVideoFormat === "hevc"
-            ? model.videoHevc
-            : transparentVideoFormat === "webm"
-              ? model.videoWebm
-              : undefined;
-        const hasVideo =
-          Boolean(videoSource) &&
-          ANIMATED_MODEL_IDS.has(model.id as AnimatedModelId);
-        const isPlaying =
-          hasVideo && playingModels.has(model.id as AnimatedModelId);
-
-        return (
-          <a
-            aria-label={model.ariaLabel}
-            className={`identity-card__model identity-card__model--${model.id}`}
-            href={model.href}
-            key={model.id}
-            rel={model.rel}
-            target={model.target}
-          >
-            {variant === "full" ? (
-              <>
+      {models.map((model) => (
+        <a
+          aria-label={model.ariaLabel}
+          className={`identity-card__model identity-card__model--${model.id}`}
+          draggable={isFull ? false : undefined}
+          href={model.href}
+          key={model.id}
+          rel={model.rel}
+          target={model.target}
+        >
+          {isFull ? (
+            <>
+              <span aria-hidden="true" className="identity-card__model-media">
                 <span
-                  aria-hidden="true"
-                  className="identity-card__model-media"
-                  data-playing={isPlaying}
+                  className="identity-card__model-view"
+                  data-identity-view={model.id}
                 >
-                  <span className="identity-card__model-motion">
-                    <img
-                      alt=""
-                      className="identity-card__model-poster"
-                      draggable="false"
-                      height="560"
-                      src={model.poster}
-                      width="560"
-                    />
-                    {hasVideo ? (
-                      <video
-                        className="identity-card__model-video"
-                        data-playing={isPlaying}
-                        loop
-                        muted
-                        onLoadedMetadata={(event) =>
-                          configureModel(
-                            model.id as AnimatedModelId,
-                            event.currentTarget,
-                          )
-                        }
-                        onCanPlay={(event) => {
-                          if (isSceneActive) {
-                            configureModel(
-                              model.id as AnimatedModelId,
-                              event.currentTarget,
-                            );
-                            void event.currentTarget
-                              .play()
-                              .catch(() => undefined);
-                          }
-                        }}
-                        onPause={() =>
-                          setPlayingModels((models) => {
-                            const next = new Set(models);
-                            next.delete(model.id as AnimatedModelId);
-                            return next;
-                          })
-                        }
-                        onPlaying={() =>
-                          setPlayingModels((models) =>
-                            models.has(model.id as AnimatedModelId)
-                              ? models
-                              : new Set(models).add(
-                                  model.id as AnimatedModelId,
-                                ),
-                          )
-                        }
-                        playsInline
-                        poster={model.poster}
-                        preload="metadata"
-                        ref={(video) => {
-                          const id = model.id as AnimatedModelId;
-                          if (video) videoRefs.current[id] = video;
-                          else delete videoRefs.current[id];
-                        }}
-                      >
-                        <source
-                          src={videoSource}
-                          type={
-                            transparentVideoFormat === "hevc"
-                              ? 'video/quicktime; codecs="hvc1"'
-                              : "video/webm"
-                          }
-                        />
-                      </video>
-                    ) : null}
-                  </span>
+                  <img
+                    alt=""
+                    className="identity-card__model-poster"
+                    draggable="false"
+                    height="600"
+                    src={model.poster}
+                    width="600"
+                  />
                 </span>
-                <span aria-hidden="true" className="identity-card__model-label">
-                  {model.label}
-                </span>
-              </>
-            ) : (
-              model.label
-            )}
-          </a>
-        );
-      })}
+              </span>
+              <span aria-hidden="true" className="identity-card__model-label">
+                {model.label}
+              </span>
+            </>
+          ) : (
+            model.label
+          )}
+        </a>
+      ))}
     </nav>
   );
 }

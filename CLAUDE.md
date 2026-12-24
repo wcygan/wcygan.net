@@ -21,7 +21,8 @@ bun scripts/audit-demo-copy.ts    # Review copy in article-imported demo code
 `just dev` runs Vite through Portless. It uses `portless.json` and
 `scripts/ensure-portless-proxy.sh` to provide a stable HTTPS `.localhost` URL. Use
 the active worktree's assigned Portless URL when another checkout is already
-using `wcygan.localhost`.
+using `wcygan.localhost`. When another program such as Tailscale Serve holds port
+443, it falls back to `http://wcygan.localhost`.
 
 ## Technology stack
 
@@ -239,8 +240,8 @@ shared hero and compact-card rules; do not create a second header implementation
 
 Load the repository's `$wcygan-identity-models` skill before creating, editing,
 reviewing, or debugging the homepage GitHub, LinkedIn, or Projects model links.
-It owns the asset-quality, optical-centering, poster/video handoff, playback,
-failure-recovery, and rendered-verification contract for these models.
+It owns the geometry, still-image, live-rendering, motion, dragging, and
+rendered-verification contract for these models.
 
 ### Full homepage hero
 
@@ -263,21 +264,16 @@ pages remain quiet and editorial.
   full card uses a five-column/two-row model grid; each model link is a centered
   media-plus-label stack, with its label in normal flow underneath and a 44px
   minimum touch target. Do not absolutely position labels over the media.
-- The encoded source canvases vary in size and are intentionally off-center;
-  their geometric centers are not the visible model centers. Treat
-  `--identity-model-center-x/y`, clipping, and the shared poster/video media
-  transform as load-bearing when changing models or their dimensions.
-- GitHub, LinkedIn, and Projects use transparent PNG posters and alpha VP9 WebM
-  loops from `public/identity-card/`. The poster is visible only until playback
-  starts, then it becomes fully hidden so the rotating model never doubles with
-  its standstill frame. Do not restore opaque MP4 fallbacks, white mattes, or
-  `mix-blend-mode` compensation. An unsupported animation format must leave the
-  transparent still visible instead.
-- Play animated models only while the link grid is in view, the document is
-  visible, and reduced motion is not requested. Pause and restore the poster
-  otherwise. At `prefers-reduced-motion: reduce`, hide the videos and keep the
-  static transparent posters. Hover and focus may scale the media, but must not
-  move labels or overlap other targets.
+- GitHub, LinkedIn, and Projects are 3D models generated in
+  `src/components/identity-models/` and drawn live on one shared Three.js canvas.
+  Transparent stills in `public/identity-card/` show the same opening pose and
+  stay visible until the first live frame is drawn. Re-render them with
+  `bun scripts/render-identity-posters.ts` after any visual change.
+- Dragging turns a model; clicking follows its link. Vertical touch drags still
+  scroll the page.
+- Draw only while the link grid is in view and the document is visible. Under
+  reduced motion, data saving, or missing WebGL, show the stills instead. Hover
+  and focus may enlarge a model slightly but must not move its label.
 
 ### Compact article identity
 
@@ -460,16 +456,16 @@ diff or passing test suite is not enough.
 
 Check at least:
 
-| Route                           | Purpose                                                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------------------- |
-| `/`                             | Full hero wordmark, inline identity row, alpha model media, Writing rhythm, IndieWeb footer |
-| `/talking-to-my-computer`       | Simple prose, figure, caption, post ending                                                  |
-| `/change-data-capture`          | Code, lists, desktop TOC, and animated editorial diagrams                                   |
-| `/n-plus-one-sql-query`         | Canonical monochrome comparison, pacing, Replay, and final summary                          |
-| `/sharding-versus-partitioning` | Tables and Canvas behavior                                                                  |
-| `/street-maps`                  | Map containment and responsive height                                                       |
-| `/mermaid-diagrams`             | Static SVG rendering                                                                        |
-| `/ascii-animation`              | Monospace art and overflow                                                                  |
+| Route                           | Purpose                                                                             |
+| ------------------------------- | ----------------------------------------------------------------------------------- |
+| `/`                             | Full hero wordmark, inline identity row, 3D models, Writing rhythm, IndieWeb footer |
+| `/talking-to-my-computer`       | Simple prose, figure, caption, post ending                                          |
+| `/change-data-capture`          | Code, lists, desktop TOC, and animated editorial diagrams                           |
+| `/n-plus-one-sql-query`         | Canonical monochrome comparison, pacing, Replay, and final summary                  |
+| `/sharding-versus-partitioning` | Tables and Canvas behavior                                                          |
+| `/street-maps`                  | Map containment and responsive height                                               |
+| `/mermaid-diagrams`             | Static SVG rendering                                                                |
+| `/ascii-animation`              | Monospace art and overflow                                                          |
 
 For routine shell work, `/`, one simple post, and one rich post are the minimum.
 Add the relevant specialized route whenever its primitive changes.

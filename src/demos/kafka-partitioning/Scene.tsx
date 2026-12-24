@@ -1,14 +1,9 @@
 import { SceneCanvas } from "~/demos/shared/SceneCanvas";
-import { useEffect, useMemo, useRef } from "react";
+import { ProducerCube } from "~/demos/shared/ProducerCube";
+import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { Edges, Html, Line, OrbitControls } from "@react-three/drei";
-import {
-  BoxGeometry,
-  Color,
-  Float32BufferAttribute,
-  Mesh,
-  OrthographicCamera,
-} from "three";
+import { Color, Mesh, OrthographicCamera } from "three";
 import {
   type KafkaRecord,
   KEY_COLORS,
@@ -58,34 +53,7 @@ function Block({
   );
 }
 function Producer() {
-  const geometry = useMemo(() => {
-    const box = new BoxGeometry(1.25, 1.45, 1.25, 24, 12, 12);
-    const palette = ["#df6d65", "#e4ae59", "#76a978", "#519ba6", "#777ac4"].map(
-      (hex) => new Color(hex),
-    );
-    const positions = box.getAttribute("position");
-    const colors: number[] = [];
-    for (let i = 0; i < positions.count; i++) {
-      const t =
-        (positions.getX(i) / 1.25 + 0.5) * 0.7 +
-        (positions.getY(i) / 1.45 + 0.5) * 0.3;
-      const stop = Math.max(0, Math.min(1, t)) * (palette.length - 1);
-      const index = Math.min(palette.length - 2, Math.floor(stop));
-      const color = palette[index]
-        .clone()
-        .lerp(palette[index + 1], stop - index);
-      colors.push(color.r, color.g, color.b);
-    }
-    box.setAttribute("color", new Float32BufferAttribute(colors, 3));
-    return box;
-  }, []);
-  useEffect(() => () => geometry.dispose(), [geometry]);
-  return (
-    <mesh position={[-4, 0.455, 0]} geometry={geometry}>
-      <meshStandardMaterial vertexColors roughness={1} />
-      <Edges color="#56554e" threshold={15} />
-    </mesh>
-  );
+  return <ProducerCube position={[-4, 0.455, 0]} size={[1.25, 1.45, 1.25]} />;
 }
 
 function logTint(mode: RoutingMode, partition: number, records: KafkaRecord[]) {

@@ -1,277 +1,83 @@
-/**
- * @vitest-environment jsdom
- */
-
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+/** @vitest-environment jsdom */
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ConnectionPoolExhaustionDemo } from "~/components/ConnectionPoolExhaustionDemo";
 import { OptimisticLockingRaceDemo } from "~/components/OptimisticLockingRaceDemo";
+import { POOL_LAST_STEP } from "~/demos/connection-pool-exhaustion/model";
+import { RACE_LAST_STEP } from "./model";
 
-let documentHidden = false;
-let nextFrameId = 1;
-let pendingFrames = new Map<number, FrameRequestCallback>();
-
-class MotionPreference {
-  readonly media = "(prefers-reduced-motion: reduce)";
-  matches = false;
-  onchange = null;
-  private listeners = new Set<(event: MediaQueryListEvent) => void>();
-
-  addEventListener(
-    _type: "change",
-    listener: (event: MediaQueryListEvent) => void,
-  ) {
-    this.listeners.add(listener);
+// Playback itself is covered by temporal-2d; these check what readers see.
+// jsdom has no layout, so both figures render their phone-width labels.
+beforeEach(() => {
+  class Observer {
+    observe() {}
+    disconnect() {}
   }
+  vi.stubGlobal("IntersectionObserver", Observer);
+  vi.stubGlobal("ResizeObserver", Observer);
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
-  removeEventListener(
-    _type: "change",
-    listener: (event: MediaQueryListEvent) => void,
-  ) {
-    this.listeners.delete(listener);
-  }
+const next = () =>
+  fireEvent.click(screen.getByRole("button", { name: "Next step" }));
+const texts = (container: HTMLElement) =>
+  [...container.querySelectorAll("svg text")].map((text) => text.textContent);
+const count = (container: HTMLElement, text: string) =>
+  texts(container).filter((value) => value === text).length;
 
-  setMatches(matches: boolean) {
-    this.matches = matches;
-    const event = { matches, media: this.media } as MediaQueryListEvent;
-    for (const listener of this.listeners) listener(event);
-  }
+it("shows the lost receipt beside the version check that prevents it", () => {
+  const { container } = render(<OptimisticLockingRaceDemo />);
+  expect(container.querySelectorAll("[data-graphic-stage]")).toHaveLength(1);
+  expect(count(container, "read version 7")).toBe(2);
+  expect(count(container, "× RECEIPT LOST")).toBe(0);
 
-  listenerCount() {
-    return this.listeners.size;
-  }
-}
-
-let motionPreference: MotionPreference;
-
-function runAnimationFrame(now: number) {
-  const frames = [...pendingFrames.values()];
-  pendingFrames.clear();
-  for (const frame of frames) frame(now);
-}
-
-function inventoryValues(container: HTMLElement) {
-  return [
-    ...container.querySelectorAll(
-      ".optimistic-locking-race-live-table tbody th, .optimistic-locking-race-live-table tbody td",
-    ),
-  ].map((value) => value.textContent);
-}
-
-function sqlText(container: HTMLElement) {
-  return (
-    container.querySelector(".optimistic-locking-race-sql")?.textContent ?? ""
+  next();
+  expect(count(container, "sent")).toBe(2);
+  next();
+  expect(count(container, "0 rows changed")).toBe(1);
+  expect(count(container, "version = 7")).toBe(2);
+  expect(count(container, "× RECEIPT LOST")).toBe(1);
+  next();
+  expect(count(container, "read version 8")).toBe(1);
+  expect(count(container, "version = 8")).toBe(1);
+  next();
+  expect(count(container, "✓ BOTH SAVED")).toBe(1);
+  expect(count(container, "× RECEIPT LOST")).toBe(1);
+  expect(
+    screen.getByRole("button", { name: "Next step" }).hasAttribute("disabled"),
+  ).toBe(true);
+  expect(screen.getByRole("img").textContent).toContain(
+    "Without a version check, the receipt is pending and the plan is active. With a version check, the receipt is sent and the plan is active.",
   );
-}
+  expect(container.textContent).toContain(
+    `${RACE_LAST_STEP} / ${RACE_LAST_STEP}`,
+  );
+});
 
-function versionPredicate(container: HTMLElement) {
-  return container.querySelector(".optimistic-locking-race-version-predicate");
-}
-
-function liveVersionCell(container: HTMLElement) {
-  return container.querySelector(".optimistic-locking-race-live-version");
-}
-
-describe("OptimisticLockingRaceDemo", () => {
-  beforeEach(() => {
-    documentHidden = false;
-    nextFrameId = 1;
-    pendingFrames = new Map();
-    motionPreference = new MotionPreference();
-
-    Object.defineProperty(document, "hidden", {
-      configurable: true,
-      get: () => documentHidden,
-    });
-
-    vi.stubGlobal(
-      "requestAnimationFrame",
-      vi.fn((callback: FrameRequestCallback) => {
-        const frameId = nextFrameId;
-        nextFrameId += 1;
-        pendingFrames.set(frameId, callback);
-        return frameId;
-      }),
-    );
-    vi.stubGlobal(
-      "cancelAnimationFrame",
-      vi.fn((frameId: number) => {
-        pendingFrames.delete(frameId);
-      }),
-    );
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn(() => motionPreference),
-    );
-  });
-
-  afterEach(() => {
-    cleanup();
-    Reflect.deleteProperty(document, "hidden");
-    vi.unstubAllGlobals();
-  });
-
-  it("plays once, holds the final row, and replays from the true initial state", () => {
-    const { container, getByRole } = render(<OptimisticLockingRaceDemo />);
-    const figure = container.querySelector("figure");
-
-    expect(figure?.dataset.phase).toBe("initial");
-    expect(inventoryValues(container)).toEqual(["SKU-42", "2", "7"]);
-    expect(sqlText(container)).toContain("SELECT available, version");
-    expect(sqlText(container)).toContain("awaiting row");
-    expect(
-      [...container.querySelectorAll('[data-token="keyword"]')].map(
-        (token) => token.textContent,
-      ),
-    ).toEqual(["SELECT", "FROM", "WHERE"]);
-    expect(container.querySelector('[data-token="string"]')?.textContent).toBe(
-      "SKU-42",
-    );
-    expect(versionPredicate(container)).toBeNull();
-    expect(container.querySelectorAll("[data-graphic-stage]")).toHaveLength(1);
-    expect(
-      container.querySelector(".optimistic-locking-race-live-table caption")
-        ?.textContent,
-    ).toContain("inventory_items");
-
-    act(() => runAnimationFrame(0));
-    act(() => runAnimationFrame(4_500));
-    expect(figure?.dataset.phase).toBe("worker-a-submit");
-    expect(versionPredicate(container)?.textContent).toContain("version = 7");
-    expect(versionPredicate(container)?.getAttribute("data-guard-state")).toBe(
-      "matching",
-    );
-    expect(liveVersionCell(container)?.getAttribute("data-guard-state")).toBe(
-      "matching",
-    );
-
-    act(() => runAnimationFrame(6_000));
-    expect(figure?.dataset.phase).toBe("worker-a-success");
-    expect(inventoryValues(container)).toEqual(["SKU-42", "1", "8"]);
-    expect(sqlText(container)).toContain("AND version = 7;");
-    expect(sqlText(container)).toContain("ROW_COUNT() = 1");
-    expect(versionPredicate(container)?.getAttribute("data-guard-state")).toBe(
-      "matched",
-    );
-    expect(
-      container
-        .querySelector(".optimistic-locking-race-live-table tbody tr")
-        ?.getAttribute("data-row-state"),
-    ).toBe("updated");
-
-    act(() => runAnimationFrame(8_000));
-    expect(figure?.dataset.phase).toBe("worker-b-submit");
-    expect(versionPredicate(container)?.textContent).toContain("version = 7");
-    expect(versionPredicate(container)?.getAttribute("data-guard-state")).toBe(
-      "stale",
-    );
-    expect(liveVersionCell(container)?.getAttribute("data-guard-state")).toBe(
-      "none",
-    );
-
-    act(() => runAnimationFrame(11_000));
-    expect(figure?.dataset.phase).toBe("worker-b-rejected");
-    expect(inventoryValues(container)).toEqual(["SKU-42", "1", "8"]);
-    expect(sqlText(container)).toContain("AND version = 7;");
-    expect(sqlText(container)).toContain("ROW_COUNT() = 0");
-    expect(versionPredicate(container)?.getAttribute("data-guard-state")).toBe(
-      "stale",
-    );
-    expect(
-      container
-        .querySelector(".optimistic-locking-race-live-table tbody tr")
-        ?.getAttribute("data-row-state"),
-    ).toBe("unchanged");
-
-    act(() => runAnimationFrame(13_000));
-    expect(figure?.dataset.phase).toBe("worker-b-reread");
-    expect(sqlText(container)).toContain("SELECT available, version");
-    expect(sqlText(container)).toContain("available 1 · version 8");
-    expect(versionPredicate(container)).toBeNull();
-
-    act(() => runAnimationFrame(14_500));
-    expect(figure?.dataset.phase).toBe("worker-b-retry");
-    expect(versionPredicate(container)?.textContent).toContain("version = 8");
-    expect(versionPredicate(container)?.getAttribute("data-guard-state")).toBe(
-      "matching",
-    );
-    expect(liveVersionCell(container)?.getAttribute("data-guard-state")).toBe(
-      "matching",
-    );
-
-    act(() => runAnimationFrame(16_000));
-    expect(figure?.dataset.phase).toBe("complete");
-    expect(inventoryValues(container)).toEqual(["SKU-42", "0", "9"]);
-    expect(sqlText(container)).toContain("AND version = 8;");
-    expect(sqlText(container)).toContain("ROW_COUNT() = 1");
-    expect(versionPredicate(container)?.getAttribute("data-guard-state")).toBe(
-      "matched",
-    );
-    expect(container.textContent).toContain(
-      "2 reservations applied · 1 stale write rejected",
-    );
-    expect(pendingFrames.size).toBe(0);
-
-    fireEvent.click(
-      getByRole("button", { name: "Replay optimistic locking race" }),
-    );
-    expect(figure?.dataset.phase).toBe("initial");
-    expect(figure?.dataset.resetting).toBe("true");
-    expect(inventoryValues(container)).toEqual(["SKU-42", "2", "7"]);
-    expect(sqlText(container)).toContain("SELECT available, version");
-    expect(sqlText(container)).toContain("awaiting row");
-    expect(sqlText(container)).not.toContain("ROW_COUNT() = 1");
-    expect(versionPredicate(container)).toBeNull();
-  });
-
-  it("settles on live reduced motion and remains coherent when motion returns", () => {
-    const { container } = render(<OptimisticLockingRaceDemo />);
-    const figure = container.querySelector("figure");
-
-    act(() => runAnimationFrame(0));
-    act(() => runAnimationFrame(8_000));
-    expect(figure?.dataset.phase).toBe("worker-b-submit");
-
-    act(() => motionPreference.setMatches(true));
-    expect(figure?.dataset.phase).toBe("complete");
-    expect(inventoryValues(container)).toEqual(["SKU-42", "0", "9"]);
-    expect(sqlText(container)).toContain("AND version = 8;");
-    expect(sqlText(container)).toContain("ROW_COUNT() = 1");
-    expect(versionPredicate(container)?.getAttribute("data-guard-state")).toBe(
-      "matched",
-    );
-    expect(pendingFrames.size).toBe(0);
-
-    act(() => motionPreference.setMatches(false));
-    expect(figure?.dataset.phase).toBe("complete");
-    expect(pendingFrames.size).toBe(0);
-  });
-
-  it("pauses while hidden, resumes without a time jump, and cleans resources", () => {
-    const { container, unmount } = render(<OptimisticLockingRaceDemo />);
-    const figure = container.querySelector("figure");
-
-    act(() => runAnimationFrame(0));
-    act(() => runAnimationFrame(5_000));
-    expect(figure?.dataset.phase).toBe("worker-a-submit");
-
-    act(() => {
-      documentHidden = true;
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    expect(pendingFrames.size).toBe(0);
-
-    act(() => {
-      documentHidden = false;
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    act(() => runAnimationFrame(20_000));
-    expect(figure?.dataset.phase).toBe("worker-a-submit");
-
-    act(() => runAnimationFrame(21_000));
-    expect(figure?.dataset.phase).toBe("worker-a-success");
-
-    unmount();
-    expect(pendingFrames.size).toBe(0);
-    expect(motionPreference.listenerCount()).toBe(0);
-  });
+it("fills the pool with scans until lookups time out", () => {
+  const { container } = render(<ConnectionPoolExhaustionDemo />);
+  expect(count(container, "Idle")).toBe(4);
+  next();
+  expect(count(container, "Lookup by ID")).toBe(1);
+  next();
+  expect(count(container, "Idle")).toBe(4);
+  next();
+  next();
+  expect(count(container, "SELECT * FROM table;")).toBe(4);
+  expect(count(container, "Waiting")).toBe(0);
+  next();
+  expect(count(container, "Waiting")).toBe(3);
+  next();
+  expect(count(container, "Timed out")).toBe(3);
+  expect(container.textContent).toContain(
+    `${POOL_LAST_STEP} / ${POOL_LAST_STEP}`,
+  );
 });
