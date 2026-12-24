@@ -70,9 +70,9 @@ export const OPENINGS: Opening[] = [
   },
   {
     id: "northwest corner",
-    eye: [-215, 112, -520],
-    toward: [150, -230],
-    starts: [13, 10],
+    eye: [-300, 114, -588],
+    toward: [110, -262],
+    starts: [89, 44],
     sky: 0.5,
   },
   {
@@ -98,16 +98,16 @@ export const OPENINGS: Opening[] = [
   },
   {
     id: "below Yerkes",
-    eye: [-330, 100, 390],
-    toward: [70, 215],
-    starts: [1, 7],
+    eye: [-422, 108, 430],
+    toward: [35, 230],
+    starts: [50, 118],
     sky: 0.5,
   },
   {
     id: "Conference Point",
-    eye: [-250, 104, 590],
-    toward: [80, 235],
-    starts: [1, 15],
+    eye: [-425, 110, 560],
+    toward: [-60, 236],
+    starts: [101, 408],
     sky: 0.5,
   },
   {

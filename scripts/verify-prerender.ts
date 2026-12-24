@@ -19,6 +19,11 @@ export async function verifyPrerenderedPages(
       assert.fail(`Prerendered homepage asks for ${file}, which is missing`),
     );
   }
+  assert(
+    !home.includes('rel="modulepreload"') &&
+      !/<script type="module"[^>]*>[^<]/.test(home),
+    "The home page's own code goes before the film",
+  );
   const writing = await readFile(
     join(outputDirectory, "writing/index.html"),
     "utf8",

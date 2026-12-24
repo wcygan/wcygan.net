@@ -1,4 +1,4 @@
-/** Runs in a worker. Where a worker can't do this, the page loads the same file and does the work itself. */
+/** Runs in the workers that `early` has started. Where a worker can't do this, the page loads the same file and does the work itself. */
 import { make, type JobName, type PartName } from "./make";
 
 /** A finished part, or the end of a job and what went wrong with it. */
@@ -12,6 +12,15 @@ declare global {
   }
 }
 
+/** What to make, and from what. */
+type Work = [name: JobName, bytes?: ArrayBuffer];
+const here = self as unknown as {
+  /** What has come before this code. */
+  bayJobs: Work[];
+  onmessage: (e: MessageEvent<Work>) => void;
+  postMessage: (news: News, hands?: Transferable[]) => void;
+};
+
 /** Adds everything in a part that can change hands instead of being copied. */
 function owned(x: unknown, all: Set<Transferable>): Set<Transferable> {
   if (ArrayBuffer.isView(x)) all.add(x.buffer as ArrayBuffer);
@@ -22,22 +31,22 @@ function owned(x: unknown, all: Set<Transferable>): Set<Transferable> {
   return all;
 }
 
-const here = self as unknown as {
-  onmessage: (e: MessageEvent<{ job: JobName; bytes: ArrayBuffer }>) => void;
-  postMessage: (news: News, hands?: Transferable[]) => void;
-};
+async function work([name, bytes = new ArrayBuffer(0)]: Work) {
+  try {
+    await make(name, bytes, (part, made, keep) =>
+      here.postMessage(
+        { name: part, part: made },
+        keep ? [] : [...owned(made, new Set())],
+      ),
+    );
+    here.postMessage({ job: name });
+  } catch (error) {
+    here.postMessage({ job: name, error: String(error) });
+  }
+}
+
 if (typeof document !== "undefined") window.bayMake = make;
-else
-  here.onmessage = async ({ data: { job, bytes } }) => {
-    try {
-      await make(job, bytes, (name, part, keep) =>
-        here.postMessage(
-          { name, part },
-          keep ? [] : [...owned(part, new Set())],
-        ),
-      );
-      here.postMessage({ job });
-    } catch (error) {
-      here.postMessage({ job, error: String(error) });
-    }
-  };
+else {
+  here.onmessage = ({ data }) => work(data);
+  here.bayJobs.forEach(work);
+}

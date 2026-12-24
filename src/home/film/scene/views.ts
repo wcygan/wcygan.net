@@ -1,47 +1,22 @@
 /** What else has to be seen for a picture: the scene upside down from below the lake, which the lake mirrors, the boat from where the sun is, which tells what lies in shadow, and the glow of the sun itself. */
-import { SUN } from "../draw/light";
+import { SUN } from "../draw/sun";
 import { View } from "../draw/view";
 import { Camera, Vector3 } from "./math";
 
-/** Sees the scene from below the lake, cut off at the waterline. */
+/** Sees the scene from below the lake. */
 export class Mirror {
   readonly view = new View();
   private readonly eye = new Camera();
-  private readonly v = new Vector3();
 
   look({ position: at, yaw, pitch, fov, aspect, near }: Camera) {
-    const { eye, v } = this;
+    const { eye, view } = this;
     eye.position.set(at.x, -at.y, at.z);
     Object.assign(eye, { yaw, pitch: -pitch, fov, aspect, near });
     eye.update();
-    // Tilt the nearest plane that is drawn until it lies on the lake (Eric Lengyel, "Oblique view frustum depth projection and clipping").
-    const {
-        projection: { elements: m },
-        inverse: { elements: e },
-      } = eye,
-      x = e[4],
-      y = e[5],
-      z = e[6],
-      w = -v
-        .set(0, 0.02, 0)
-        .applyMatrix4(eye.inverse)
-        .dot(eye.up.set(x, y, z));
-    const k =
-      2 /
-      ((x * (Math.sign(x) + m[8])) / m[0] +
-        (y * (Math.sign(y) + m[9])) / m[5] -
-        z +
-        (w * (1 + m[10])) / m[14]);
-    m[2] = x * k;
-    m[6] = y * k;
-    m[10] = z * k + 1;
-    m[14] = w * k;
-    return this.view.set(
-      eye.clip.multiplyMatrices(eye.projection, eye.inverse).elements,
-      at.x,
-      -at.y,
-      at.z,
-    );
+    view.set(eye.clip.elements, at.x, -at.y, at.z);
+    // Whatever is all under water is left out. The shader presses the lower part of everything else flat onto the water: cutting it off there took as long as drawing all the rest.
+    view.edges.set([0, 1, 0, 0], 16);
+    return view;
   }
 }
 
@@ -102,14 +77,19 @@ export class Sunlight {
   }
 }
 
-/** The glow a low sun spreads across an eye or a lens. */
+/** How much brighter an eye sees everything once it is used to the shade under the trees. */
+const USED_TO_SHADE = 2;
+/** What a low sun does to an eye or a lens: it spreads a glow across it. Under the trees, out of the sun's reach, the eye gets used to the dark. */
 export class Glare {
-  /** Where the sun is in the picture, from -1 to 1 across and up, and how strong the glow is. */
-  readonly now = [0, 0, 0];
+  /** Where the sun is in the picture, from -1 to 1 across and up, how strong the glow is, and how many times as bright as in the open everything is shown. */
+  readonly now = [0, 0, 0, 1];
   private readonly v = new Vector3();
 
-  /** `clear`: metres between the camera and the shore's evening shadow below it. The sun is behind the trees when that is less than nothing, and all of it shows from 6 metres up. */
-  update(camera: Camera, clear: number, dt: number) {
+  /**
+   * `clear`: metres between the camera and the shore's evening shadow below it. The sun is behind the trees when that is less than nothing, and all of it shows from 6 metres up.
+   * `inland`: metres to the shore, less than nothing over the lake. From there the open sky is in sight, so nothing seems dark.
+   */
+  update(camera: Camera, clear: number, inland: number, dt: number) {
     const { now, v } = this,
       ahead = v.set(...SUN).dot(camera.ahead);
     camera.see(v.multiplyScalar(1000).add(camera.position));
@@ -121,5 +101,9 @@ export class Glare {
           Math.min(1, Math.max(0, 1.9 - Math.max(Math.abs(v.x), Math.abs(v.y))))
         : 0;
     now[2] += (want - now[2]) * Math.min(1, dt * 5);
+    const shade =
+      Math.min(1, Math.max(0, -clear / 5)) *
+      Math.min(1, Math.max(0, inland / 12));
+    now[3] += (1 + (USED_TO_SHADE - 1) * shade - now[3]) * Math.min(1, dt);
   }
 }

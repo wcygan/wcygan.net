@@ -1,31 +1,50 @@
 import type { Plugin } from "vite";
+import { LATE_SHADERS } from "../src/home/film/draw/shaders-late";
 
 const VIRTUAL_ID = "virtual:home-film";
 const RESOLVED_ID = `\0${VIRTUAL_ID}`;
 const HOME = "/src/home/HomePage.tsx";
-const SCENE = "/src/home/film/scene/index.ts";
+const FILM = "/src/home/film/play.ts";
 const WORKER = "/src/home/film/load/worker.ts";
+const SHADERS = "/src/home/film/draw/shaders-late.ts";
+/** Parts of the home page that it loads when it needs them, as the build names them. */
+const OWN = /(^|\/)(play|still|live)-[^/]+$/;
 
 /**
  * Serves the film's data in development, and makes the film start sooner in
  * production:
  *
  * - The build of the pages learns which files of the browser's build hold the
- *   film's code, so that the HTML can ask for them before any other code runs.
- *   The browser's build is done first.
+ *   film's code and the page's own, so that a script in the HTML can run the
+ *   film first. The browser's build is done first.
+ * - The page asks for the film's code and for its own by itself. Vite would do
+ *   so a second time, and Safari would then load them twice.
+ * - The shaders that come later travel as finished text, without comments and
+ *   without the code that puts them together.
  * - Browsers may keep the film's files for good. Their names change with their
  *   content. Every file has a rule of its own, because a rule for all of
  *   /assets/ would also make browsers keep a "not found" for a year.
  */
 export function homeFilmPlugin(): Plugin {
-  let scene: string[] = [];
+  /** Files to run, each with all others that it can't run without behind it. */
+  let film: string[] = [];
+  let page: string[] = [];
   let worker = "";
+  let building = false;
 
   return {
     name: "wcygan-home-film",
+    config: () => ({
+      build: {
+        modulePreload: {
+          resolveDependencies: (file, needed) => (OWN.test(file) ? [] : needed),
+        },
+      },
+    }),
     configResolved(config) {
-      if (config.command !== "serve") return;
-      scene = [SCENE];
+      building = config.command === "build";
+      if (building) return;
+      film = [FILM];
       worker = `${WORKER}?worker_file&type=module`;
     },
     configureServer(server) {
@@ -62,19 +81,25 @@ export function homeFilmPlugin(): Plugin {
       };
 
       const home = chunkOf(HOME);
-      const film = chunkOf(SCENE);
+      const start = files.find((file) => file.type === "chunk" && file.isEntry);
       const makers = files.find((file) =>
         /\/worker-[^/]+\.js$/.test(file.fileName),
       );
+      if (!start) this.error("The page's own code is in no file");
       if (!makers) this.error("The film's worker is in no file");
-      scene = [...needs(film.fileName)].map((name) => `/${name}`);
-      worker = `/${makers.fileName}`;
+      const play = chunkOf(FILM);
+      const address = (name: string) => `/${name}`;
+      film = [...needs(play.fileName)].map(address);
+      page = [...needs(home.fileName, needs(start.fileName))].map(address);
+      worker = address(makers.fileName);
 
       const kept = new Set([makers.fileName]);
-      for (const entry of files)
-        if (entry.type === "chunk" && entry.isEntry)
-          needs(entry.fileName, kept);
-      for (const name of [home.fileName, ...home.dynamicImports])
+      for (const name of [
+        start.fileName,
+        home.fileName,
+        ...home.dynamicImports,
+        ...play.dynamicImports,
+      ])
         needs(name, kept);
       for (const name of [...kept]) {
         const file = bundle[name];
@@ -95,12 +120,24 @@ export function homeFilmPlugin(): Plugin {
           .join(""),
       });
     },
+    transform(_code, id) {
+      if (building && id.endsWith(SHADERS))
+        return {
+          code: `export const LATE_SHADERS = ${JSON.stringify(LATE_SHADERS)};`,
+          map: null,
+        };
+    },
     resolveId(id) {
       return id === VIRTUAL_ID ? RESOLVED_ID : null;
     },
     load(id) {
       return id === RESOLVED_ID
-        ? `export const scene = ${JSON.stringify(scene)};\nexport const worker = ${JSON.stringify(worker)};`
+        ? Object.entries({ film, page, worker })
+            .map(
+              ([name, value]) =>
+                `export const ${name} = ${JSON.stringify(value)};`,
+            )
+            .join("\n")
         : null;
     },
   };

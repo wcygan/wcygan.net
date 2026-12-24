@@ -34,4 +34,12 @@ export class View {
         return false;
     return true;
   }
+  /** Whether all of a ball is in the picture. */
+  within(x: number, y: number, z: number, radius: number) {
+    const { edges: e } = this;
+    for (let i = 0; i < 24; i += 4)
+      if (e[i] * x + e[i + 1] * y + e[i + 2] * z + e[i + 3] < radius)
+        return false;
+    return true;
+  }
 }

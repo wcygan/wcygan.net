@@ -66,19 +66,17 @@ export function scatter(
     const across = w >= h,
       half = (across ? w : h) >> 1,
       middle = (across ? x : y) + half,
-      a: number[] = [],
-      b: number[] = [];
+      before = (i: number) => from!.places[i][across ? 0 : 1] < middle,
+      a = list?.filter(before),
+      b = list?.filter((i) => !before(i));
     let k = 0;
-    if (list)
-      for (const i of list)
-        (from!.places[i][across ? 0 : 1] < middle ? a : b).push(i);
     if (n === 1)
-      k = c.bit(1 * WIDE + digits(half), list && a.length === 1) ? 1 : 0;
+      k = c.bit(1 * WIDE + digits(half), a && a.length === 1) ? 1 : 0;
     else if (n < 8)
       for (let bit = 2, s = 1; bit >= 0; bit--) {
         const yes = c.bit(
           1 * WIDE + 32 + n * 8 + s,
-          list && ((a.length >> bit) & 1) === 1,
+          a && ((a.length >> bit) & 1) === 1,
         )
           ? 1
           : 0;
@@ -90,15 +88,15 @@ export function scatter(
         (n >> 1) +
         c.number(
           (2 + Math.min(14, digits(n))) * WIDE,
-          list && a.length - (n >> 1),
+          a && a.length - (n >> 1),
         );
     if (k) {
-      if (across) halve(x, y, half, h, k, list && a);
-      else halve(x, y, w, half, k, list && a);
+      if (across) halve(x, y, half, h, k, a);
+      else halve(x, y, w, half, k, a);
     }
     if (n - k) {
-      if (across) halve(middle, y, w - half, h, n - k, list && b);
-      else halve(x, middle, w, h - half, n - k, list && b);
+      if (across) halve(middle, y, w - half, h, n - k, b);
+      else halve(x, middle, w, h - half, n - k, b);
     }
   };
   if (all)
@@ -112,7 +110,7 @@ export function scatter(
     );
 }
 
-/** A map of numbers from 0 to 255, where each is much like those beside it and above it. */
+/** A map of numbers from 0 to 255, where each is much like those beside it and above it. Where they are all the same, it tells how far that goes on instead of every single one. */
 export function map(
   c: Coder,
   from?: { columns: number; data: Uint8Array },
@@ -127,6 +125,26 @@ export function map(
         above = j ? out[k - columns] : left,
         corner = i && j ? out[k - columns - 1] : above,
         next = j && i < columns - 1 ? out[k - columns + 1] : above;
+      if (i && j && left === above && corner === above && next === above) {
+        let end = i + 1;
+        while (end < columns - 1 && out[k - columns + end - i + 1] === above)
+          end++;
+        let same = end - i;
+        if (from) {
+          same = 0;
+          while (same < end - i && from.data[k + same] === above) same++;
+        }
+        const all = c.bit(81 * WIDE, from && same === end - i);
+        if (!all) same = c.number(82 * WIDE, from && same);
+        out.fill(above, k, k + same);
+        i += same;
+        k += same;
+        if (all) {
+          i--;
+          k--;
+          continue;
+        }
+      }
       // On a slope the three neighbours lie in one plane with this one; across an edge the nearer of them is the better guess.
       const low = Math.min(left, above),
         high = Math.max(left, above),

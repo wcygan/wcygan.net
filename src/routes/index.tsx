@@ -20,7 +20,7 @@ export const Route = createFileRoute("/")({
         name: "viewport",
         content: "width=device-width, initial-scale=1, viewport-fit=cover",
       },
-      { name: "theme-color", content: "#a2a6b8" },
+      { name: "theme-color", content: "#98919c" },
       { property: "og:type", content: "website" },
       { property: "og:url", content: `${SITE_URL}/` },
       { property: "og:title", content: "Will Cygan" },

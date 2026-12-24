@@ -1,6 +1,7 @@
 /** Every rigid shape that comes in copies and may move: hulls, rafts, buoys, floats, fish and gulls. Each kind is drawn at once, without the copies that nobody would see. */
 import { ON } from "../draw/codes";
-import { PLACED, type Live, type Painter, type Solid } from "../draw/painter";
+import type { Live, Painter, Solid } from "../draw/painter";
+import { PLACED } from "../draw/uses";
 import type { View } from "../draw/view";
 import type { Mesh } from "./kit";
 import type { Matrix4 } from "./math";
@@ -10,7 +11,7 @@ export interface Model {
   glass?: Mesh | null;
 }
 interface Kind {
-  model: Model;
+  /** Missing while it is still on its way. */ model: Model | null;
   on: number;
   picture?: WebGLTexture;
   solids: Solid[];
@@ -36,10 +37,10 @@ export class Copies {
 
   constructor(private readonly painter: Painter) {}
 
-  /** `on` tells where all copies of it show. */
+  /** `on` tells where all copies of it show. Without a model they show nowhere until `fill`. */
   shape(
     name: string,
-    model: Model,
+    model: Model | null,
     on: number = ON.all,
     picture?: WebGLTexture,
   ) {
@@ -54,6 +55,18 @@ export class Copies {
   }
   has(name: string) {
     return this.kinds.has(name);
+  }
+  /** Whether its model is here. */
+  filled(name: string) {
+    return !!this.kinds.get(name)?.model;
+  }
+  /** Brings the model of a shape that began without one. */
+  fill(name: string, model: Model) {
+    const kind = this.kinds.get(name)!;
+    kind.model = model;
+    for (const i of kind.copies)
+      this.size[i] = this.reach[i] = model.body.reach;
+    if (this.live) this.build(kind);
   }
   /** Show a shape in other places from now on, or nowhere. */
   show(name: string, on: number) {
@@ -73,8 +86,9 @@ export class Copies {
       this.data = new Float32Array(more.buffer);
     }
     kind.copies.push(i);
-    this.size.push(kind.model.body.reach);
-    this.reach.push(kind.model.body.reach);
+    const reach = kind.model?.body.reach ?? 0;
+    this.size.push(reach);
+    this.reach.push(reach);
     this.data[o + 7] = AWAY;
     if (matrix) this.move(i, matrix, true);
     this.words[o + COLOR] = ink(color);
@@ -111,21 +125,21 @@ export class Copies {
 
   /** Call once after every copy has been added. */
   seal() {
-    const { painter } = this,
-      places = (this.live = painter.live(this.size.length * PLACED));
+    // There is room for one more, because Safari and Chrome on a Mac prepare a shader again for a buffer that ends after a single copy.
+    this.live = this.painter.live((this.size.length + 1) * PLACED);
     let next = 0;
     for (const k of this.kinds.values()) {
-      const first = (k.first = next);
+      k.first = next;
       next += k.copies.length;
-      if (!k.copies.length) continue;
-      k.solids.push(
-        painter.add(k.model.body, k.on, { places, first, picture: k.picture }),
-      );
-      if (k.model.glass)
-        k.solids.push(
-          painter.add(k.model.glass, k.on, { places, first, glass: true }),
-        );
+      this.build(k);
     }
+  }
+  private build({ model, on, picture, copies, solids, first }: Kind) {
+    if (!model || !copies.length) return;
+    const { painter, live: places } = this;
+    solids.push(painter.add(model.body, on, { places, first, picture }));
+    if (model.glass)
+      solids.push(painter.add(model.glass, on, { places, first, glass: true }));
   }
 
   /** Sends the copies that show in any of the pictures about to be drawn. Each picture is one of ON, and a view. */

@@ -1,10 +1,32 @@
 /**
- * Puts everything on the graphics card and draws it, with the three shaders and without a scene graph: first the shadows around the boat, then what the
- * lake mirrors, then the screen.
+ * Puts everything on the graphics card and draws it, with a few shaders and without a scene graph: first the shadows around the boat, then what the
+ * lake mirrors, then the wind and the wakes on it, then the picture, and last its finish.
  */
 import type { Mesh } from "../scene/kit";
-import { AS, CELL, KIND, KINDS, ON, SIDES, STRIP } from "./codes";
-import type { Kindled } from "./kindle";
+import {
+  AS,
+  CELL,
+  DOME,
+  KIND,
+  KINDS,
+  ON,
+  SIDES,
+  STRIP,
+  VIEW,
+  type ShaderName,
+} from "./codes";
+import type { Layout } from "./kindle";
+import { Drawing, Picture } from "./picture";
+import {
+  AFLOAT,
+  AFLOAT_BYTES,
+  CORNER,
+  LEAF,
+  PLACE,
+  PLACED,
+  TREE,
+  TREE_BYTES,
+} from "./uses";
 import { View } from "./view";
 
 /** A whole tree. Each corner takes 24 bytes: its place in 3 floats, its place in the picture of leaves in 2, and its light in 4 bytes. */
@@ -28,10 +50,14 @@ export interface Solid {
   box?: readonly number[];
   /** Only its outside is drawn. */
   oneSided?: boolean;
+  /** See Mesh. */
+  pieces?: Float32Array;
 }
 
 export interface Moment {
   time: number;
+  /** Seconds on the clock since the picture before. They pass even while the film stands still. */
+  passed: number;
   view: View;
   /** The way ahead, and how far it is from there to the right edge and to the upper edge of the picture, one metre away. */
   ahead: readonly number[];
@@ -46,73 +72,19 @@ export interface Moment {
   sun: View;
   edge: number;
   shadows: boolean;
-  /** Where the glow of the sun is on the screen, and how strong. */
+  /** Whether to find the soft glow around bright things again. It changes too slowly to do that every time. */
+  glow: boolean;
+  /** Where the glow of the sun is on the screen, how strong it is, and how many times as bright as in the open everything is shown. */
   glare: readonly number[];
   /** x, z, radius and strength of the pointer's gusts, and their directions. */
   gusts: Float32Array;
   ways: Float32Array;
 }
 
-/** [location in the shader, how many numbers, their type, whether they are shares of 1, the first byte] */
-type Slot = readonly [
-  at: number,
-  size: number,
-  type: number,
-  share: boolean,
-  from: number,
-];
-/** A buffer, how its bytes are used, how many belong together, where to begin, and whether they are for a whole copy and not for one corner. */
-type Part = [
-  buffer: WebGLBuffer,
-  slots: Slot[],
-  bytes: number,
-  from: number,
-  each: boolean,
-];
-const FLOAT = 0x1406,
-  SHORT = 0x1402,
-  BITS = 0x1401,
-  BY2 = 0x1403,
+/** A buffer, how its numbers are used, and the first byte to use. */
+type Part = [buffer: WebGLBuffer, layout: Layout, from?: number];
+const BY2 = 0x1403,
   BY4 = 0x1405;
-const CORNER: Slot[] = [
-  [0, 3, FLOAT, false, 0],
-  [1, 4, SHORT, true, 12],
-  [2, 4, BITS, true, 20],
-  [3, 2, FLOAT, false, 24],
-];
-// Each shader has a single layout, because Safari prepares it again for every other one.
-/** Bytes for one copy of something solid: three rows that place it, three groups of joints, and four colors. Things only use the first color, and gulls move their wings with the first joints. */
-export const PLACED = 112;
-const PLACE: Slot[] = [
-  [4, 4, FLOAT, false, 0],
-  [5, 4, FLOAT, false, 16],
-  [6, 4, FLOAT, false, 32],
-  [7, 4, FLOAT, false, 48],
-  [8, 4, FLOAT, false, 64],
-  [9, 4, FLOAT, false, 80],
-  [10, 4, BITS, true, 96],
-  [11, 4, BITS, true, 100],
-  [12, 4, BITS, true, 104],
-  [13, 4, BITS, true, 108],
-];
-/** Bytes that place one tree, and one corner of what lies on the lake or flies over it. The shaders say what they mean. */
-export const TREE_BYTES = 36,
-  AFLOAT_BYTES = 40;
-const LEAF: Slot[] = [
-    [0, 3, FLOAT, false, 0],
-    [1, 2, FLOAT, false, 12],
-    [2, 4, BITS, true, 20],
-  ],
-  TREE: Slot[] = [
-    [3, 4, FLOAT, false, 0],
-    [4, 4, FLOAT, false, 16],
-    [5, 1, FLOAT, false, 32],
-  ];
-const AFLOAT: Slot[] = [
-  [0, 3, FLOAT, false, 0],
-  [1, 3, FLOAT, false, 12],
-  [2, 4, FLOAT, false, 24],
-];
 
 /** Numbers that change while the scene runs, with their copy on the graphics card. */
 export class Live {
@@ -146,33 +118,44 @@ export class Live {
 }
 
 /** A shader with the places of its settings. */
-class Shader {
+export class Shader {
   private readonly places = new Map<string, WebGLUniformLocation | null>();
+  /** Asks for all `names` at once, because every question makes the page wait until the graphics card has done what it was told before. */
   constructor(
     private readonly gl: WebGL2RenderingContext,
     private readonly program: WebGLProgram,
-  ) {}
+    names: string,
+  ) {
+    for (const name of names.split(" "))
+      this.places.set(name, gl.getUniformLocation(program, name));
+  }
   use() {
     this.gl.useProgram(this.program);
   }
-  /** Asks for all places at once. */
-  find(names: string) {
-    for (const name of names.split(" ")) this.at(name);
-  }
-  /** Without asking. */
-  known(name: string) {
-    return this.places.get(name) ?? null;
+  has(name: string) {
+    return this.places.has(name);
   }
   at(name: string) {
-    let p = this.places.get(name);
-    if (p === undefined)
-      this.places.set(
-        name,
-        (p = this.gl.getUniformLocation(this.program, name)),
-      );
-    return p;
+    const place = this.places.get(name);
+    if (place === undefined) throw new Error(`Nobody asked for ${name}`);
+    return place;
   }
 }
+
+/** The settings of each shader. */
+const SETTINGS: Record<ShaderName, string> = {
+  solid:
+    "uClip uEye uTime uPass uNoise uSunward uEdge uTexel uShaded uShade uShadow uBox uPicture uSky",
+  leaf: "uClip uEye uTime uPass uNoise uGust uGustWay uAs uFrom uLeaves uPicture",
+  lake: "uClip uEye uTime uPass uNoise uScreen uFarBox uMirrored uMirrorOn uMirror uWaves uSky uTrail uBreeze uStirred uAhead uSide uUp uTurn uClouds",
+  surface:
+    "uClip uTime uKind uNoise uSunward uEdge uTexel uShaded uShade uShadow uGust uGustWay uFarBox uNearBox uNear uFar",
+  finish: "uTime uDot uGrade uGlare uGlowing uSeen uGlow",
+  shadow: "uClip",
+  glass: "uClip uEye uNoise uShade uSky",
+  spray: "uClip uEye uScreen uNoise uShade",
+  glow: "uDot uStep uSeen",
+};
 
 /** Colors, one byte each for red, green, blue and opacity, or for only the first one or two of them. The lowest row comes first, because graphics cards count rows from the bottom. */
 export interface Pixels {
@@ -181,6 +164,9 @@ export interface Pixels {
   data: Uint8Array;
 }
 
+/** Seconds until shadows are as dark as they get once their shader is there, and until the wind and the wakes are up. The first picture has none of them, like the still that it follows. */
+const DARKENS = 0.5,
+  STIRS = 1.2;
 /** Every picture has its own unit, so most never have to be bound again. The spare one is for getting pictures ready. */
 const UNIT = {
     uNoise: 0,
@@ -192,16 +178,22 @@ const UNIT = {
     uNear: 6,
     uFar: 7,
     uMirror: 8,
+    uWaves: 9,
+    uSky: 10,
+    uTrail: 11,
+    uSeen: 12,
+    uGlow: 13,
+    uBreeze: 14,
   } as const,
-  SPARE = 9;
+  SPARE = 15;
 interface Finish {
   /** Keep smaller copies too, for when it is far away. */ mips?: boolean;
+  /** At most this many copies of all sizes. */ copies?: number;
   /** How well it holds up when seen from the side. */ slant?: number;
   /** Whether it repeats sideways, 1, and also up and down, 3. */ repeat?: number;
 }
 
 export class Painter {
-  readonly gl: WebGL2RenderingContext;
   /** For counting. */
   calls = 0;
   triangles = 0;
@@ -210,29 +202,37 @@ export class Painter {
   private readonly glass: Solid[] = [];
   /** Trees on cards, and the few drawn whole. */
   private readonly trees: (Solid & { as: number })[] = [];
-  /** What lies on the lake or flies over it, by its KIND. */
+  /** What lies on the lake, by its KIND, and what flies over it. First comes the lake itself. */
   private readonly afloat: (Solid & { kind: number })[] = [];
-  private solid!: Shader;
-  private leaf!: Shader;
-  private lake!: Shader;
+  private readonly sprays: Solid[] = [];
+  /** Those that are ready. */
+  private readonly shaders: Partial<Record<ShaderName, Shader>> = {};
   private readonly smooth: EXT_texture_filter_anisotropic | null;
-  private readonly half: number;
-  /** For what the shader draws by itself, from nothing but zeros. */
-  private bare: WebGLVertexArrayObject | null = null;
+  /** For what the shaders draw by themselves, out of nothing. */
+  private readonly bare: WebGLVertexArrayObject;
   /** Places something once, where it was drawn. Like every buffer of copies it has room for two at least, because for a single one Safari prepares the shader again. */
   private readonly still: WebGLBuffer;
-  private readonly shadow: {
-    frame: WebGLFramebuffer;
-    texture: WebGLTexture;
-    none: WebGLTexture;
-  };
-  private readonly mirror: {
+  private readonly shadow: WebGLFramebuffer;
+  /** How dark shadows are by now, and how much wind and wakes there are, from 0 to 1. */
+  private darkened = 0;
+  private stirred = 0;
+  /** What the lake mirrors is drawn on the first, and then lies flat in the second. */
+  private readonly mirror: Drawing;
+  private readonly mirrored: {
     frame: WebGLFramebuffer;
     texture: WebGLTexture | null;
-    depth: WebGLRenderbuffer;
+  };
+  /** What changes slowly across the lake, at half size: in one picture how the water leans where boats have been, and how much foam is there. In the other the wind, the sun and the depth. */
+  private readonly trail: {
+    frame: WebGLFramebuffer;
+    textures: WebGLTexture[];
     width: number;
     height: number;
   };
+  /** The disc that holds the whole sky, and whether it has to be painted. */
+  private readonly dome: { frame: WebGLFramebuffer; texture: WebGLTexture };
+  private stale = true;
+  readonly picture: Picture;
   private readonly rows = new Float32Array(12);
   private forest: WebGLTexture | null = null;
   private clothes: WebGLTexture | null = null;
@@ -240,27 +240,19 @@ export class Painter {
   private far: readonly number[] = [0, 0, 1, 1];
   private turn = 0;
 
-  /** What is still to be sent. Safari stops the page when a lot goes to a graphics card that is busy with shaders, so there it is kept until the page has nothing else to do. */
-  private later: (() => void)[] | null = navigator.vendor.startsWith("Apple")
-    ? []
-    : null;
+  /** What is still to be sent. Browsers stop the page when a lot goes to a graphics card that is busy with shaders, so all of it waits until `send`. */
+  private later: (() => void)[] | null = [];
 
-  /** Things can be put on the graphics card at once, but nothing can be drawn before `begin` was called for every shader. `shadowSize` is the width in pixels of the picture of shadows, which is half as high. */
+  /** Things can be put here at once, but nothing can be drawn before `begin` was called for the FIRST shaders, and then `send`. `shadowSize` is the width in pixels of the picture of shadows, which is half as high. */
   constructor(
-    private readonly kindled: Kindled,
+    readonly gl: WebGL2RenderingContext,
     private readonly shadowSize: number,
   ) {
-    const gl = (this.gl = kindled.gl);
-    this.half =
-      gl.getExtension("EXT_color_buffer_float") ||
-      gl.getExtension("EXT_color_buffer_half_float")
-        ? gl.RGBA16F
-        : gl.RGBA8;
     this.smooth = gl.getExtension("EXT_texture_filter_anisotropic");
     gl.disable(gl.DITHER);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const still = new Float32Array((2 * PLACED) / 4);
     still[0] = still[5] = still[10] = 1;
     new Uint8Array(still.buffer).fill(255, 96, 100);
@@ -269,135 +261,82 @@ export class Painter {
     for (const unit of Object.values(UNIT))
       if (unit !== UNIT.uShadow) this.bind(unit, this.texture(gl.RGBA8, 1, 1));
 
-    const shadow = (width: number, height: number) => {
-      const t = gl.createTexture();
-      this.bind(UNIT.uShadow, t);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
-      for (const [name, value] of [
-        [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
-        [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
-        [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
-        [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE],
-        [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL],
-      ])
-        gl.texParameteri(gl.TEXTURE_2D, name, value);
-      return t;
-    };
-    const none = shadow(1, 1),
-      texture = shadow(shadowSize, shadowSize / 2),
-      frame = gl.createFramebuffer(),
-      unseen = gl.createRenderbuffer();
-    this.shadow = { frame, texture, none };
-    // Nobody looks at its colors, but with some it is the same kind of picture as the lake's mirror, and the graphics card need not prepare the shader again for it.
-    gl.bindRenderbuffer(gl.RENDERBUFFER, unseen);
-    gl.renderbufferStorage(
-      gl.RENDERBUFFER,
-      this.half,
+    const shadow = gl.createTexture();
+    this.bind(UNIT.uShadow, shadow);
+    gl.texStorage2D(
+      gl.TEXTURE_2D,
+      1,
+      gl.DEPTH_COMPONENT24,
       shadowSize,
       shadowSize / 2,
     );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    for (const [name, value] of [
+      [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
+      [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+      [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+      [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+      [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE],
+      [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL],
+    ])
+      gl.texParameteri(gl.TEXTURE_2D, name, value);
+    this.shadow = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow);
     gl.framebufferTexture2D(
       gl.FRAMEBUFFER,
       gl.DEPTH_ATTACHMENT,
       gl.TEXTURE_2D,
-      texture,
+      shadow,
       0,
     );
-    gl.framebufferRenderbuffer(
-      gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
-      gl.RENDERBUFFER,
-      unseen,
-    );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.mirror = {
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    this.mirror = new Drawing(gl);
+    this.mirrored = { frame: gl.createFramebuffer(), texture: null };
+    this.trail = {
       frame: gl.createFramebuffer(),
-      texture: null,
-      depth: gl.createRenderbuffer(),
+      textures: [],
       width: 0,
       height: 0,
     };
-  }
-
-  /**
-   * Call with the numbers of the shaders that are ready. Graphics cards finish a shader only when it is first drawn with, once more for every way to blend
-   * and every kind of picture to draw on. So this draws a dot in each of those ways, and the first real picture need not wait for any of it.
-   */
-  begin(some: number[]) {
-    const { gl } = this,
-      all = "uClip uEye uTime uPass uScreen uGlare uNoise uPicture",
-      lit = "uSunward uEdge uTexel uShade uShadow",
-      blown = "uGust uGustWay",
-      names = [
-        ` ${lit} uBox`,
-        ` ${blown} uAs uFrom uLeaves`,
-        ` ${lit} ${blown} uKind uFarBox uNearBox uAhead uSide uUp uTurn uMirrorOn uClouds uNear uFar uMirror`,
-      ];
-    // Every question makes Safari wait until the graphics card has done all it was told before, so they all come before the first dot.
-    const shaders = some.map((n) => {
-      const s = new Shader(gl, this.kindled.programs[n]);
-      s.find(all + names[n]);
-      return s;
-    });
-    some.forEach((n, i) => this.warm(n, shaders[i]));
-  }
-  private warm(n: number, s: Shader) {
-    const { gl, mirror, later } = this;
-    this.later = null;
-    s.use();
-    for (const [name, unit] of Object.entries(UNIT)) {
-      const at = s.known(name);
-      if (at) gl.uniform1i(at, unit);
-    }
-    const zeros = this.buffer(new Uint8Array(4 * AFLOAT_BYTES)),
-      places = this.buffer(new Uint8Array(2 * PLACED)),
-      index = this.buffer(new Uint16Array(3), gl.ELEMENT_ARRAY_BUFFER);
-    if (!mirror.width) this.resize(4, 4);
-    const dot = (
-      vao: WebGLVertexArrayObject,
-      frame: WebGLFramebuffer | null,
-      blend = false,
-      leaves = false,
-    ) => {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
-      this.state(blend, leaves);
-      this.draw({ vao, count: 3, type: BY2, copies: 1, on: 0 });
+    this.dome = {
+      frame: gl.createFramebuffer(),
+      texture: this.texture(gl.RGBA8, DOME, DOME, null, { mips: true }),
     };
-    if (n === 0) {
-      const vao = this.arrange(
-        index,
-        [zeros, CORNER, 32, 0, false],
-        [places, PLACE, PLACED, 0, true],
-      );
-      dot(vao, mirror.frame);
-      dot(vao, null);
-      dot(vao, null, true);
-      this.solid = s;
-    } else if (n === 1) {
-      const vao = this.arrange(
-        index,
-        [zeros, LEAF, 24, 0, false],
-        [places, TREE, TREE_BYTES, 0, true],
-      );
-      dot(vao, mirror.frame);
-      dot(vao, null, false, true);
-      this.leaf = s;
-    } else {
-      this.bare = this.arrange(null, [zeros, AFLOAT, AFLOAT_BYTES, 0, false]);
-      this.lake = s;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      this.state(true);
-      this.simple(KIND.sky);
-      gl.uniform4fv(s.at("uNearBox"), this.near as number[]);
-      gl.uniform4fv(s.at("uFarBox"), this.far as number[]);
-      gl.uniform1f(s.at("uTurn"), this.turn);
-    }
+    this.bind(UNIT.uSky, this.dome.texture);
+    this.hold(this.dome.frame, this.dome.texture);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.later = later;
+    this.bare = gl.createVertexArray();
+    // The shader makes up the corners of the lake, but Safari would prepare it again for corners without any numbers.
+    this.addAfloat(
+      new Live(gl, 4 * AFLOAT_BYTES),
+      new Uint16Array([0, 1, 2, 2, 1, 3]),
+      KIND.breeze,
+    );
+    this.picture = new Picture(gl, (unit, t) => this.bind(unit, t), {
+      seen: UNIT.uSeen,
+      glow: UNIT.uGlow,
+      spare: SPARE,
+    });
   }
 
+  /** From now on this shader can be used. */
+  begin(name: ShaderName, program: WebGLProgram) {
+    const { gl } = this,
+      s = new Shader(gl, program, SETTINGS[name]);
+    this.shaders[name] = s;
+    s.use();
+    for (const [setting, unit] of Object.entries(UNIT))
+      if (s.has(setting)) gl.uniform1i(s.at(setting), unit);
+    this.settle(s);
+  }
+  /** Tells a shader what never changes after the data is there. */
+  private settle(s: Shader) {
+    const { gl } = this;
+    s.use();
+    if (s.has("uNearBox"))
+      gl.uniform4fv(s.at("uNearBox"), this.near as number[]);
+    if (s.has("uFarBox")) gl.uniform4fv(s.at("uFarBox"), this.far as number[]);
+    if (s.has("uTurn")) gl.uniform1f(s.at("uTurn"), this.turn);
+  }
   /** Sends what was kept, and from then on everything at once. */
   send() {
     const { later } = this;
@@ -433,7 +372,7 @@ export class Painter {
     const { gl } = this,
       vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
-    for (const [buffer, slots, bytes, from, each] of parts) {
+    for (const [buffer, [slots, bytes, each], from = 0] of parts) {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       for (const [at, size, type, share, first] of slots) {
         gl.enableVertexAttribArray(at);
@@ -444,6 +383,33 @@ export class Painter {
     if (index) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index);
     gl.bindVertexArray(null);
     return vao;
+  }
+
+  /** Corners of something solid, and what places its copies. */
+  private solidCorners(
+    index: WebGLBuffer,
+    corners: WebGLBuffer,
+    places: WebGLBuffer,
+    first: number,
+  ) {
+    return this.arrange(
+      index,
+      [corners, CORNER],
+      [places, PLACE, first * PLACED],
+    );
+  }
+  /** The same for trees. */
+  private treeCorners(
+    index: WebGLBuffer,
+    corners: WebGLBuffer,
+    places: WebGLBuffer,
+    first: number,
+  ) {
+    return this.arrange(
+      index,
+      [corners, LEAF],
+      [places, TREE, first * TREE_BYTES],
+    );
   }
 
   private readonly known = new Map<
@@ -502,15 +468,17 @@ export class Painter {
   ): Solid {
     const { corners, index, count, type } = this.loaded(mesh),
       s: Solid = {
-        vao: this.arrange(
+        vao: this.solidCorners(
           index,
-          [corners, CORNER, 32, 0, false],
-          [places?.buffer ?? this.still, PLACE, PLACED, first * PLACED, true],
+          corners,
+          places?.buffer ?? this.still,
+          first,
         ),
         count,
         type,
         copies,
         on,
+        pieces: mesh.pieces,
         ...more,
       };
     (glass ? this.glass : this.solids).push(s);
@@ -520,10 +488,11 @@ export class Painter {
   /** Something solid that changes its shape all the time, with corners as in a Mesh. */
   addLive(corners: Live, index: Uint16Array, on: number): Solid {
     const s: Solid = {
-      vao: this.arrange(
+      vao: this.solidCorners(
         this.buffer(index, this.gl.ELEMENT_ARRAY_BUFFER),
-        [corners.buffer, CORNER, 32, 0, false],
-        [this.still, PLACE, PLACED, 0, true],
+        corners.buffer,
+        this.still,
+        0,
       ),
       count: index.length,
       type: BY2,
@@ -547,11 +516,7 @@ export class Painter {
         },
       ),
       s = {
-        vao: this.arrange(
-          index,
-          [corners, LEAF, 24, 0, false],
-          [places.buffer, TREE, TREE_BYTES, first * TREE_BYTES, true],
-        ),
+        vao: this.treeCorners(index, corners, places.buffer, first),
         count,
         type,
         copies: 0,
@@ -562,23 +527,20 @@ export class Painter {
     return s;
   }
 
-  /** Wakes, foam or spray, with AFLOAT_BYTES for each corner. */
-  addAfloat(kind: number, corners: Live, index: Uint16Array): Solid {
-    const s = {
+  /** Something on the lake, or spray if it has no `kind`, with AFLOAT_BYTES for each corner. */
+  addAfloat(corners: Live, index: Uint16Array, kind?: number): Solid {
+    const s: Solid = {
       vao: this.arrange(this.buffer(index, this.gl.ELEMENT_ARRAY_BUFFER), [
         corners.buffer,
         AFLOAT,
-        AFLOAT_BYTES,
-        0,
-        false,
       ]),
       count: index.length,
       type: BY2,
       copies: 1,
       on: ON.screen,
-      kind,
     };
-    this.afloat.push(s);
+    if (kind === undefined) this.sprays.push(s);
+    else this.afloat.push(Object.assign(s, { kind }));
     return s;
   }
 
@@ -596,7 +558,7 @@ export class Painter {
     width: number,
     height: number,
     pixels: Uint8Array | null = null,
-    { mips = false, slant = 1, repeat = 0 }: Finish = {},
+    { mips = false, slant = 1, repeat = 0, copies = 99 }: Finish = {},
   ) {
     const { gl, smooth } = this,
       t = gl.createTexture(),
@@ -605,7 +567,12 @@ export class Painter {
         this.bind(SPARE, t);
         gl.texStorage2D(
           gl.TEXTURE_2D,
-          mips ? Math.floor(Math.log2(Math.max(width, height))) + 1 : 1,
+          mips
+            ? Math.min(
+                copies,
+                Math.floor(Math.log2(Math.max(width, height))) + 1,
+              )
+            : 1,
           kind,
           width,
           height,
@@ -643,7 +610,18 @@ export class Painter {
     return t;
   }
 
-  /** Soft blobs and ripples that repeat. */
+  /** How wind waves lean, and how rough they are, in a pattern that repeats. */
+  setWaves({ width, height, data }: Pixels) {
+    this.bind(
+      UNIT.uWaves,
+      this.texture(this.gl.RGBA8, width, height, data, {
+        mips: true,
+        slant: 4,
+        repeat: 3,
+      }),
+    );
+  }
+  /** Soft blobs, foam and grain that repeat. */
   setNoise({ width, height, data }: Pixels) {
     this.bind(
       UNIT.uNoise,
@@ -669,10 +647,8 @@ export class Painter {
       }),
     );
     this.turn = turn;
-    if (this.lake) {
-      this.lake.use();
-      this.gl.uniform1f(this.lake.at("uTurn"), turn);
-    }
+    this.stale = true;
+    if (this.shaders.lake) this.settle(this.shaders.lake);
   }
   /** Distances to the shore, around the bay and farther out. */
   setShore(near: Shoreline, far: Shoreline) {
@@ -687,11 +663,8 @@ export class Painter {
         unit,
         this.texture(gl.R8, columns, data.length / columns, data),
       );
-    if (this.lake) {
-      this.lake.use();
-      gl.uniform4fv(this.lake.at("uNearBox"), near.area as number[]);
-      gl.uniform4fv(this.lake.at("uFarBox"), far.area as number[]);
-    }
+    for (const s of [this.shaders.lake, this.shaders.surface])
+      if (s) this.settle(s);
   }
   /** What is painted on all cloth. */
   setCloth(picture: Pixels) {
@@ -705,80 +678,57 @@ export class Painter {
     });
   }
 
-  /** Paint each kind of tree from every side onto one picture, at double size first so its edges are smooth, and first on the same kind of picture as the lake's mirror, for which the shader is ready. */
+  /** Paints each kind of tree from every side onto one picture. */
   paintForest(crowns: Crown[], { width, height, data }: Pixels) {
-    const { gl, leaf } = this,
-      wide = CELL * 2 * STRIP,
-      high = CELL * 2;
+    const { gl } = this,
+      leaf = this.shaders.leaf!,
+      wide = CELL * STRIP;
     this.bind(
       UNIT.uLeaves,
       this.texture(gl.RG8, width, height, data, { mips: true, slant: 4 }),
     );
-    const big = this.texture(this.half, wide, high),
+    const drawing = new Drawing(gl),
+      strip = this.texture(gl.RGBA8, wide, CELL),
       forest = this.texture(gl.RGBA8, CELL * SIDES, CELL * KINDS, null, {
         mips: true,
         slant: 4,
       }),
-      depth = gl.createRenderbuffer(),
       from = gl.createFramebuffer(),
-      to = gl.createFramebuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, wide, high);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, from);
-    gl.framebufferTexture2D(
-      gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
-      gl.TEXTURE_2D,
-      big,
-      0,
-    );
-    gl.framebufferRenderbuffer(
-      gl.FRAMEBUFFER,
-      gl.DEPTH_ATTACHMENT,
-      gl.RENDERBUFFER,
-      depth,
-    );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, to);
-    gl.framebufferTexture2D(
-      gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
-      gl.TEXTURE_2D,
-      forest,
-      0,
-    );
+      to = gl.createFramebuffer(),
+      nowhere = this.buffer(new Uint8Array(STRIP * TREE_BYTES));
+    drawing.resize(wide, CELL);
+    this.hold(from, strip);
+    this.hold(to, forest);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT); // or the browser would send millions of zeros first
-    const nowhere = this.buffer(new Uint8Array(STRIP * TREE_BYTES));
     leaf.use();
     gl.uniform1i(leaf.at("uAs"), AS.painting);
-    this.state(false);
-    gl.viewport(0, 0, wide, high);
+    this.state(false, true);
     crowns.forEach((crown, kind) => {
       const { corners, index, count, type } = this.loaded(crown),
-        vao = this.arrange(
-          index,
-          [corners, LEAF, 24, 0, false],
-          [nowhere, TREE, TREE_BYTES, 0, true],
-        );
+        vao = this.treeCorners(index, corners, nowhere, 0);
       for (let side = 0; side < SIDES; side += STRIP) {
         // Empty parts are black and see-through. Dividing by the cover when a tree is drawn gives its edges their own color back.
-        gl.bindFramebuffer(gl.FRAMEBUFFER, from);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, drawing.frame);
+        gl.viewport(0, 0, wide, CELL);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.bindVertexArray(vao);
         gl.uniform3f(leaf.at("uFrom"), side, crown.wide, 0);
         gl.drawElementsInstanced(gl.TRIANGLES, count, type, 0, STRIP);
+        drawing.flatten(from);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, to);
         gl.blitFramebuffer(
           0,
           0,
           wide,
-          high,
+          CELL,
           side * CELL,
           kind * CELL,
           (side + STRIP) * CELL,
           (kind + 1) * CELL,
           gl.COLOR_BUFFER_BIT,
-          gl.LINEAR,
+          gl.NEAREST,
         );
       }
       gl.deleteVertexArray(vao);
@@ -786,45 +736,83 @@ export class Painter {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.deleteFramebuffer(from);
     gl.deleteFramebuffer(to);
-    gl.deleteTexture(big);
-    gl.deleteRenderbuffer(depth);
+    gl.deleteTexture(strip);
     gl.deleteBuffer(nowhere);
+    drawing.dispose();
     this.bind(SPARE, forest);
     gl.generateMipmap(gl.TEXTURE_2D);
     this.forest = forest;
   }
+  /** Paints the disc of the sky. */
+  private paintDome() {
+    const { gl, dome } = this,
+      lake = this.shaders.lake!,
+      drawing = new Drawing(gl);
+    this.stale = false;
+    drawing.resize(DOME, DOME);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, drawing.frame);
+    gl.viewport(0, 0, DOME, DOME);
+    this.state(false);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    this.state(true);
+    lake.use();
+    gl.uniform1f(lake.at("uPass"), VIEW.dome);
+    this.whole();
+    drawing.flatten(dome.frame);
+    drawing.dispose();
+    this.bind(UNIT.uSky, dome.texture);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  }
 
-  /** Makes room for the picture of what the lake mirrors. */
-  resize(width: number, height: number) {
-    const { gl, mirror } = this;
-    if (mirror.width === width && mirror.height === height) return;
-    gl.deleteTexture(mirror.texture);
-    mirror.width = width;
-    mirror.height = height;
-    const t = (mirror.texture = this.texture(this.half, width, height));
-    this.bind(UNIT.uMirror, t);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, mirror.depth);
-    gl.renderbufferStorage(
-      gl.RENDERBUFFER,
-      gl.DEPTH_COMPONENT24,
-      width,
-      height,
-    );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, mirror.frame);
+  /** Makes room for the picture, for a smaller one of what the lake mirrors, and on the canvas. */
+  resize(...sizes: Parameters<Painter["fit"]>) {
+    this.soon(() => this.fit(...sizes));
+  }
+  private fit(
+    [wideCanvas, highCanvas]: readonly [number, number],
+    [width, height]: readonly [number, number],
+    [mirrorWide, mirrorHigh]: readonly [number, number],
+  ) {
+    const { gl, mirror, mirrored, trail, picture } = this,
+      { canvas } = gl;
+    if (canvas.width !== wideCanvas) canvas.width = wideCanvas;
+    if (canvas.height !== highCanvas) canvas.height = highCanvas;
+    picture.resize(width, height);
+    const wide = Math.ceil(width / 2),
+      high = Math.ceil(height / 2);
+    if (trail.width !== wide || trail.height !== high) {
+      for (const t of trail.textures) gl.deleteTexture(t);
+      Object.assign(trail, { width: wide, height: high });
+      trail.textures = [UNIT.uTrail, UNIT.uBreeze].map((unit, i) => {
+        const t = this.texture(gl.RGBA8, wide, high);
+        this.hold(trail.frame, t, i);
+        this.bind(unit, t);
+        return t;
+      });
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    }
+    if (mirrorWide && mirror.resize(mirrorWide, mirrorHigh)) {
+      gl.deleteTexture(mirrored.texture);
+      mirrored.texture = this.texture(gl.RGBA8, mirrorWide, mirrorHigh, null, {
+        mips: true,
+        copies: 6,
+      });
+      this.hold(mirrored.frame, mirrored.texture);
+      this.bind(UNIT.uMirror, mirrored.texture);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  /** What is drawn on `frame` from now on lands on `texture`. */
+  private hold(frame: WebGLFramebuffer, texture: WebGLTexture, nth = 0) {
+    const { gl } = this;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
     gl.framebufferTexture2D(
       gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
+      gl.COLOR_ATTACHMENT0 + nth,
       gl.TEXTURE_2D,
-      t,
+      texture,
       0,
     );
-    gl.framebufferRenderbuffer(
-      gl.FRAMEBUFFER,
-      gl.DEPTH_ATTACHMENT,
-      gl.RENDERBUFFER,
-      mirror.depth,
-    );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   // ---- Drawing
@@ -845,137 +833,190 @@ export class Painter {
     this.calls++;
     this.triangles += (count / 3) * copies;
   }
-  /** What the shader knows by itself. */
-  private simple(kind: number) {
+  /** Draws only the pieces of a large thing that may be in the picture. Those that follow each other go together. */
+  private drawSeen({ vao, type, count }: Solid, p: Float32Array, view: View) {
+    const { gl } = this,
+      bytes = type === BY2 ? 2 : 4;
+    let from = -1;
+    gl.bindVertexArray(vao);
+    for (let i = 0; i <= p.length; i += 6) {
+      const seen =
+        i < p.length && view.sees(p[i], p[i + 1], p[i + 2], p[i + 3]);
+      if (seen) {
+        if (from < 0) from = p[i + 4];
+      } else if (from >= 0) {
+        const many = (i < p.length ? p[i + 4] : count) - from;
+        gl.drawElementsInstanced(gl.TRIANGLES, many, type, from * bytes, 1);
+        this.calls++;
+        this.triangles += many / 3;
+        from = -1;
+      }
+    }
+  }
+  /** A rectangle whose corners the shader makes up. */
+  private whole(vao = this.bare) {
     const { gl } = this;
-    gl.uniform1i(this.lake.at("uKind"), kind);
-    gl.bindVertexArray(this.bare);
+    gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     this.calls++;
     this.triangles += 2;
   }
-  /** `pass`: 0 for the screen, 1 for the lake's mirror and 2 for the shadows. */
-  private look(s: Shader, { rows, eye }: View, pass: number) {
+  /** `pass` is 1 for what the lake mirrors, or one of VIEW for the lake itself. */
+  private look(s: Shader, { rows, eye }: View, pass = 0) {
     const { gl } = this;
     s.use();
-    gl.uniform4fv(s.at("uClip"), rows);
-    gl.uniform3fv(s.at("uEye"), eye);
-    gl.uniform1f(s.at("uPass"), pass);
+    if (s.has("uClip")) gl.uniform4fv(s.at("uClip"), rows);
+    if (s.has("uEye")) gl.uniform3fv(s.at("uEye"), eye);
+    if (s.has("uPass")) gl.uniform1f(s.at("uPass"), pass);
   }
 
-  private drawSolids(list: Solid[], view: View, pass: number, on: number) {
-    const { gl, solid } = this;
+  private drawSolids(s: Shader, list: Solid[], view: View, on: number) {
+    const { gl } = this,
+      painted = s.has("uPicture"),
+      boxed = s.has("uBox");
     let bound: WebGLTexture | null = null,
       one = false;
-    this.look(solid, view, pass);
-    for (const s of list) {
-      if (!(s.on & on) || !s.copies) continue;
-      const picture = s.picture ?? this.clothes,
-        { oneSided = false } = s;
-      if (picture && picture !== bound)
+    this.look(s, view, +(on === ON.mirror));
+    for (const x of list) {
+      if (!(x.on & on) || !x.copies) continue;
+      const picture = x.picture ?? this.clothes,
+        { oneSided = false } = x;
+      if (painted && picture && picture !== bound)
         this.bind(UNIT.uPicture, (bound = picture));
-      if (s.box) gl.uniform4fv(solid.at("uBox"), s.box as number[]);
+      if (boxed && x.box) gl.uniform4fv(s.at("uBox"), x.box as number[]);
       if (one !== oneSided) {
         one = oneSided;
         if (one) gl.enable(gl.CULL_FACE);
         else gl.disable(gl.CULL_FACE);
       }
-      this.draw(s);
+      if (x.pieces) this.drawSeen(x, x.pieces, view);
+      else this.draw(x);
     }
     if (one) gl.disable(gl.CULL_FACE);
   }
-  private drawTrees(view: View, pass: number, on: number) {
-    const { gl, leaf } = this;
+  private drawTrees(view: View, on: number) {
+    const { gl } = this,
+      leaf = this.shaders.leaf!;
     if (!this.trees.some((t) => t.on & on && t.copies)) return;
-    this.look(leaf, view, pass);
+    this.state(false, true);
+    this.look(leaf, view, +(on === ON.mirror));
     if (this.forest) this.bind(UNIT.uPicture, this.forest);
     for (const t of this.trees)
       if (t.on & on && t.copies) {
         gl.uniform1i(leaf.at("uAs"), t.as);
         this.draw(t);
       }
+    this.state(false);
   }
 
   paint(m: Moment) {
-    const { gl, solid, leaf, lake, shadow, mirror, rows, glass, afloat } = this,
+    const { gl, shaders, mirror, trail, picture, rows, glass } = this,
       { sun, view, mirrored } = m,
-      { width, height } = gl.canvas;
+      { width, height } = picture,
+      { canvas } = gl;
+    // Those of the first picture are all there. The others may still be on their way.
+    const { solid, lake, finish } = shaders as Record<ShaderName, Shader>;
     this.calls = this.triangles = 0;
+    gl.clearColor(0, 0, 0, 0);
+    if (this.stale) this.paintDome();
+    this.state(false);
+    if (shaders.shadow && m.shadows) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow);
+      gl.viewport(0, 0, this.shadowSize, this.shadowSize / 2);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      this.drawSolids(shaders.shadow, this.solids, sun, ON.shadow);
+      this.darkened = Math.min(1, this.darkened + m.passed / DARKENS);
+    }
     // The sun's picture runs from -1 to 1, and the texture of it from 0 to 1.
     for (let i = 0; i < 12; i++)
       rows[i] = sun.rows[i] / 2 + (i % 4 === 3 ? 0.5 : 0);
-    for (const s of [solid, leaf, lake]) {
+    for (const s of Object.values(shaders)) {
       s.use();
-      gl.uniform1f(s.at("uTime"), m.time);
-      gl.uniform4f(s.at("uScreen"), 1 / width, 1 / height, m.aspect, m.lens);
-      gl.uniform3fv(s.at("uGlare"), m.glare as number[]);
-      if (s !== leaf) {
+      if (s.has("uTime")) gl.uniform1f(s.at("uTime"), m.time);
+      if (s.has("uScreen"))
+        gl.uniform4f(s.at("uScreen"), 1 / width, 1 / height, m.aspect, m.lens);
+      if (s.has("uSunward")) {
         gl.uniform4fv(s.at("uSunward"), rows);
         gl.uniform1f(s.at("uEdge"), m.edge);
         gl.uniform1f(s.at("uTexel"), 1 / this.shadowSize);
+        gl.uniform1f(s.at("uShaded"), this.darkened);
       }
-      if (s !== solid) {
+      if (s.has("uGust")) {
         gl.uniform4fv(s.at("uGust"), m.gusts);
         gl.uniform2fv(s.at("uGustWay"), m.ways);
       }
     }
+    finish.use();
+    gl.uniform4fv(finish.at("uGlare"), m.glare as number[]);
+    gl.uniform2f(
+      finish.at("uGrade"),
+      m.aspect,
+      canvas.width > width * 1.05 ? 0.12 : 0,
+    );
 
-    if (m.shadows) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.frame);
-      gl.viewport(0, 0, this.shadowSize, this.shadowSize / 2);
-      this.state(false);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      this.bind(UNIT.uShadow, shadow.none);
-      this.drawSolids(this.solids, sun, 2, ON.shadow);
-      this.bind(UNIT.uShadow, shadow.texture);
-      gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
-    }
     if (mirrored) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, mirror.frame);
       gl.viewport(0, 0, mirror.width, mirror.height);
-      this.state(false);
-      gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      this.drawSolids(this.solids, mirrored, 1, ON.mirror);
-      this.drawTrees(mirrored, 1, ON.mirror);
-      gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
+      this.drawSolids(solid, this.solids, mirrored, ON.mirror);
+      this.drawTrees(mirrored, ON.mirror);
+      mirror.flatten(this.mirrored.frame);
+      this.bind(UNIT.uMirror, this.mirrored.texture!);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
+    if (shaders.surface) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, trail.frame);
+      gl.viewport(0, 0, trail.width, trail.height);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.state(true);
+      this.look(shaders.surface, view);
+      for (const s of this.afloat)
+        if (s.copies) {
+          gl.uniform1i(shaders.surface.at("uKind"), s.kind);
+          this.draw(s);
+        }
     }
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, picture.frame);
     gl.viewport(0, 0, width, height);
     this.state(false);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    this.drawSolids(this.solids, view, 0, ON.screen);
-    this.state(false, true);
-    this.drawTrees(view, 0, ON.screen);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    this.drawSolids(solid, this.solids, view, ON.screen);
+    this.drawTrees(view, ON.screen);
     // The sky fills what is left, and the lake lies over the ground it covers.
     this.state(true);
-    this.look(lake, view, 0);
-    gl.uniform1f(lake.at("uMirrorOn"), mirrored ? 1 : 0);
+    this.look(lake, view, VIEW.sky);
     gl.uniform3fv(lake.at("uAhead"), m.ahead as number[]);
     gl.uniform3fv(lake.at("uSide"), m.side as number[]);
     gl.uniform3fv(lake.at("uUp"), m.up as number[]);
-    this.simple(KIND.sky);
-    this.simple(KIND.water);
-    const floating = (spray: boolean) => {
-      for (const s of afloat)
-        if (s.copies && (s.kind === KIND.spray) === spray) {
-          gl.uniform1i(lake.at("uKind"), s.kind);
-          this.draw(s);
-        }
-    };
-    floating(false);
+    this.whole();
+    gl.uniform1f(lake.at("uPass"), VIEW.lake);
+    gl.uniform1f(lake.at("uMirrorOn"), mirrored ? 1 : 0);
+    gl.uniform1f(lake.at("uStirred"), this.stirred);
+    if (shaders.surface)
+      this.stirred = Math.min(1, this.stirred + m.passed / STIRS);
+    if (mirrored) gl.uniform4fv(lake.at("uMirrored"), mirrored.rows);
+    this.whole();
     // The far sides of windows first, then the near ones.
-    if (glass.some((g) => g.copies)) {
+    if (shaders.glass && glass.some((g) => g.copies)) {
       gl.enable(gl.CULL_FACE);
       for (const hidden of [gl.FRONT, gl.BACK]) {
         gl.cullFace(hidden);
-        this.drawSolids(glass, view, 0, ON.screen);
+        this.drawSolids(shaders.glass, glass, view, ON.screen);
       }
       gl.disable(gl.CULL_FACE);
-      lake.use();
     }
-    floating(true);
+    if (shaders.spray && this.sprays.some((s) => s.copies)) {
+      this.look(shaders.spray, view);
+      for (const s of this.sprays) if (s.copies) this.draw(s);
+    }
+    picture.finish(
+      finish,
+      canvas.width,
+      canvas.height,
+      m.passed,
+      m.glow ? shaders.glow : undefined,
+    );
   }
 }
 

@@ -12,7 +12,7 @@ import {
 import { SITE_URL } from "~/lib/sitemap/generators";
 import { BayView } from "./film/BayView";
 import filmStyles from "./film/bay-view.css?inline";
-import { firstScripts } from "./film/first";
+import { firstScript, shaderScripts } from "./film/first";
 import homeStyles from "./home.css?inline";
 import type { Icons } from "./icons/live";
 import { HOME_LINKS } from "./links";
@@ -32,9 +32,12 @@ const LEAVING = 280;
 /** Part of the page's HTML, so nothing has to arrive before the first picture. */
 const styles = filmStyles + homeStyles;
 /** Only the build writes these. When React arrives, they have already run. */
-const scripts = createIsomorphicFn()
-  .server(firstScripts)
-  .client(() => ["", ""]);
+const first = createIsomorphicFn()
+    .server(firstScript)
+    .client(() => ""),
+  shaders = createIsomorphicFn()
+    .server(shaderScripts)
+    .client(() => "");
 
 /** Hovering is for mice. Fingers send the same events just before a click. */
 const byMouse = (act: () => void) => (event: PointerEvent) => {
@@ -61,7 +64,6 @@ export function HomePage() {
     () => false,
     () => true,
   );
-  const [seed] = useState(chosenSeed);
 
   const show = (stay: boolean) => {
     clearTimeout(closing.current);
@@ -125,6 +127,12 @@ export function HomePage() {
 
   return (
     <>
+      {written && (
+        <script
+          dangerouslySetInnerHTML={{ __html: first() }}
+          suppressHydrationWarning
+        />
+      )}
       <style dangerouslySetInnerHTML={{ __html: styles }} />
       <noscript>
         <style>{".bay-loading { display: none }"}</style>
@@ -136,6 +144,7 @@ export function HomePage() {
         data-pinned={pinned}
         data-live={live}
       >
+        <div className="home-sky" suppressHydrationWarning />
         <header
           ref={header}
           className="h-card"
@@ -223,7 +232,6 @@ export function HomePage() {
         <main>
           <BayView
             className="home-film"
-            seed={seed}
             waits={pointing}
             onAbove={onAbove}
             onReady={onReady}
@@ -233,23 +241,15 @@ export function HomePage() {
           </p>
         </main>
       </div>
-      {written &&
-        scripts().map((script, n) => (
-          <script
-            key={n}
-            dangerouslySetInnerHTML={{ __html: script }}
-            suppressHydrationWarning
-          />
-        ))}
+      {written && (
+        <div
+          hidden
+          dangerouslySetInnerHTML={{ __html: shaders() }}
+          suppressHydrationWarning
+        />
+      )}
     </>
   );
-}
-
-/** Every visit differs. With ?seed=7 in the address, it is always the same. */
-function chosenSeed() {
-  if (typeof location === "undefined") return undefined;
-  const seed = new URLSearchParams(location.search).get("seed");
-  return seed ? Number(seed) : undefined;
 }
 
 /** The license of the map data asks for this. */

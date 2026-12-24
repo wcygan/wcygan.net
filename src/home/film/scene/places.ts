@@ -116,12 +116,15 @@ const X0 = -400,
 /** How much room a speeding boat has at each place: metres to spare after keeping a decent distance from everything fixed. */
 export function survey(lake: Lake, { piers, moorings }: LandInfo) {
   const out = new Float32Array(COLS * ROWS),
-    away: [P, number][] = [];
+    // Where something lies, and how far to stay away from it.
+    away: number[] = [];
   for (let i = 0; i < moorings.length; i += 2)
-    away.push([[moorings[i], moorings[i + 1]], 38]);
-  for (const p of PARTIES) away.push([[p.x, p.z + 4], 54]);
-  for (const b of [...SWIM_BUOYS, ...BUOYS]) away.push([b, 34]);
-  away.push([JETS, 104]); // where the jet skis play
+    away.push(moorings[i], moorings[i + 1], 38);
+  for (const p of PARTIES) away.push(p.x, p.z + 4, 54);
+  for (const [x, z] of [...SWIM_BUOYS, ...BUOYS]) away.push(x, z, 34);
+  away.push(...JETS, 104); // where the jet skis play
+  const spots = Float64Array.from(away),
+    lines = Float64Array.from(piers);
   for (let j = 0; j < ROWS; j++)
     for (let i = 0; i < COLS; i++) {
       const x = X0 + i * EACH,
@@ -132,26 +135,34 @@ export function survey(lake: Lake, { piers, moorings }: LandInfo) {
         Math.max(POCKET[0] - x, z - POCKET[1]),
       );
       if (d > -20) {
-        for (const [[px, pz], far] of away)
-          d = Math.min(d, Math.hypot(x - px, z - pz) - far);
-        for (let k = 0; k < piers.length; k += 5) {
-          const ax = piers[k],
-            az = piers[k + 1],
-            bx = piers[k + 2] - ax,
-            bz = piers[k + 3] - az,
+        for (let k = 0; k < spots.length; k += 3) {
+          const u = x - spots[k],
+            v = z - spots[k + 1],
+            far = d + spots[k + 2];
+          if (u * u + v * v < far * far)
+            d = Math.sqrt(u * u + v * v) - spots[k + 2];
+        }
+        for (let k = 0; k < lines.length; k += 5) {
+          const u = x - lines[k],
+            v = z - lines[k + 1],
+            bx = lines[k + 2] - lines[k],
+            bz = lines[k + 3] - lines[k + 1],
             far = d + 48;
+          // Most piers lie much farther away than whatever is nearest.
           if (
-            x - Math.max(ax, ax + bx) > far ||
-            Math.min(ax, ax + bx) - x > far ||
-            z - Math.max(az, az + bz) > far ||
-            Math.min(az, az + bz) - z > far
+            (u > far && u - bx > far) ||
+            (u < -far && u - bx < -far) ||
+            (v > far && v - bz > far) ||
+            (v < -far && v - bz < -far)
           )
             continue;
           const t = Math.min(
-            1,
-            Math.max(0, ((x - ax) * bx + (z - az) * bz) / (bx * bx + bz * bz)),
-          );
-          d = Math.min(d, Math.hypot(x - ax - bx * t, z - az - bz * t) - 48);
+              1,
+              Math.max(0, (u * bx + v * bz) / (bx * bx + bz * bz)),
+            ),
+            p = u - bx * t,
+            q = v - bz * t;
+          d = Math.min(d, Math.sqrt(p * p + q * q) - 48);
         }
       }
       out[j * COLS + i] = d;

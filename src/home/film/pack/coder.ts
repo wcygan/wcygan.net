@@ -12,7 +12,7 @@ export interface Coder {
 
 /** Slots that one kind of number takes up. */
 export const WIDE = 160;
-const SLOTS = 1 << 17;
+const SLOTS = 1 << 15;
 
 /** How many digits a whole number has, written in twos. */
 export const digits = (n: number) => 32 - Math.clz32(Math.abs(n));
@@ -71,66 +71,80 @@ abstract class Guesses implements Coder {
   }
 }
 
+/*
+ * All answers together are one long number between 0 and 1. Each of them narrows down where it lies, to a part of what is left that is as large as the answer was
+ * likely. `range` is the size of what is left. It stays below 2^31, because browsers calculate fastest with such whole numbers.
+ */
+const SMALL = 1 << 23;
+
 export class Reader extends Guesses {
-  private low = 0;
-  private high = 0xffffffff;
-  private value: number;
+  private range = 0x7fffffff;
+  /** How far the long number lies above the start of what is left. */
+  private above: number;
   private at = 4;
 
   constructor(private readonly bytes: Uint8Array) {
     super();
-    this.value =
-      ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+    this.above =
+      (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
   }
 
   bit(slot: number) {
-    const middle =
-        this.low +
-        Math.floor(((this.high - this.low) * this.chance(slot)) / 65536),
-      yes = this.value <= middle;
-    if (yes) this.high = middle;
-    else this.low = middle + 1;
+    const part = Math.imul(this.range >>> 16, this.chance(slot)),
+      yes = this.above < part;
+    if (yes) this.range = part;
+    else {
+      this.above -= part;
+      this.range -= part;
+    }
     this.learn(slot, yes);
-    while (((this.low ^ this.high) & 0xff000000) === 0) {
-      this.low = (this.low << 8) >>> 0;
-      this.high = ((this.high << 8) | 255) >>> 0;
-      this.value =
-        ((this.value << 8) |
-          (this.at < this.bytes.length ? this.bytes[this.at++] : 0)) >>>
-        0;
+    while (this.range < SMALL) {
+      this.range <<= 8;
+      this.above =
+        (this.above << 8) |
+        (this.at < this.bytes.length ? this.bytes[this.at++] : 0);
     }
     return yes;
   }
 }
 
 export class Writer extends Guesses {
+  private range = 0x7fffffff;
+  /** Where what is left starts. */
   private low = 0;
-  private high = 0xffffffff;
+  /** A sum may still add one to the last byte, and to all full ones behind it, so they wait here. */
+  private last = -1;
+  private full = 0;
   private readonly out: number[] = [];
 
   bit(slot: number, value = false) {
-    const middle =
-      this.low +
-      Math.floor(((this.high - this.low) * this.chance(slot)) / 65536);
-    if (value) this.high = middle;
-    else this.low = middle + 1;
+    const part = Math.imul(this.range >>> 16, this.chance(slot));
+    if (value) this.range = part;
+    else {
+      this.low += part;
+      this.range -= part;
+    }
     this.learn(slot, value);
-    while (((this.low ^ this.high) & 0xff000000) === 0) {
-      this.out.push(this.high >>> 24);
-      this.low = (this.low << 8) >>> 0;
-      this.high = ((this.high << 8) | 255) >>> 0;
+    while (this.range < SMALL) {
+      this.range <<= 8;
+      this.push();
     }
     return value;
   }
 
+  /** Puts the highest byte of `low` in line. */
+  private push() {
+    const one = this.low >= 2 ** 32 ? 1 : 0;
+    if (one || this.low < 0xff000000) {
+      if (this.last >= 0) this.out.push(this.last + one);
+      for (; this.full; this.full--) this.out.push((255 + one) & 255);
+      this.last = Math.floor(this.low / 2 ** 24) & 255;
+    } else this.full++;
+    this.low = (this.low % 2 ** 24) * 256;
+  }
+
   finish() {
-    const { high } = this;
-    return Uint8Array.from([
-      ...this.out,
-      high >>> 24,
-      (high >>> 16) & 255,
-      (high >>> 8) & 255,
-      high & 255,
-    ]);
+    for (let i = 0; i < 5; i++) this.push();
+    return Uint8Array.from(this.out);
   }
 }

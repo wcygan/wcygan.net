@@ -1,16 +1,19 @@
-/* The colors of the first picture stand in for the still of it, and the still for the live one. */
+/* The colors of the first picture stand in for the still of it, and the still for the live one. These are the average of all stills, with the horizon in the same place. */
 .bay {
   --glass: rgb(20 26 34 / 0.64);
   position: relative;
   container-type: size;
   overflow: hidden;
   background: linear-gradient(
-    #bab3bb,
-    #ddc3ac 30%,
-    #f1cfa0 47.5%,
-    #a99f8f 50%,
-    #5d6d74 66%,
-    #2f5a62
+    #98919c,
+    #baa8a3 14%,
+    #ccb39f 23%,
+    #dcc1a0 25%,
+    #8a8253 27%,
+    #7b776a 34%,
+    #3d5162 55%,
+    #233d39 75%,
+    #2c3d25
   );
   color: #fff;
   font:
@@ -42,10 +45,11 @@
   height: 100%;
   display: block;
 }
-/* `begin` in still.ts sets its height, and puts its horizon where the live one will be. */
+/* `place` in still.ts sets its height, and turns it to look the same way as the live camera. */
 .bay-still {
   position: absolute;
   left: 50%;
+  top: 50%;
   min-width: 100%;
   min-height: 100%;
   max-width: none;
@@ -66,9 +70,6 @@
   -webkit-user-select: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-}
-.bay[data-touch="page"] canvas {
-  touch-action: pan-y;
 }
 .bay[data-status="ready"] canvas {
   opacity: 1;
@@ -191,6 +192,9 @@
   transition-duration: 1.2s;
 }
 
+.bay:not([data-status="loading"]) .bay-loading {
+  display: none;
+}
 .bay-loading {
   position: absolute;
   left: 50%;
@@ -221,7 +225,7 @@
 .bay .bay-play {
   position: absolute;
   left: 50%;
-  top: 50%;
+  top: calc(50% - var(--under, 0px) / 2);
   transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
@@ -292,7 +296,7 @@
       flex-wrap: nowrap;
       overflow-x: auto;
       right: 0;
-      bottom: 0;
+      bottom: var(--under, 0px);
       left: 0;
       padding: 10px 14px calc(12px + env(safe-area-inset-bottom));
       scrollbar-width: none;
@@ -307,7 +311,7 @@
   }
   @container (max-width: 700px) and (min-height: 560.1px) {
     .bay-tools {
-      bottom: calc(66px + env(safe-area-inset-bottom));
+      bottom: calc(66px + env(safe-area-inset-bottom) + var(--under, 0px));
     }
   }
 }

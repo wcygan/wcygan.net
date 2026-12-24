@@ -1,6 +1,7 @@
 /** The bay's land and water, read from the packed file, for tests that need no picture. */
 import { readFile } from "node:fs/promises";
 import { BEGINNINGS, beginning } from "../openings";
+import { unbind } from "../pack/bay";
 import { ReadBook } from "../pack/book";
 import * as pack from "../pack/land";
 import { Lake } from "../scene/lake";
@@ -11,9 +12,11 @@ import { makeFleet } from "../scene/traffic";
 export const visits = (all: number, few: number) =>
   process.env.FILM === "all" ? all : few;
 
-export const packed = async (name: string) =>
+export const file = async (name: string) =>
   new Uint8Array(await readFile(new URL(`../files/${name}`, import.meta.url)));
-export const land = pack.land(new ReadBook(await packed("land.bin")));
+/** The parts of the film's first file. */
+export const bay = unbind(await file("bay.bin"));
+export const land = pack.land(new ReadBook(bay.land));
 export const lake = new Lake(land.shoreNear, land.shoreFar);
 export const waters = new Waters(survey(lake, land));
 

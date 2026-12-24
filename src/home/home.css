@@ -9,17 +9,19 @@ body {
 }
 /* Phones color their own bars with this: it is the color at the top of the sky. */
 body {
-  background: #a2a6b8;
+  background: #98919c;
 }
 
 .home {
+  /* How much of the film lies behind the browser's own bar. */
+  --under: 0px;
   --ink: #14222c;
   --glass: rgb(253 241 226 / 0.7);
   --top: max(18px, env(safe-area-inset-top));
   --left: max(18px, env(safe-area-inset-left));
   --right: max(18px, env(safe-area-inset-right));
   position: relative;
-  height: 100dvh;
+  height: calc(100dvh + var(--under));
   min-height: 320px;
   overflow: hidden;
   color: var(--ink);
@@ -36,6 +38,34 @@ body {
 .home main,
 .home-film {
   height: 100%;
+}
+.home-sky {
+  display: none;
+}
+/* On an iPhone, Safari's bar floats over the lower end of the page, so the film goes on behind it. Safari fades that end into the color of the body, which is the water's here, and colors the top of the screen like anything that always stays there. */
+@supports (-webkit-touch-callout: none) {
+  @media (orientation: portrait) and (max-width: 500px) {
+    html {
+      overflow: hidden;
+    }
+    body {
+      background: #16303a;
+    }
+    .home {
+      --under: 100px;
+    }
+    .home-sky {
+      display: block;
+      position: fixed;
+      z-index: 1;
+      inset: 0 0 auto;
+      height: 32px;
+      background: #98919c;
+      -webkit-mask-image: linear-gradient(#000, transparent);
+      mask-image: linear-gradient(#000, transparent);
+      pointer-events: none;
+    }
+  }
 }
 .home header * {
   box-sizing: border-box;
@@ -289,13 +319,13 @@ body {
 }
 .home .bay-loading,
 .home .bay-failed {
-  bottom: calc(48px + env(safe-area-inset-bottom));
+  bottom: calc(48px + env(safe-area-inset-bottom) + var(--under));
 }
 /* Later the credit is in the menu. */
 .home-credit {
   position: absolute;
   left: max(14px, env(safe-area-inset-left));
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + var(--under));
   margin: 0;
   padding: 3px 8px;
   border-radius: 8px;

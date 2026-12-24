@@ -5,6 +5,7 @@ import { Matrix4, Quaternion, Vector3, type Carrier } from "./math";
 import {
   J,
   person,
+  pose,
   stand,
   stride,
   wave,
@@ -45,6 +46,7 @@ export class MailJumper {
     crowd.add(
       person(random, {
         size: 1,
+        always: true,
         wear: { top: 0xffffff, bottom: 0x20364f, hat: 0, vest: 0 },
         act: (p, t) => this.act(p, t),
       }),
@@ -125,7 +127,8 @@ export class MailJumper {
         lerp(z0, z1, k),
         Math.atan2(-(x1 - x0), -(z1 - z0)),
       );
-      p.joints.set([
+      pose(
+        p,
         0.9,
         0.7,
         0.5,
@@ -138,7 +141,7 @@ export class MailJumper {
         0.7,
         -0.35 + 0.6 * k,
         0.9,
-      ]);
+      );
     };
     if (u < 0.1) {
       const s = a.set(RAIL, FLOOR, DOOR).applyMatrix4(node.matrixWorld);

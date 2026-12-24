@@ -2,8 +2,10 @@
  * Williams Bay on a July evening, following a boat across it. No React in here: `BayView.tsx` gives it a canvas
  * and passes on what people do. Nothing touches `window` until `start` runs, so pages can be rendered on a server.
  */
-import { ON } from "../draw/codes";
-import { kindled, snuff, type Kindled } from "../draw/kindle";
+import { FIRST, ON } from "../draw/codes";
+import { UpperEdge } from "../draw/edge";
+import type { Kindled, Recipe } from "../draw/kindle";
+import { lateRecipes } from "../draw/late";
 import { Painter, type Moment } from "../draw/painter";
 import { View } from "../draw/view";
 import type { Loading } from "../load/index";
@@ -21,6 +23,7 @@ import { Lake } from "./lake";
 import { Relief } from "./land";
 import { MailJumper } from "./mail";
 import { Vector3 } from "./math";
+import type { Detail } from "../readings";
 import { Beat, Pace, Screen, rungs, turnsFor60, type Rung } from "./pace";
 import { Crowd } from "./people";
 import { Waters } from "./places";
@@ -49,6 +52,9 @@ export interface Options {
   shown: Promise<void>;
   /** A canvas that nothing has drawn in yet, with its shaders on the way. Closing the scene uses it up. */
   kindled: Kindled;
+  /** Those shaders. */
+  shaders: readonly Recipe[];
+  canvas: HTMLCanvasElement;
   /** Where the canvas goes with its first picture, and what it fills. Safari would stop the page for one that is there while the graphics card is busy. */
   room: HTMLElement;
   /** Follows the named thing on screen. */
@@ -56,10 +62,6 @@ export interface Options {
   /** The scene's parts, from `load`. They may still be on their way. */
   parts: Loading;
   signal?: AbortSignal;
-  /** Whether a plain mouse wheel zooms, or only with Ctrl or Command held, so pages can still scroll. */
-  wheel?: "zoom" | "modifier";
-  /** `page`: one finger moves the picture only sideways, because up and down scrolls the page. */
-  touch?: "own" | "page";
   /** Which first picture to begin with, below BEGINNINGS. The picture it starts from is always the same, so a still can stand in for it. */
   beginning: number;
   /** Decides where the Baja and the camera go from there. */
@@ -70,6 +72,10 @@ export interface Options {
   onSpot?: (spot: Spot | null) => void;
   /** What the camera stays with: 'baja' unless someone asked to see something else. */
   onFollow?: (id: string) => void;
+  /** The color along the upper edge of the picture, several times a second. Only where the film reaches behind the browser's own bars. */
+  onSky?: (color: string) => void;
+  /** The scene is built, and only waits for the graphics card. */
+  onBuilt?: () => void;
   onReady?: (things: Listing[]) => void;
   onPlaying?: (playing: boolean) => void;
   /** The camera has left the place high above the shore where the film begins. */
@@ -97,7 +103,7 @@ export interface Inspect {
   fleet: Fleet;
   things: Subject[];
   seed: number;
-  stats: () => Record<string, number>;
+  stats: () => Detail & Record<string, number>;
   /** Let some seconds pass at once, then draw. */
   step: (seconds: number) => void;
   /** Draw one picture from anywhere. */
@@ -108,17 +114,19 @@ export interface Inspect {
   ) => void;
   /** Keep to one level of detail, or let it adapt again. */
   hold: (level: number | null) => void;
-  /** Called after each picture with the time it was due and the seconds that passed in it. */
-  watch: ((now: number, dt: number) => void) | null;
+  /** Called after each picture with the time it was due, the seconds that passed in it, and the ms since the one before by the browser's clock. */
+  watch: ((now: number, dt: number, ms: number) => void) | null;
 }
 
 /** From everything on to the least a slow device can manage. `mirror` is the size of the reflection picture. */
 const LEVELS: { mirror: number; shadow: number; trees: TreeDetail }[] = [
   { mirror: 0.5, shadow: 1, trees: { near: 62, reach: 4200 } },
-  { mirror: 0.34, shadow: 1, trees: { near: 45, reach: 3400 } },
-  { mirror: 0.25, shadow: 2, trees: { near: 28, reach: 2700 } },
+  { mirror: 0.45, shadow: 1, trees: { near: 45, reach: 4200 } },
+  { mirror: 0.33, shadow: 2, trees: { near: 28, reach: 2700 } },
   { mirror: 0, shadow: 3, trees: { near: 0, reach: 2200 } },
 ];
+/** On screens with fine dots, this many picture dots per dot of the canvas in each direction. With four samples in each of them and a sharper finish, nobody can tell. */
+const FINE = 0.75;
 /** Metres to each side that the shadow picture may cover. */
 const SHADOWS = [64, 100, 160, 260];
 /** Seconds without a touch before the camera leaves something else and returns to the Baja. */
@@ -141,15 +149,17 @@ const breathe = () =>
   });
 
 export async function start(o: Options): Promise<Scene> {
-  const { gl } = o.kindled,
-    canvas = gl.canvas as HTMLCanvasElement,
+  const {
+      canvas,
+      kindled: { gl },
+    } = o,
     coarse = matchMedia("(pointer: coarse)").matches,
     lost = () => o.onLost?.();
   canvas.addEventListener("webglcontextlost", lost);
   const undo: (() => void)[] = [
     () => {
       canvas.removeEventListener("webglcontextlost", lost);
-      snuff(o.kindled);
+      o.kindled.snuff();
     },
   ];
   const stop = () => {
@@ -176,9 +186,9 @@ async function build(
   const {
       signal,
       seed,
+      canvas,
       kindled: { gl },
     } = o,
-    canvas = gl.canvas as HTMLCanvasElement,
     pause = async () => {
       await breathe();
       signal?.throwIfAborted();
@@ -193,7 +203,8 @@ async function build(
   undo.push(() => cancelAnimationFrame(count));
   // Everything goes to the graphics card as soon as it is here, and the shaders are tried out as soon as they are ready. While the card is busy with that, the page goes on with the scene.
   note("code");
-  const painter = new Painter(o.kindled, coarse ? 1024 : 2048),
+  const painter = new Painter(gl, coarse ? 1024 : 2048),
+    edge = new UpperEdge(gl),
     use = async <N extends PartName, T>(name: N, by: (part: Parts[N]) => T) => {
       const part = await o.parts[name];
       signal?.throwIfAborted();
@@ -215,11 +226,12 @@ async function build(
     }),
     shapes: use("shapes", (p) => {
       painter.setNoise(p.noise);
+      painter.setWaves(p.waves);
       painter.setCloth(p.cloth);
       return { ...p, board: painter.photo(p.board) };
     }),
-    baja: use("baja", (p) => {
-      painter.keep(p.body, p.glass, p.lite, p.propeller, p.wheel);
+    lite: use("lite", (p) => {
+      painter.keep(p.lite);
       return p;
     }),
     near: use("near", (p) => painter.photo(p)),
@@ -232,21 +244,17 @@ async function build(
       return p;
     }),
   };
-  const ready = o.shown.then(() =>
-    kindled(
-      o.kindled,
-      (some) => {
-        painter.begin(some);
-        note(`shaders ${some}`);
-      },
-      signal,
-    ),
-  );
+  const ready = o.shown.then(async () => {
+    const programs = await o.kindled.ready();
+    note("shaders");
+    FIRST.forEach((name, n) => painter.begin(name, programs[n]));
+    painter.send();
+  });
   for (const p of [ready, ...Object.values(parts)]) p.catch(() => {}); // each is awaited below
 
   // ---- The world
   const [
-      { bay: land, heights, spare },
+      { bay: land, heights, woods, spare },
       shade,
       { crowns, leaves },
       shapes,
@@ -256,7 +264,7 @@ async function build(
       parts.shade,
       parts.trees,
       parts.shapes,
-      parts.baja,
+      parts.lite,
     ]),
     { made } = shapes;
   const [x0, z0, w0, d0] = land.near.area,
@@ -267,7 +275,7 @@ async function build(
     }),
     relief = new Relief(land, new HeightMap(heights)),
     wind = new Wind(); // the shade picture's first row is the south edge
-  const trees = new Trees(painter, land.trees, crowns, lake),
+  const trees = new Trees(painter, woods, crowns, lake),
     copies = new Copies(painter);
   for (const [name, model] of Object.entries(made))
     copies.shape(
@@ -280,10 +288,9 @@ async function build(
           : ON.all,
       name === "board" ? shapes.board : undefined,
     );
-  copies.shape("baja", baja);
   copies.shape("baja-lite", { body: baja.lite });
-  copies.shape("baja-propeller", { body: baja.propeller });
-  copies.shape("baja-wheel", { body: baja.wheel });
+  for (const name of ["baja", "baja-propeller", "baja-wheel"])
+    copies.shape(name, null);
   await pause();
   note("world");
   const waters = new Waters(spare),
@@ -388,6 +395,10 @@ async function build(
   let ladder: Rung[] = [];
   let width = 1,
     height = 1,
+    /** How much of the height lies behind the browser's own bar, at the bottom. */
+    covered = 0,
+    /** How many dots of the canvas, and of the picture that is drawn for it, there are per CSS pixel. */
+    dots = 1,
     ratio = 1,
     level = 0,
     stay = 1,
@@ -411,9 +422,16 @@ async function build(
   const size = () => {
     width = Math.max(1, o.room.clientWidth);
     height = Math.max(1, o.room.clientHeight);
+    covered =
+      parseFloat(getComputedStyle(o.room).getPropertyValue("--under")) || 0;
+    dots = Math.min(
+      devicePixelRatio || 1,
+      2,
+      Math.sqrt(8.4e6 / (width * height)),
+    );
     // Phones and tablets keep to 60 pictures a second. With more they soon get hot, and then they slow down.
     ladder = rungs(
-      Math.min(devicePixelRatio || 1, 2, Math.sqrt(8.4e6 / (width * height))),
+      dots > 1.3 ? dots * FINE : dots,
       coarse ? 1 : 0,
       LEVELS.length,
       turnsFor60(screen.turn),
@@ -426,18 +444,19 @@ async function build(
       ladder[(pace.step = Math.min(pace.step, ladder.length - 1))];
     if (held !== null) [ratio, level] = [ladder[0][0], held];
     pace.aim(stay * screen.turn, stay < turnsFor60(screen.turn));
-    const wide = Math.max(1, Math.floor(width * ratio)),
-      high = Math.max(1, Math.floor(height * ratio)),
+    // The canvas keeps its size. Only what is drawn for it gets softer, and the finish makes up for some of that.
+    const pixels = (by: number) =>
+        [width, height].map((length) =>
+          Math.max(1, Math.floor(length * by)),
+        ) as [number, number],
+      size = pixels(ratio),
       { mirror: share } = LEVELS[level];
-    if (canvas.width !== wide) canvas.width = wide;
-    if (canvas.height !== high) canvas.height = high;
     director.resize(width, height);
     dirty = true;
-    if (share)
-      painter.resize(
-        Math.round(Math.min(1100, wide * share)),
-        Math.round(Math.min(700, high * share)),
-      );
+    painter.resize(pixels(dots), size, [
+      Math.round(Math.min(1100, size[0] * share)),
+      Math.round(Math.min(700, size[1] * share)),
+    ]);
   };
   /** Height in pixels of something one metre tall, one metre away. */
   const scale = () => (height * camera.lens) / 2;
@@ -479,7 +498,7 @@ async function build(
   };
   /** Put every boat, flag and float where it is now. */
   const settle = (dt: number) => {
-    boats.update(t, dt, camera.position);
+    boats.update(t, dt, camera.position, view);
     anchored.update(t);
     shore.update(t);
   };
@@ -488,6 +507,7 @@ async function build(
     way = [0, 0, 0],
     moment: Moment = {
       time: 0,
+      passed: 0,
       view,
       ahead: way,
       side,
@@ -498,11 +518,13 @@ async function build(
       sun: sun.view,
       edge: 0,
       shadows: true,
+      glow: true,
       glare: glare.now,
       gusts: wind.now,
       ways: wind.ways,
     };
-  const draw = (dt: number) => {
+  /** Draws the film as it is after `dt` more seconds of it. `passed` seconds went by on the clock. */
+  const draw = (dt: number, passed = 1 / 60) => {
     const l = LEVELS[level],
       aim =
         pointer.inside && playing && last - moved < POINTING * 1000
@@ -526,7 +548,12 @@ async function build(
       director.standing,
     );
     aimSun();
-    glare.update(camera, at.y - lake.shadeTop(at.x, at.z), dt || 1);
+    glare.update(
+      camera,
+      at.y - lake.shadeTop(at.x, at.z),
+      -lake.shore(at.x, at.z),
+      dt || 1,
+    );
     const mirrored = l.mirror ? mirror.look(camera) : null,
       shadows = dirty || frame % l.shadow === 0;
     copies.send([
@@ -542,14 +569,18 @@ async function build(
     painter.paint(
       Object.assign(moment, {
         time: t,
+        passed,
         aspect,
         lens,
         mirrored,
         edge: sun.edge,
         shadows,
+        glow: dirty || frame % 2 === 0,
       }),
     );
     dirty = false;
+    const sky = covered && o.onSky ? edge.look(8 * dots) : null;
+    if (sky) o.onSky!(`rgb(${sky})`);
   };
 
   // ---- Names
@@ -585,7 +616,7 @@ async function build(
         (0.5 - v.y * 0.5) * height -
         Math.min(height * 0.3, (s.size * scale()) / d) -
         10;
-    o.label.style.transform = `translate(${x.toFixed(1)}px, ${Math.max(tallLabel + 10, Math.min(height - 40, y)).toFixed(1)}px)`;
+    o.label.style.transform = `translate(${x.toFixed(1)}px, ${Math.max(tallLabel + 10, Math.min(height - covered - 40, y)).toFixed(1)}px)`;
     o.label.style.setProperty(
       "--shift",
       `${(Math.min(0, width - 12 - x - wide / 2) || Math.max(0, 12 + wide / 2 - x)).toFixed(1)}px`,
@@ -635,8 +666,7 @@ async function build(
     return { x: (e.clientX - b.left) * scale, y: (e.clientY - b.top) * scale };
   }; // it is a little larger during the first seconds
   const touches = new Map<number, { x: number; y: number }>();
-  let grabbed: { x: number; y: number; far: number; mine?: boolean } | null =
-      null,
+  let grabbed: { far: number } | null = null,
     spread = 0,
     blown = 0;
   const lastWater = new Vector3(1e9, 0, 0);
@@ -689,7 +719,7 @@ async function build(
     canvas.setPointerCapture(e.pointerId);
     touches.set(e.pointerId, p);
     director.catch();
-    grabbed = { ...p, far: 0 };
+    grabbed = { far: 0 };
     if (touches.size === 2) {
       const [a, b] = [...touches.values()];
       spread = Math.hypot(a.x - b.x, a.y - b.y);
@@ -713,16 +743,9 @@ async function build(
         if (spread > 0 && now > 0) director.zoom(spread / now);
         spread = now;
       } else if (grabbed.far > (e.pointerType === "mouse" ? 4 : 9)) {
-        // The browser takes a moment to tell a scroll from a drag. Don't move the picture for a swipe that will scroll the page.
-        grabbed.mine ??=
-          o.touch !== "page" ||
-          e.pointerType === "mouse" ||
-          Math.abs(p.x - grabbed.x) > Math.abs(p.y - grabbed.y);
-        if (grabbed.mine) {
-          director.hold(true);
-          director.drag(dx, dy, height);
-          canvas.style.cursor = "grabbing";
-        }
+        director.hold(true);
+        director.drag(dx, dy, height);
+        canvas.style.cursor = "grabbing";
       }
     }
     if (touches.size < 2) point(p.x, p.y, e.pointerType !== "mouse");
@@ -789,7 +812,6 @@ async function build(
   on(
     "wheel",
     (e) => {
-      if (o.wheel === "modifier" && !e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const lines = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1;
       director.zoom(
@@ -833,6 +855,8 @@ async function build(
   let begun = 0;
   /** Until the camera leaves the place where the film begins. */
   let above = true;
+  /** What can wait. One of these is done after each picture, so that none is late because of them. */
+  const chores: (() => void)[] = [];
   const tick = (now: number) => {
     raf = 0;
     if (screen.offer(now)) {
@@ -884,12 +908,14 @@ async function build(
     }
     if (visit && !director.arrived(t)) named = now;
     tell(hover ?? (now - named < NAMED * 1000 ? visit : null));
-    draw(passed);
+    draw(passed, dt);
     placeLabel();
-    inspect.watch?.(now, dt);
+    chores.shift()?.();
+    inspect.watch?.(now, dt, ms);
     if (playing && held === null && pace.next(ms, ladder.length - 1))
       applySize();
-    if (playing || settling > 0) raf = requestAnimationFrame(tick);
+    if (playing || settling > 0 || chores.length)
+      raf = requestAnimationFrame(tick);
     else last = 0;
   };
   const wake = () => {
@@ -953,9 +979,14 @@ async function build(
       people: crowd.shown,
       everyone: crowd.people.length,
       average: pace.average,
+      goal: pace.goal,
       step: pace.step,
+      steps: ladder.length,
       ratio,
       level,
+      levels: LEVELS.length,
+      wide: painter.picture.width,
+      high: painter.picture.height,
       turn: screen.turn,
       stay,
       t,
@@ -1005,6 +1036,7 @@ async function build(
   look(0, true);
   settle(0);
   note("head start");
+  o.onBuilt?.();
   const [scenery, near, far] = await Promise.all([
     parts.scenery,
     parts.near,
@@ -1014,7 +1046,6 @@ async function build(
   ]);
   signal?.throwIfAborted();
   note("go");
-  painter.send();
   painter.add(scenery.piers, ON.all);
   painter.add(scenery.lakeside, ON.screen | ON.mirror);
   painter.add(scenery.inland, ON.screen);
@@ -1063,6 +1094,31 @@ async function build(
     }
   }
   note("ready");
+  // The other shaders. Without them there are no wakes, no shadows near the boat, no glass, no spray and no glow.
+  (async () => {
+    for (const [name, recipe] of lateRecipes(o.shaders)) {
+      o.kindled.add(recipe);
+      const [program] = await o.kindled.ready();
+      signal?.throwIfAborted();
+      chores.push(() => painter.begin(name, program));
+      wake();
+    }
+    note("all shaders");
+    o.kindled.snuff(false);
+  })().catch(() => {});
+  // Without its details, the Baja stays the simple copy that it is from afar.
+  use("baja", ({ body, glass, propeller, wheel }) => {
+    chores.push(
+      () => painter.keep(body),
+      () => painter.keep(glass, propeller, wheel),
+      () => {
+        copies.fill("baja-propeller", { body: propeller });
+        copies.fill("baja-wheel", { body: wheel });
+        copies.fill("baja", { body, glass });
+      },
+    );
+    wake();
+  }).catch(() => {});
   sized.observe(o.room);
   seen.observe(canvas);
   wake();

@@ -242,14 +242,11 @@ export class Gulls {
             kick = 7;
           if (g.post) g.until = Math.max(g.until, t + 14 + ((seed * 7) % 12));
           if (!g.post || g.up > 0.5)
-            g.push
-              .set(
-                e[0] * dx + e[4] * Math.max(dy, 0),
-                0,
-                e[2] * dx + e[6] * Math.max(dy, 0),
-              )
-              .multiplyScalar(kick / l)
-              .setY(4);
+            g.push.set(
+              ((e[0] * dx + e[4] * Math.max(dy, 0)) * kick) / l,
+              4,
+              ((e[2] * dx + e[6] * Math.max(dy, 0)) * kick) / l,
+            );
         }
       }
       this.copies.move(

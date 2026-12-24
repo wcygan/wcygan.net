@@ -13,6 +13,7 @@ just dev              # Portless dev server at https://wcygan.localhost
 bun run pre-commit  # Format, typecheck, and tests
 bun run test        # Vitest unit tests
 bun run build       # Production build and prerendering
+bun run bench:film  # Is the home film slower to draw than at the last commit?
 bun scripts/verify-reading-path.ts # Browser checks with the dev server running
 bun scripts/audit-demo-copy.ts    # Review copy in article-imported demo code
 ```
@@ -211,8 +212,9 @@ of this.
   button at the top right. Hovering opens the menu until the pointer leaves, and a
   click keeps it open.
 - `src/home/film/` is the film. Its README explains the parts, and the rules that
-  keep its start quick. The scripts that make its data, its stills and the models
-  of the icons are in another project, `baja-boat-236`.
+  keep its start quick. `bun scripts/film/stills.ts` makes its stills again, which
+  every visible change to its first picture needs. The measurements, photos and
+  models behind its data are in another project, `baja-boat-236`.
 - `src/home/icons/` draws the five moving icons with one small shader, after the
   film has started. `*.webp` are stills of their first moment, for the time before
   that, reduced motion, and browsers that can't draw them.

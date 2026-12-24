@@ -6,6 +6,7 @@ import {
   J,
   VEST,
   person,
+  pose,
   sit,
   stand,
   stride,
@@ -21,7 +22,8 @@ const WET = { barefoot: true, bare: true, hat: HAT.none };
 /** Arms and legs of someone keeping afloat. */
 export function paddle(p: Person, t: number, seed: number) {
   const s = Math.sin(t * 2.6 + seed);
-  p.joints.set([
+  pose(
+    p,
     0.95 + 0.25 * s,
     0.55 + 0.4 * s,
     0.35,
@@ -34,7 +36,7 @@ export function paddle(p: Person, t: number, seed: number) {
     0.5,
     -0.3 * s,
     0.5,
-  ]);
+  );
 }
 
 /** Someone treading water: only head and shoulders show. */
@@ -78,7 +80,8 @@ export function lapSwimmer(random: Random, [x0, z0]: P, [x1, z1]: P) {
       p.yaw = out ? way : way + Math.PI;
       p.pitch = -1.52;
       p.roll = 0.35 * Math.sin(a);
-      p.joints.set([
+      pose(
+        p,
         Math.PI - (a % (2 * Math.PI)),
         0.12,
         0.35,
@@ -91,7 +94,7 @@ export function lapSwimmer(random: Random, [x0, z0]: P, [x1, z1]: P) {
         0.15,
         -0.12 * s,
         0.15,
-      ]);
+      );
     },
   });
 }
@@ -120,37 +123,26 @@ export function lying(
       // On the back, with one knee up; or face down, kicking a foot now and then.
       const turn = 0.3 * Math.sin(t * 0.2 + seed),
         knee = 0.05 * Math.sin(t * 0.4 + seed);
-      p.joints.set(
-        up
-          ? [
-              0,
-              0.34,
-              0.04,
-              0,
-              0,
-              0.42,
-              0.05,
-              turn,
-              0.75 + knee,
-              1.5 + knee * 2,
-              0.02,
-              0.04,
-            ]
-          : [
-              2.4,
-              0.3,
-              0.3,
-              0,
-              2.4,
-              0.3,
-              0.6,
-              turn,
-              0,
-              0.05 + 0.5 * Math.max(0, Math.sin(t * 0.5 + seed)),
-              0,
-              0.05,
-            ],
-      );
+      if (up)
+        pose(
+          p,
+          0,
+          0.34,
+          0.04,
+          0,
+          0,
+          0.42,
+          0.05,
+          turn,
+          0.75 + knee,
+          1.5 + knee * 2,
+          0.02,
+          0.04,
+        );
+      else {
+        const kick = 0.05 + 0.5 * Math.max(0, Math.sin(t * 0.5 + seed));
+        pose(p, 2.4, 0.3, 0.3, 0, 2.4, 0.3, 0.6, turn, 0, kick, 0, 0.05);
+      }
     },
   });
 }
@@ -211,7 +203,8 @@ export function inRing(random: Random, on: Carrier) {
     wear: WET,
     act: (p, t) => {
       p.y = 0.2 - 0.92 * p.size;
-      p.joints.set([
+      pose(
+        p,
         -0.25,
         1.15 + 0.08 * Math.sin(t * 0.8 + seed),
         0.3,
@@ -224,7 +217,7 @@ export function inRing(random: Random, on: Carrier) {
         1.0 + 0.2 * Math.sin(t * 1.3 + seed),
         1.3,
         0.9,
-      ]);
+      );
       if (Math.sin(t * 0.19 + seed) > 0.94) wave(p, t);
     },
   });
@@ -303,21 +296,15 @@ export function jumper(
         p.z = z1 + uz * 3 * u;
         p.y = high + up * u - 4.9 * u * u;
         if (style === 0) {
-          p.joints.set([
-            1.2, 0.2, 1.7, 0.5, 1.2, 0.2, 1.7, 0, 2.1, 2.2, 2.1, 2.2,
-          ]);
+          pose(p, 1.2, 0.2, 1.7, 0.5, 1.2, 0.2, 1.7, 0, 2.1, 2.2, 2.1, 2.2);
           p.pitch = -share;
         } // cannonball
         else if (style === 1)
-          p.joints.set([
-            0.3, 2.4, 0.2, 0, 0.3, 2.4, 0.2, 0, 0.5, 0.9, -0.4, 0.7,
-          ]);
+          pose(p, 0.3, 2.4, 0.2, 0, 0.3, 2.4, 0.2, 0, 0.5, 0.9, -0.4, 0.7);
         // star
         else {
           p.pitch = -share * 2.3;
-          p.joints.set([
-            2.9, 0.1, 0.1, 0, 2.9, 0.1, 0.1, 0, 0.05, 0.1, 0.05, 0.1,
-          ]);
+          pose(p, 2.9, 0.1, 0.1, 0, 2.9, 0.1, 0.1, 0, 0.05, 0.1, 0.05, 0.1);
         } // dive
       } else if (k === 2) {
         if (before === 1) {
@@ -344,7 +331,8 @@ export function jumper(
         p.y = lerp(low, high, smooth(0, 0.85, share));
         p.yaw = Math.atan2(-dx, -dz);
         const s = Math.sin(share * 14);
-        p.joints.set([
+        pose(
+          p,
           1.5 + 0.5 * s,
           0.05,
           0.7,
@@ -357,7 +345,7 @@ export function jumper(
           0.9 + 0.5 * s,
           0.5 - 0.5 * s,
           0.9 - 0.5 * s,
-        ]);
+        );
         if (share > 0.8) stand(p, t, seed);
       } else if (k === 5) {
         p.x = lerp(ax, x0, share);

@@ -3,8 +3,10 @@ declare module "virtual:blog-post-index" {
 }
 
 declare module "virtual:home-film" {
-  /** Addresses of the film's own code, and of all that it needs to run. */
-  export const scene: string[];
-  /** The address of the code that its workers run. */
+  /** The address of the film's own code, and behind it of all that it can't run without. */
+  export const film: string[];
+  /** The same for the rest of the page. Empty while developing. */
+  export const page: string[];
+  /** The address of the code that the film's workers run. */
   export const worker: string;
 }

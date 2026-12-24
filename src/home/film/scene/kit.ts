@@ -47,59 +47,286 @@ export interface Mesh {
   corners: ArrayBuffer;
   index: Uint16Array | Uint32Array;
   /** Metres from the origin to the farthest corner. */ reach: number;
+  /** Where it was cut up, six numbers for each piece: the middle of a ball around it, the ball's radius, its first index, and how many it has. */
+  pieces?: Float32Array;
 }
 
-/** An order for the corners of triangles, in as few bytes as will do. */
-export const order = (index: ArrayLike<number>, corners: number) =>
-  corners < 65536 ? Uint16Array.from(index) : Uint32Array.from(index);
+/** Room for `length` numbers of corners, in as few bytes as will do. */
+const room = (length: number, corners: number) =>
+  corners < 65536 ? new Uint16Array(length) : new Uint32Array(length);
+/** An order for the corners of triangles. */
+export function order(index: ArrayLike<number>, corners: number) {
+  const all = room(index.length, corners);
+  all.set(index);
+  return all;
+}
 
 /** Several meshes as one. */
 export function join(...meshes: Mesh[]): Mesh {
-  const all = new Uint8Array(
-      meshes.reduce((n, m) => n + m.corners.byteLength, 0),
-    ),
-    index: number[] = [];
-  let at = 0;
+  const bytes = meshes.reduce((n, m) => n + m.corners.byteLength, 0),
+    all = new Uint8Array(bytes),
+    index = room(
+      meshes.reduce((n, m) => n + m.index.length, 0),
+      bytes / 32,
+    );
+  let at = 0,
+    first = 0;
   for (const m of meshes) {
     all.set(new Uint8Array(m.corners), at);
-    for (const i of m.index) index.push(i + at / 32);
+    for (let i = 0; i < m.index.length; i++)
+      index[first++] = m.index[i] + at / 32;
     at += m.corners.byteLength;
   }
   return {
     corners: all.buffer,
-    index: order(index, at / 32),
+    index,
     reach: Math.max(...meshes.map((m) => m.reach)),
   };
 }
 
+/** Cuts a large mesh into square pieces, `cell` metres wide, so that only those someone can see have to be drawn. */
+export function cut({ corners, index, reach }: Mesh, cell: number): Mesh {
+  const at = new Float32Array(corners),
+    from = new Uint32Array(index), // always of one kind, which browsers read much faster
+    many = from.length / 3,
+    piece = new Int32Array(many),
+    known = new Map<number, number>(),
+    squares: number[] = [],
+    sizes: number[] = [];
+  for (let t = 0, i = 0, last = NaN, n = 0; t < many; t++, i += 3) {
+    const a = 8 * from[i],
+      b = 8 * from[i + 1],
+      c = 8 * from[i + 2],
+      square =
+        Math.floor((at[a] + at[b] + at[c]) / (3 * cell)) * 4096 +
+        Math.floor((at[a + 2] + at[b + 2] + at[c + 2]) / (3 * cell));
+    if (square !== last) {
+      last = square;
+      n = known.get(square) ?? squares.length;
+      if (n === squares.length) {
+        known.set(square, n);
+        squares.push(square);
+        sizes.push(0);
+      }
+    }
+    piece[t] = n;
+    sizes[n] += 3;
+  }
+  // Pieces next to each other come one after the other, so what is in view is mostly in one go.
+  const pieces = new Float32Array(6 * squares.length),
+    next = new Int32Array(squares.length),
+    box = new Float32Array(6 * squares.length),
+    sorted = new Uint32Array(from.length);
+  let first = 0;
+  const order = squares
+    .map((_, n) => n)
+    .sort((a, b) => squares[a] - squares[b]);
+  for (const n of order) {
+    next[n] = first;
+    first += sizes[n];
+    box.fill(Infinity, 6 * n, 6 * n + 3);
+    box.fill(-Infinity, 6 * n + 3, 6 * n + 6);
+  }
+  for (let t = 0, i = 0; t < many; t++) {
+    const n = piece[t],
+      b = 6 * n;
+    for (const end = i + 3; i < end; i++) {
+      const k = from[i],
+        x = at[8 * k],
+        y = at[8 * k + 1],
+        z = at[8 * k + 2];
+      sorted[next[n]++] = k;
+      if (x < box[b]) box[b] = x;
+      if (y < box[b + 1]) box[b + 1] = y;
+      if (z < box[b + 2]) box[b + 2] = z;
+      if (x > box[b + 3]) box[b + 3] = x;
+      if (y > box[b + 4]) box[b + 4] = y;
+      if (z > box[b + 5]) box[b + 5] = z;
+    }
+  }
+  order.forEach((n, i) => {
+    const [x0, y0, z0, x1, y1, z1] = box.subarray(6 * n, 6 * n + 6);
+    pieces.set(
+      [
+        (x0 + x1) / 2,
+        (y0 + y1) / 2,
+        (z0 + z1) / 2,
+        Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2,
+        next[n] - sizes[n],
+        sizes[n],
+      ],
+      6 * i,
+    );
+  });
+  const all = room(sorted.length, corners.byteLength / 32);
+  all.set(sorted);
+  return { corners, index: all, reach, pieces };
+}
+
+/** Corners as in a Mesh, more and more of them, and the triangles between them. */
+class Corners {
+  floats = new Float32Array(8 * 128);
+  shorts = new Int16Array(this.floats.buffer);
+  words = new Int32Array(this.floats.buffer);
+  index = new Uint32Array(256);
+  many = 0;
+  used = 0;
+  /** The square of the distance to the farthest one. */
+  reach = 0;
+
+  /** Makes room for another flat face. */
+  face(corners: number) {
+    if (8 * (this.many + corners) > this.floats.length) {
+      const more = new Float32Array(2 * this.floats.length);
+      more.set(this.floats);
+      this.floats = more;
+      this.shorts = new Int16Array(more.buffer);
+      this.words = new Int32Array(more.buffer);
+    }
+    if (this.used + 3 * corners > this.index.length) {
+      const more = new Uint32Array(2 * this.index.length);
+      more.set(this.index);
+      this.index = more;
+    }
+    for (let i = 2; i < corners; i++) {
+      this.index[this.used++] = this.many;
+      this.index[this.used++] = this.many + i - 1;
+      this.index[this.used++] = this.many + i;
+    }
+  }
+  /** Adds one corner that faces (a, b, c), which is as long as 32767. */
+  put(
+    x: number,
+    y: number,
+    z: number,
+    a: number,
+    b: number,
+    c: number,
+    paint: number,
+    u = 0,
+    v = 0,
+  ) {
+    const { floats: F, shorts: S } = this,
+      i = 8 * this.many;
+    F[i] = x;
+    F[i + 1] = y;
+    F[i + 2] = z;
+    S[2 * i + 6] = Math.round(a);
+    S[2 * i + 7] = Math.round(b);
+    S[2 * i + 8] = Math.round(c);
+    this.words[i + 5] = paint;
+    F[i + 6] = u;
+    F[i + 7] = v;
+    this.many++;
+    const far = x * x + y * y + z * z;
+    if (far > this.reach) this.reach = far;
+  }
+}
+
+/** Places on their way into a shape, three numbers each. */
+const at = new Float64Array(3 * 64);
+/** Sines and cosines of the corners of a ring. */
+const rings = new Map<number, Float64Array>();
+function ring(sides: number) {
+  let r = rings.get(sides);
+  if (!r) {
+    r = new Float64Array(2 * sides);
+    for (let k = 0; k < sides; k++) {
+      r[2 * k] = Math.cos((k / sides) * Math.PI * 2);
+      r[2 * k + 1] = Math.sin((k / sides) * Math.PI * 2);
+    }
+    rings.set(sides, r);
+  }
+  return r;
+}
+
+/** Below this height nobody sees the end of a post through the water. */
+const DEEP = -0.9;
+
 export class Shape {
-  readonly pos: number[] = [];
-  /** One for each triangle. */
-  readonly paint: number[] = [];
-  /** Two more numbers for each corner, if there are any. */
+  /** Triangles that may bend smoothly into others: their corners, one paint for each, and two more numbers for each corner, if there are any. */
+  private readonly pos: number[] = [];
+  private readonly paint: number[] = [];
   private readonly more: number[] = [];
+  /** Faces that can't, because they are flat with sharp edges. They are finished at once. */
+  private readonly flat = new Corners();
   private frame: THREE.Matrix4 | null = null;
 
-  private put(p: V3) {
-    if (!this.frame) this.pos.push(p[0], p[1], p[2]);
-    else {
-      const v = new THREE.Vector3(p[0], p[1], p[2]).applyMatrix4(this.frame);
-      this.pos.push(v.x, v.y, v.z);
+  /** `crease`: how alike two faces must point for a smooth bend between them, as a cosine. 1 keeps every face flat. */
+  constructor(private readonly crease = 0.62) {}
+
+  /** Moves a place to where the shape is being drawn now, and keeps it as the `n`th one in `at`. */
+  private place(n: number, x: number, y: number, z: number) {
+    if (this.frame) {
+      const e = this.frame.elements;
+      at[3 * n] = e[0] * x + e[4] * y + e[8] * z + e[12];
+      at[3 * n + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      at[3 * n + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+    } else {
+      at[3 * n] = x;
+      at[3 * n + 1] = y;
+      at[3 * n + 2] = z;
     }
+  }
+  /** Adds a flat face between the first `n` places in `at`. */
+  private face(n: number, paint: number, more?: readonly number[]) {
+    let x = 0,
+      y = 0,
+      z = 0;
+    for (let i = 3; i < 3 * n - 3; i += 3) {
+      const ux = at[i] - at[0],
+        uy = at[i + 1] - at[1],
+        uz = at[i + 2] - at[2],
+        vx = at[i + 3] - at[0],
+        vy = at[i + 4] - at[1],
+        vz = at[i + 5] - at[2];
+      x += uy * vz - uz * vy;
+      y += uz * vx - ux * vz;
+      z += ux * vy - uy * vx;
+    }
+    const long = Math.sqrt(x * x + y * y + z * z);
+    if (!long) return;
+    const k = 32767 / long,
+      { flat } = this;
+    flat.face(n);
+    for (let i = 0; i < n; i++)
+      flat.put(
+        at[3 * i],
+        at[3 * i + 1],
+        at[3 * i + 2],
+        x * k,
+        y * k,
+        z * k,
+        paint,
+        more ? more[2 * i] : 0,
+        more ? more[2 * i + 1] : 0,
+      );
   }
 
   /** `more` holds two more numbers for each corner, such as a place in a picture. If one triangle of a shape has them, all must. */
   tri(a: V3, b: V3, c: V3, paint: Paint, more?: readonly number[]) {
-    this.put(a);
-    this.put(b);
-    this.put(c);
-    this.paint.push(packed(paint));
-    if (more) this.more.push(...more);
+    this.place(0, a[0], a[1], a[2]);
+    this.place(1, b[0], b[1], b[2]);
+    this.place(2, c[0], c[1], c[2]);
+    if (this.crease >= 1) this.face(3, packed(paint), more);
+    else {
+      for (let i = 0; i < 9; i++) this.pos.push(at[i]);
+      this.paint.push(packed(paint));
+      if (more) this.more.push(...more);
+    }
     return this;
   }
 
   /** Corners in order around the face, counterclockwise seen from outside. */
   quad(a: V3, b: V3, c: V3, d: V3, paint: Paint, more?: readonly number[]) {
+    if (this.crease >= 1) {
+      this.place(0, a[0], a[1], a[2]);
+      this.place(1, b[0], b[1], b[2]);
+      this.place(2, c[0], c[1], c[2]);
+      this.place(3, d[0], d[1], d[2]);
+      this.face(4, packed(paint), more);
+      return this;
+    }
     return this.tri(a, b, c, paint, more?.slice(0, 6)).tri(
       a,
       c,
@@ -145,18 +372,37 @@ export class Shape {
     const [x, y, z] = center,
       a = size[0] / 2,
       b = size[1] / 2,
-      c = size[2] / 2;
-    const p = (i: number, j: number, k: number): V3 => [
-      x + i * a,
-      y + j * b,
-      z + k * c,
-    ];
-    this.quad(p(-1, 1, 1), p(1, 1, 1), p(1, 1, -1), p(-1, 1, -1), top);
-    this.quad(p(-1, -1, -1), p(1, -1, -1), p(1, -1, 1), p(-1, -1, 1), paint);
-    this.quad(p(-1, -1, 1), p(1, -1, 1), p(1, 1, 1), p(-1, 1, 1), paint);
-    this.quad(p(1, -1, -1), p(-1, -1, -1), p(-1, 1, -1), p(1, 1, -1), paint);
-    this.quad(p(1, -1, 1), p(1, -1, -1), p(1, 1, -1), p(1, 1, 1), paint);
-    this.quad(p(-1, -1, -1), p(-1, -1, 1), p(-1, 1, 1), p(-1, 1, -1), paint);
+      c = size[2] / 2,
+      side = packed(paint),
+      above = top === paint ? side : packed(top);
+    /** From the middle, `n` leads to the middle of a side, and from there `u` and `v` to two of its edges. */
+    const wall = (
+      nx: number,
+      ny: number,
+      nz: number,
+      ux: number,
+      uy: number,
+      uz: number,
+      vx: number,
+      vy: number,
+      vz: number,
+      color: number,
+    ) => {
+      const X = x + nx,
+        Y = y + ny,
+        Z = z + nz;
+      this.place(0, X - ux - vx, Y - uy - vy, Z - uz - vz);
+      this.place(1, X + ux - vx, Y + uy - vy, Z + uz - vz);
+      this.place(2, X + ux + vx, Y + uy + vy, Z + uz + vz);
+      this.place(3, X - ux + vx, Y - uy + vy, Z - uz + vz);
+      this.face(4, color);
+    };
+    wall(0, b, 0, a, 0, 0, 0, 0, -c, above);
+    wall(0, -b, 0, a, 0, 0, 0, 0, c, side);
+    wall(0, 0, c, a, 0, 0, 0, b, 0, side);
+    wall(0, 0, -c, -a, 0, 0, 0, b, 0, side);
+    wall(a, 0, 0, 0, 0, -c, 0, b, 0, side);
+    wall(-a, 0, 0, 0, 0, c, 0, b, 0, side);
     return this;
   }
 
@@ -192,6 +438,20 @@ export class Shape {
     sides = 6,
     caps = true,
   ) {
+    if (
+      points.length === 2 &&
+      typeof radius === "number" &&
+      this.crease > 0 &&
+      Math.cos((2 * Math.PI) / sides) <= this.crease
+    )
+      return this.pole(
+        points[0],
+        points[1],
+        radius,
+        packed(paint),
+        sides,
+        caps,
+      );
     const rows: V3[][] = [],
       v = points.map((p) => new THREE.Vector3(...p)),
       side = new THREE.Vector3(),
@@ -228,6 +488,63 @@ export class Shape {
     this.skin(rows, paint, true);
     if (caps)
       this.fan([...rows[0]].reverse(), paint).fan(rows[rows.length - 1], paint);
+    return this;
+  }
+
+  /** A straight pipe with so few sides that there is a sharp edge between any two. */
+  private pole(
+    [ax, ay, az]: V3,
+    [bx, by, bz]: V3,
+    r: number,
+    paint: number,
+    sides: number,
+    caps: boolean,
+  ) {
+    let x = bx - ax,
+      y = by - ay,
+      z = bz - az;
+    const long = Math.sqrt(x * x + y * y + z * z) || 1;
+    x /= long;
+    y /= long;
+    z /= long;
+    // One way across the pipe, `u`, and the other, `v`.
+    const steep = Math.abs(y) > 0.9,
+      dot = steep ? x : y;
+    let ux = (steep ? 1 : 0) - x * dot,
+      uy = (steep ? 0 : 1) - y * dot,
+      uz = -z * dot;
+    const wide = Math.sqrt(ux * ux + uy * uy + uz * uz) / r;
+    ux /= wide;
+    uy /= wide;
+    uz /= wide;
+    const vx = y * uz - z * uy,
+      vy = z * ux - x * uz,
+      vz = x * uy - y * ux,
+      way = ring(sides),
+      put = (n: number, k: number, end: boolean) => {
+        const c = way[2 * k],
+          s = way[2 * k + 1];
+        this.place(
+          n,
+          (end ? bx : ax) + ux * c + vx * s,
+          (end ? by : ay) + uy * c + vy * s,
+          (end ? bz : az) + uz * c + vz * s,
+        );
+      };
+    for (let j = 0; j < sides; j++) {
+      const k = (j + 1) % sides;
+      put(0, j, false);
+      put(1, k, false);
+      put(2, k, true);
+      put(3, j, true);
+      this.face(4, paint);
+    }
+    if (caps) {
+      for (let k = 0; k < sides; k++) put(k, sides - 1 - k, false);
+      if (at[1] > DEEP) this.face(sides, paint);
+      for (let k = 0; k < sides; k++) put(k, k, true);
+      if (at[1] > DEEP) this.face(sides, paint);
+    }
     return this;
   }
 
@@ -315,15 +632,36 @@ export class Shape {
   }
 
   get triangles() {
-    return this.paint.length;
+    return this.paint.length + this.flat.used / 3;
   }
 
-  /** `crease`: how alike two faces must point for a smooth bend between them, as a cosine. 1 keeps every face flat. */
-  mesh(made: number = MADE.plain, crease = 0.62): Mesh {
-    const { paint, more } = this,
+  mesh(made: number = MADE.plain): Mesh {
+    const bent = this.bent(),
+      { flat } = this,
+      many = bent.many + flat.many,
+      floats = new Float32Array(8 * many),
+      shorts = new Int16Array(floats.buffer),
+      index = room(bent.used + flat.used, many);
+    floats.set(bent.floats.subarray(0, 8 * bent.many));
+    floats.set(flat.floats.subarray(0, 8 * flat.many), 8 * bent.many);
+    for (let i = 9; i < shorts.length; i += 16) shorts[i] = made * 258;
+    index.set(bent.index.subarray(0, bent.used));
+    for (let i = 0; i < flat.used; i++)
+      index[bent.used + i] = flat.index[i] + bent.many;
+    return {
+      corners: floats.buffer,
+      index,
+      reach: Math.sqrt(Math.max(bent.reach, flat.reach)),
+    };
+  }
+
+  /** The triangles that may bend smoothly into each other. Those that do share their corners. */
+  private bent() {
+    const { paint, more, crease } = this,
       at = Float32Array.from(this.pos),
       n = at.length / 3,
-      face = new Float32Array(n);
+      face = new Float32Array(n),
+      long = new Float32Array(n / 3);
     // Corners that share a place are chained: `first` finds the last one added, and `next` leads to the ones before it.
     const size = 2 << (32 - Math.clz32(n)),
       first = new Int32Array(size).fill(-1),
@@ -342,65 +680,71 @@ export class Shape {
         uz = at[o + 5] - az,
         vx = at[o + 6] - ax,
         vy = at[o + 7] - ay,
-        vz = at[o + 8] - az;
-      face[t] = uy * vz - uz * vy;
-      face[t + 1] = uz * vx - ux * vz;
-      face[t + 2] = ux * vy - uy * vx; // as long as twice the area
+        vz = at[o + 8] - az,
+        x = uy * vz - uz * vy,
+        y = uz * vx - ux * vz,
+        z = ux * vy - uy * vx; // as long as twice the area
+      face[t] = x;
+      face[t + 1] = y;
+      face[t + 2] = z;
+      long[t / 3] = Math.sqrt(x * x + y * y + z * z);
       for (let v = t, k = o; k < o + 9; v++, k += 3) {
-        const h =
-            (Math.round(at[k] * 500) * 73856093) ^
-            (Math.round(at[k + 1] * 500) * 19349663) ^
-            (Math.round(at[k + 2] * 500) * 83492791),
-          slot = (h ^ (h >>> 15)) & (size - 1);
+        const x = at[k],
+          y = at[k + 1],
+          z = at[k + 2],
+          h =
+            Math.imul(Math.round(x * 500), 73856093) ^
+            Math.imul(Math.round(y * 500), 19349663) ^
+            Math.imul(Math.round(z * 500), 83492791),
+          slot = (h ^ (h >>> 15)) & (size - 1),
+          far = x * x + y * y + z * z;
         key[v] = h;
         next[v] = first[slot];
         first[slot] = v;
-        reach = Math.max(reach, at[k] ** 2 + at[k + 1] ** 2 + at[k + 2] ** 2);
+        if (far > reach) reach = far;
       }
     }
-    const corners = new ArrayBuffer(32 * n),
-      F = new Float32Array(corners),
-      S = new Int16Array(corners),
-      P = new Int32Array(corners),
+    const floats = new Float32Array(8 * n),
+      S = new Int16Array(floats.buffer),
+      P = new Int32Array(floats.buffer),
       mine = new Int32Array(n);
     for (let t = 0; t < n; t += 3) {
       const fx = face[t],
         fy = face[t + 1],
         fz = face[t + 2],
-        area = Math.hypot(fx, fy, fz);
+        area = long[t / 3];
       if (!area) continue;
       for (let v = t; v < t + 3; v++) {
         const h = key[v],
-          start = first[(h ^ (h >>> 15)) & (size - 1)],
           a = at[3 * v],
           b = at[3 * v + 1],
           c = at[3 * v + 2],
-          g = more[2 * v] ?? 0,
-          l = more[2 * v + 1] ?? 0;
+          g = more.length ? more[2 * v] : 0,
+          l = more.length ? more[2 * v + 1] : 0;
         let x = fx,
           y = fy,
           z = fz,
           i = -1;
-        if (crease < 1)
-          for (let k = start; k >= 0; k = next[k]) {
-            const u = k - (k % 3);
-            if (key[k] !== h || u === t) continue;
-            const gx = face[u],
-              gy = face[u + 1],
-              gz = face[u + 2];
-            if (
-              fx * gx + fy * gy + fz * gz >
-              crease * area * Math.hypot(gx, gy, gz)
-            ) {
-              x += gx;
-              y += gy;
-              z += gz;
-            }
+        for (
+          let k = first[(h ^ (h >>> 15)) & (size - 1)];
+          k >= 0;
+          k = next[k]
+        ) {
+          const u = k - (k % 3);
+          if (key[k] !== h || u === t) continue;
+          const gx = face[u],
+            gy = face[u + 1],
+            gz = face[u + 2];
+          if (fx * gx + fy * gy + fz * gz > crease * area * long[u / 3]) {
+            x += gx;
+            y += gy;
+            z += gz;
           }
-        const long = Math.hypot(x, y, z) || 1;
-        x = Math.round((x / long) * 32767);
-        y = Math.round((y / long) * 32767);
-        z = Math.round((z / long) * 32767);
+        }
+        const k = 32767 / (Math.sqrt(x * x + y * y + z * z) || 1);
+        x = Math.round(x * k);
+        y = Math.round(y * k);
+        z = Math.round(z * k);
         // The same corner may be there already.
         for (let k = next[v]; k >= 0 && i < 0; k = next[k]) {
           const m = mine[k] - 1;
@@ -411,36 +755,31 @@ export class Shape {
             S[16 * m + 7] === y &&
             S[16 * m + 8] === z &&
             P[8 * m + 5] === paint[t / 3] &&
-            F[8 * m] === a &&
-            F[8 * m + 1] === b &&
-            F[8 * m + 2] === c &&
-            F[8 * m + 6] === g &&
-            F[8 * m + 7] === l
+            floats[8 * m] === a &&
+            floats[8 * m + 1] === b &&
+            floats[8 * m + 2] === c &&
+            floats[8 * m + 6] === g &&
+            floats[8 * m + 7] === l
           )
             i = m;
         }
         if (i < 0) {
           i = used++;
-          F[8 * i] = a;
-          F[8 * i + 1] = b;
-          F[8 * i + 2] = c;
+          floats[8 * i] = a;
+          floats[8 * i + 1] = b;
+          floats[8 * i + 2] = c;
           S[16 * i + 6] = x;
           S[16 * i + 7] = y;
           S[16 * i + 8] = z;
-          S[16 * i + 9] = made * 258;
           P[8 * i + 5] = paint[t / 3];
-          F[8 * i + 6] = g;
-          F[8 * i + 7] = l;
+          floats[8 * i + 6] = g;
+          floats[8 * i + 7] = l;
         }
         mine[v] = i + 1;
         index[kept++] = i;
       }
     }
-    return {
-      corners: corners.slice(0, 32 * used),
-      index: order(index.subarray(0, kept), used),
-      reach: Math.sqrt(reach),
-    };
+    return { floats, index, many: used, used: kept, reach };
   }
 }
 

@@ -113,7 +113,8 @@ export class Pace {
   /** How long each step must run smoothly before the one above it is tried. Grows each time that fails. */
   private readonly wait = new Map<number, number>();
 
-  private get goal() {
+  /** Time between pictures that this device is held to now, in ms. */
+  get goal() {
     return Math.max(this.want, this.limit);
   }
 
