@@ -57,7 +57,7 @@ test("the camera never jumps, whips around, hits anything or loses the boat", ()
   const kinds = new Map<string, number>();
   let south = 0,
     frames = 0;
-  for (let seed = 1; seed <= visits(24, 3); seed++) {
+  for (let seed = 1; seed <= visits(BEGINNINGS, 3); seed++) {
     const p = new Vector3(),
       v = new Vector3(),
       a = new Vector3(),
@@ -179,7 +179,7 @@ for (const [name, width, height, most] of [
   test(`all of the Baja is in the picture in ${name}`, () => {
     let far = 0,
       when = "";
-    for (let seed = 0; seed < visits(22, 5); seed++)
+    for (let seed = 0; seed < visits(BEGINNINGS, 5); seed++)
       film(
         seed,
         90,

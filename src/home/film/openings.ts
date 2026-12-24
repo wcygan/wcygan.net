@@ -1,5 +1,5 @@
 /**
- * Ways the film can begin: where the camera hangs, high above the north shore, and the place in the bay it looks toward. This is all that the page
+ * Ways the film can begin: where the camera hangs, high above the shore on one side of the bay or the other, and the place in the bay it looks toward. This is all that the page
  * has to know before the scene arrives, to show the right still picture.
  */
 type P = readonly [x: number, z: number];
@@ -34,13 +34,6 @@ export const OPENINGS: Opening[] = [
     sky: 0.5,
   },
   {
-    id: "park",
-    eye: [420, 110, -740],
-    toward: [230, -300],
-    starts: [18, 5],
-    sky: 0.5,
-  },
-  {
     id: "village",
     eye: [60, 120, -720],
     toward: [190, -260],
@@ -48,24 +41,10 @@ export const OPENINGS: Opening[] = [
     sky: 0.5,
   },
   {
-    id: "east piers",
-    eye: [600, 85, -640],
-    toward: [330, -330],
-    starts: [53, 136],
-    sky: 0.5,
-  },
-  {
-    id: "swim piers",
-    eye: [330, 90, -740],
-    toward: [260, -330],
-    starts: [127, 3],
-    sky: 0.5,
-  },
-  {
-    id: "lawn",
-    eye: [150, 100, -745],
-    toward: [240, -320],
-    starts: [5, 7],
+    id: "east end",
+    eye: [680, 108, -620],
+    toward: [380, -320],
+    starts: [67, 53],
     sky: 0.5,
   },
   {
@@ -90,24 +69,73 @@ export const OPENINGS: Opening[] = [
     sky: 0.5,
   },
   {
-    id: "east end",
-    eye: [680, 108, -620],
-    toward: [380, -320],
-    starts: [67, 53],
+    id: "northwest corner",
+    eye: [-215, 112, -520],
+    toward: [150, -230],
+    starts: [13, 10],
     sky: 0.5,
   },
   {
-    id: "lowest",
-    eye: [110, 82, -730],
-    toward: [130, -320],
-    starts: [72, 34],
+    id: "west lawn",
+    eye: [-250, 98, -330],
+    toward: [130, -100],
+    starts: [13, 1],
     sky: 0.5,
   },
   {
-    id: "across the bay",
-    eye: [380, 92, -745],
-    toward: [180, -310],
-    starts: [117, 112],
+    id: "west piers",
+    eye: [-320, 104, -20],
+    toward: [110, 90],
+    starts: [14, 9],
+    sky: 0.5,
+  },
+  {
+    id: "west shore",
+    eye: [-330, 108, 180],
+    toward: [90, 195],
+    starts: [56, 41],
+    sky: 0.5,
+  },
+  {
+    id: "below Yerkes",
+    eye: [-330, 100, 390],
+    toward: [70, 215],
+    starts: [1, 7],
+    sky: 0.5,
+  },
+  {
+    id: "Conference Point",
+    eye: [-250, 104, 590],
+    toward: [80, 235],
+    starts: [1, 15],
+    sky: 0.5,
+  },
+  {
+    id: "east shore",
+    eye: [790, 96, -330],
+    toward: [470, -60],
+    starts: [8, 0],
+    sky: 0.5,
+  },
+  {
+    id: "east moorings",
+    eye: [810, 104, -120],
+    toward: [460, 130],
+    starts: [30, 17],
+    sky: 0.5,
+  },
+  {
+    id: "east woods",
+    eye: [805, 112, 20],
+    toward: [450, 215],
+    starts: [14, 2],
+    sky: 0.5,
+  },
+  {
+    id: "Cedar Point",
+    eye: [715, 106, 560],
+    toward: [468, 160],
+    starts: [1, 14],
     sky: 0.5,
   },
 ];

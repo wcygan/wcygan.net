@@ -63,7 +63,8 @@ export type Kind =
   | "wide"
   | "framed"
   | "hover"
-  | "visit";
+  | "visit"
+  | "hold";
 interface Shot {
   kind: Kind;
   /** Seconds before the next one, once the change to this one is over. */ lasts: number;
@@ -194,6 +195,22 @@ const place = (o: Look, out: Vector3) =>
 const DIVE = 6.5;
 /** Turning speed that the picture may reach while one shot becomes the next, in degrees per second. */
 const SWING = 14;
+/** Seconds that the picture stays as someone left it before the film takes over again, and while it still hangs above the shore. */
+const HOLD = 8,
+  HOLD_ABOVE = 3;
+/** How far a drag across the shorter side of the window goes around the boat, and seconds that the picture glides on after a flick. */
+const AROUND = 160 * DEG,
+  GLIDE = 0.32;
+/** How steeply the camera may be made to look down. Any steeper, and the shore and the sky are gone. */
+const STEEPEST = 0.78;
+/** What dragging does: go around what the picture shows and rise above it, or, from the shore, look sideways and down. */
+const AXES = ["turn", "tilt", "yaw", "pitch"] as const;
+const LIMITS = {
+  turn: [-Infinity, Infinity],
+  yaw: [-1.3, 1.3],
+  pitch: [-0.45, 0.45],
+} satisfies Record<string, [least: number, most: number]>;
+const none = () => ({ turn: 0, tilt: 0, yaw: 0, pitch: 0 });
 
 export class Director {
   readonly camera = new Camera();
@@ -220,16 +237,29 @@ export class Director {
   private fresh = true;
   /** While true, the camera stays in the opening instead of diving to the Baja. */
   waits = false;
-  /** What the person watching has done to the picture: turned, tilted, zoomed. */
+  /**
+   * What the person watching does to the picture. `now` follows `want`, at once under a finger and gently after a key or a button. `moved` is how far the finger
+   * went since the last frame and `speed` how fast it goes, to glide on when it lets go. `fade` counts the seconds since the film began to take over again, and is negative until then.
+   */
   private readonly hand = {
-    turn: 0,
-    tilt: 0,
+    now: none(),
+    want: none(),
+    moved: none(),
+    speed: none(),
     zoom: 1,
-    wantTurn: 0,
-    wantTilt: 0,
     wantZoom: 1,
+    held: false,
+    direct: false,
     idle: 99,
+    fade: 0,
   };
+  /** Whether the shot is one that `freeze` made. */
+  private frozen = false;
+  /** How far `tilt` can go before the camera meets the water or looks down too steeply. */
+  private readonly tilts: [least: number, most: number] = [-0.2, 0.9];
+  /** When the last frame was, and how fast the picture changes by itself. */
+  private last = 0;
+  private readonly rate = { turn: 0, away: 0, down: 0, fov: 0, dip: 0 };
   private aimX = 0;
   private aimY = 0;
   private lookX = 0;
@@ -318,25 +348,66 @@ export class Director {
     return Math.atan(Math.tan((fov / 2) * DEG) * this.wide);
   }
 
-  /** Turn the picture by some pixels. */
+  /** Say whether a finger or the mouse button holds the picture. While it does, and for a while after, the film waits. */
+  hold(on: boolean) {
+    const h = this.hand;
+    if (on === h.held) return;
+    h.held = on;
+    if (on) {
+      h.direct = true;
+      Object.assign(h.moved, none());
+      Object.assign(h.speed, none());
+    }
+  }
+  /** Stop a picture that glides, as a finger on it does. */
+  catch() {
+    Object.assign(this.hand.speed, none());
+  }
+  /**
+   * Move the picture by some pixels. Around the boat, its near side follows the finger, as if turning a model on a table: to the right the camera goes left, and down it rises.
+   * From the shore the view itself follows the finger.
+   */
   drag(dx: number, dy: number, height: number) {
     const h = this.hand,
-      k = ((this.camera.fov * DEG) / height) * lerp(3.2, 1, this.c.stand);
-    h.wantTurn -= dx * k;
-    h.wantTilt = clamp(h.wantTilt + dy * k * 0.8, -0.5, 0.9);
+      { stand } = this.c,
+      around = (AROUND / (height * Math.min(1, this.wide))) * (1 - stand),
+      look = ((this.camera.fov * DEG) / height) * stand;
+    this.push("turn", -dx * around, ...LIMITS.turn);
+    this.push("tilt", dy * around * 0.45, ...this.tilts);
+    this.push("yaw", dx * look, ...LIMITS.yaw);
+    this.push("pitch", -dy * look, ...LIMITS.pitch);
+    if (!h.held) h.direct = false;
     h.idle = 0;
+    h.fade = -1;
+  }
+  private push(
+    axis: (typeof AXES)[number],
+    by: number,
+    least: number,
+    most: number,
+  ) {
+    const { want, moved } = this.hand,
+      to = clamp(
+        want[axis] + by,
+        Math.min(least, want[axis]),
+        Math.max(most, want[axis]),
+      );
+    moved[axis] += to - want[axis];
+    want[axis] = to;
   }
   zoom(factor: number) {
     const h = this.hand;
     h.wantZoom = clamp(h.wantZoom * factor, 0.4, this.visiting ? 6 : 14);
+    if (!h.held) h.direct = false;
     h.idle = 0;
+    h.fade = -1;
   }
 
   /** Go and look at something. */
   visit(v: Visit, t: number) {
     this.visiting = v;
     this.fresh = false;
-    this.settle();
+    this.settle(t);
     const side = this.random() < 0.5 ? -1 : 1;
     if (v.eye) {
       this.go(this.lookout(v.eye, Infinity, v.toward), t);
@@ -375,18 +446,75 @@ export class Director {
 
   /** Back to the Baja, in a moment or, for when time stands still, at once. */
   home(t: number, now = false) {
-    this.settle();
-    if (this.visiting) {
-      this.visiting = null;
-      if (now) this.next(t);
-      else this.over = t;
-    }
+    const changed =
+      this.visiting || this.frozen || Math.abs(this.hand.now.turn) > 0.02;
+    this.settle(t);
+    if (!changed) return;
+    this.visiting = null;
+    if (now) this.next(t);
+    else this.over = t;
   }
-  private settle() {
-    const h = this.hand;
-    h.wantTurn = h.wantTilt = 0;
-    h.wantZoom = 1;
+  /** Give the picture back to the film. It goes on from the side of the boat where the camera is now, and slowly loses the rest. */
+  private settle(t: number) {
+    const h = this.hand,
+      { turn } = h.now;
+    Object.assign(h.speed, none());
     h.idle = 99;
+    h.fade = 0;
+    if (this.c.stand > 0 || !turn) return;
+    const { shot, began } = this.leaving(t);
+    if (began === t)
+      this.blend = { began: t - 1, lasts: 1, turn: 0, travel: 0 };
+    this.from = this.to = {
+      began,
+      shot: {
+        ...shot,
+        look: (age, ride, o) => {
+          shot.look(age, ride, o);
+          o.turn += turn;
+        },
+      },
+    };
+    this.c.turn += turn;
+    h.now.turn = h.want.turn = 0;
+  }
+  /** Stay beside the boat just as the camera is now, so that only the person moves it. What still moves by itself comes to rest gently. */
+  private freeze() {
+    const { c, ride, last } = this,
+      at = { ...c },
+      rate = { ...this.rate },
+      along = (yaw: number) => [-Math.sin(yaw), -Math.cos(yaw)],
+      [u, v] = along(ride.drift),
+      lead = c.leadX * u + c.leadZ * v,
+      asideX = c.leadX - u * lead,
+      asideZ = c.leadZ - v * lead;
+    this.from = this.to = {
+      began: last,
+      shot: {
+        kind: "hold",
+        lasts: Infinity,
+        total: Infinity,
+        look: (age, now, o) => {
+          const k = 0.6 * (1 - Math.exp(-Math.max(0, age) / 0.6)),
+            [x, z] = along(now.drift);
+          Object.assign(o, at, {
+            x: now.x,
+            z: now.z,
+            turn: at.turn + rate.turn * k,
+            away: Math.max(at.away * 0.6, at.away + rate.away * k),
+            down: at.down + rate.down * k,
+            fov: at.fov + rate.fov * k,
+            dip: at.dip + rate.dip * k,
+            leadX: x * lead + asideX,
+            leadZ: z * lead + asideZ,
+          });
+        },
+      },
+    };
+    this.blend = { began: last - 1, lasts: 1, turn: 0, travel: 0 };
+    this.over = Infinity;
+    this.search = null;
+    this.frozen = true;
   }
 
   /** Where the pointer's line meets the lake, or null when it points at the sky. */
@@ -935,6 +1063,7 @@ export class Director {
   }
   private start(from: Cue, shot: Shot, blend: Blend) {
     this.search = null;
+    this.frozen = false;
     this.over = blend.began + shot.total;
     this.from = from;
     this.to = { shot, began: blend.began };
@@ -968,7 +1097,27 @@ export class Director {
   update(t: number, dt: number, still = false) {
     const { boat, ride, hand: h, camera, c } = this;
     rideAt(boat.way, boat.s, ride);
-    if (still || this.visiting || h.idle <= 3 || (this.fresh && this.waits))
+    // While someone moves the picture the film leaves it alone, except that a long flight goes on to its end.
+    if (h.held) h.idle = 0;
+    else h.idle += dt;
+    const busy = h.idle <= (this.fresh ? HOLD_ABOVE : HOLD);
+    if (
+      busy &&
+      !still &&
+      !this.frozen &&
+      !this.fresh &&
+      !this.visiting &&
+      !c.stand &&
+      (this.arrived(t) ||
+        (this.blend.travel <= 60 && this.from.shot.kind !== "stand"))
+    )
+      this.freeze();
+    if (!busy && h.fade < 0 && !this.visiting) {
+      const { frozen } = this;
+      this.settle(t);
+      if (frozen) this.over = t + 0.6;
+    }
+    if (still || this.visiting || busy || (this.fresh && this.waits))
       this.search = null;
     else {
       if (!this.search && t > this.over - 0.6)
@@ -979,23 +1128,52 @@ export class Director {
         if (t >= at) this.next(t);
       }
     }
-    const { blend } = this;
+    const { blend, rate, last } = this,
+      {
+        turn: turnWas,
+        away: awayWas,
+        down: downWas,
+        fov: fovWas,
+        dip: dipWas,
+      } = c;
     mix(this.from, this.to, blend, t, ride, c, this.a, this.b);
+    if (t > last) {
+      const k = still ? 0 : 1 / (t - last);
+      rate.turn = wrap(c.turn - turnWas) * k;
+      rate.away = (c.away - awayWas) * k;
+      rate.down = (c.down - downWas) * k;
+      rate.fov = (c.fov - fovWas) * k;
+      rate.dip = (c.dip - dipWas) * k;
+    }
+    this.last = t;
     this.kind = this.to.shot.kind;
     this.sight = this.to.shot.sight ?? "";
 
-    // The person's own turns ease in quickly and, when they let go, slip away slowly.
-    h.idle += dt;
-    if (h.idle > 9 && !this.visiting) {
-      const k = Math.exp(-dt / 2.2);
-      h.wantTurn *= k;
-      h.wantTilt *= k;
-      h.wantZoom **= k;
-    }
-    const quick = still ? 1 : 1 - Math.exp(-dt * 7),
+    // The person's own moves: under the finger, then gliding on, and in the end slipping away.
+    const { now, want, moved, speed } = h,
+      quick = still ? 1 : 1 - Math.exp(-dt * (h.direct ? 32 : 7)),
       slow = still ? 1 : 1 - Math.exp(-dt * 2.2);
-    h.turn += (h.wantTurn - h.turn) * quick;
-    h.tilt += (h.wantTilt - h.tilt) * quick;
+    if (h.fade >= 0) h.fade += dt;
+    const left =
+      h.fade < 0 ? 1 : still ? 0 : Math.exp((-dt * smooth(0, 3, h.fade)) / 1.3);
+    h.wantZoom **= left;
+    for (const a of AXES) {
+      if (h.held)
+        speed[a] +=
+          (clamp(moved[a] / Math.max(dt, 0.004), -6, 6) - speed[a]) *
+          (1 - Math.exp(-dt / 0.04));
+      else if (speed[a]) {
+        this.push(
+          a,
+          speed[a] * GLIDE * (1 - Math.exp(-dt / GLIDE)),
+          ...(a === "tilt" ? this.tilts : LIMITS[a]),
+        );
+        speed[a] *= Math.exp(-dt / GLIDE);
+      }
+      moved[a] = 0;
+      want[a] *= left;
+      now[a] += (want[a] - now[a]) * quick;
+    }
     h.zoom *= (h.wantZoom / h.zoom) ** quick;
     this.lookX += (this.aimX - this.lookX) * slow;
     this.lookY += (this.aimY - this.lookY) * slow;
@@ -1008,24 +1186,27 @@ export class Director {
       zoom = h.zoom ** loose,
       half = Math.tan((fov / 2) * DEG) * this.wide;
     // From the side the Baja is long, so stand far enough away for all of it.
-    const across = Math.sin(c.turn - ride.yaw),
-      along = Math.cos(c.turn - ride.yaw),
+    const turn = c.turn + (now.turn - this.lookX * 0.07) * loose,
+      across = Math.sin(turn - ride.yaw),
+      along = Math.cos(turn - ride.yaw),
       long = c.hull * Math.hypot(3.9 * across, 1.6 * along),
       back = c.away * lerp(1, 1.45, narrow * loose),
       away = back * (1 + (long / (0.72 * half * back)) ** 8) ** (1 / 8) * zoom,
       far = smooth(Math.log(1.4), Math.log(9), Math.log(zoom));
-    const turn = c.turn - (h.turn + this.lookX * 0.07) * loose,
+    const slope = lerp(c.down, Math.max(c.down, 0.33), far),
+      least = Math.min(c.down, 0.012),
       down =
         c.stand > 0.999
           ? c.down
           : clamp(
-              lerp(c.down, Math.max(c.down, 0.33), far) +
-                (h.tilt - this.lookY * 0.022) * loose,
-              Math.min(c.down, 0.012),
-              1.25,
+              slope + (now.tilt - this.lookY * 0.022) * loose,
+              least,
+              STEEPEST,
             ),
       x = c.x + Math.sin(turn) * away,
       z = c.z + Math.cos(turn) * away;
+    this.tilts[0] = least - slope;
+    this.tilts[1] = STEEPEST - slope;
     let high = c.y + Math.tan(down) * away;
     // Keep above waves, roofs, trees and masts: look along the way for the next four seconds, glide up well before them, and come down gently.
     let need = 1.15 - high;
@@ -1095,14 +1276,15 @@ export class Director {
         Math.atan2(high - this.lift - c.y, away)) *
         free;
     // The boat keeps its place in the picture whatever the shape of the screen, and so does the horizon when the camera stands on a pier.
-    const own = fov / closer,
+    const plain = fov / closer,
       tall = (angle: number) => Math.tan((angle / 2) * DEG),
-      horizon = c.down - Math.atan((Math.tan(c.dip) * tall(own)) / tall(c.fov));
+      horizon =
+        c.down - Math.atan((Math.tan(c.dip) * tall(plain)) / tall(c.fov));
     const lead = Math.min(3, zoom),
       level =
         steep -
-        lerp(((c.down - c.dip) * own) / c.fov, horizon, c.stand) +
-        (h.tilt - this.lookY * 0.02) * c.stand;
+        lerp(((c.down - c.dip) * plain) / c.fov, horizon, c.stand) +
+        (now.pitch - this.lookY * 0.02) * c.stand;
     // Nor does the end of it that is nearest dip below the edge.
     const under =
         c.hull *
@@ -1111,7 +1293,7 @@ export class Director {
           high,
           Math.max(2, away - Math.hypot(3.7 * along, 1.4 * across)),
         ) -
-          Math.atan(0.91 * Math.tan((fov / 2) * DEG)) -
+          Math.atan(0.88 * Math.tan((fov / 2) * DEG)) -
           level),
       dip = level + (under + Math.hypot(under, 0.03 * loose)) / 2;
     // Leave room ahead of the boat, but not so much that its stern comes near the edge of the picture.
@@ -1123,13 +1305,13 @@ export class Director {
         ),
         Math.max(
           Math.atan(0.08 * half),
-          Math.atan(0.88 * half) -
+          Math.atan(0.83 * half) -
             Math.atan(long / Math.max(2, away - 3.7 * c.hull * along)),
         ),
       );
     camera.pitch = -clamp(dip, -0.5, 1.3);
     camera.yaw =
-      toBoat + ahead + c.aside - (h.turn + this.lookX * 0.07) * c.stand;
+      toBoat + ahead + c.aside + (now.yaw - this.lookX * 0.07) * c.stand;
     camera.fov = fov;
     camera.near = clamp(away * 0.04, 0.3, 4);
     camera.update();

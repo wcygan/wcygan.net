@@ -1,7 +1,7 @@
 # The film on the home page
 
 An evening on Williams Bay, Wisconsin, that is never the same twice. It opens
-high above the north shore, looks south, dives to a Baja 236, circles it, and
+high above one side of the bay, looks across it, dives to a Baja 236, circles it, and
 then follows it around the bay. People can look around, move closer, or visit
 other boats and places. It draws with WebGL 2 directly and only uses the vector
 math of three.js.
@@ -13,7 +13,7 @@ Add `?seed=7`, or any other number, to the address to see the same visit again.
 | Path                             | What it holds                                                                           |
 | -------------------------------- | --------------------------------------------------------------------------------------- |
 | `BayView.tsx`, `bay-view.css`    | The component. `HomePage.tsx` puts the name, the links and the menu on top of it        |
-| `openings.ts`, `still.ts`        | The 24 ways a visit begins, and the still picture that is shown until the film is there |
+| `openings.ts`, `still.ts`        | The 32 ways a visit begins, and the still picture that is shown until the film is there |
 | `first.ts`                       | Scripts that the build writes into the page's HTML, to begin before any other code      |
 | `load/`                          | Fetches the data and hands it to three workers. Tries again on a bad connection         |
 | `pack/`                          | The format of the files in `files/`                                                     |

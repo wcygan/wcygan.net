@@ -621,11 +621,10 @@ async function build(
     wake();
   };
   const home = () => {
-    const away = visit;
     visit = null;
     o.onFollow?.("baja");
     director.home(t, !playing);
-    if (away && !playing) director.cut(t);
+    if (!playing) director.cut(t);
     wake();
   };
 
@@ -689,6 +688,7 @@ async function build(
     const p = spotAt(e);
     canvas.setPointerCapture(e.pointerId);
     touches.set(e.pointerId, p);
+    director.catch();
     grabbed = { ...p, far: 0 };
     if (touches.size === 2) {
       const [a, b] = [...touches.values()];
@@ -707,11 +707,11 @@ async function build(
         dy = p.y - before.y;
       grabbed.far += Math.hypot(dx, dy);
       if (touches.size >= 2) {
+        director.hold(true);
         const [a, b] = [...touches.values()],
           now = Math.hypot(a.x - b.x, a.y - b.y);
         if (spread > 0 && now > 0) director.zoom(spread / now);
         spread = now;
-        director.drag(dx / 2, dy / 2, height);
       } else if (grabbed.far > (e.pointerType === "mouse" ? 4 : 9)) {
         // The browser takes a moment to tell a scroll from a drag. Don't move the picture for a swipe that will scroll the page.
         grabbed.mine ??=
@@ -719,6 +719,7 @@ async function build(
           e.pointerType === "mouse" ||
           Math.abs(p.x - grabbed.x) > Math.abs(p.y - grabbed.y);
         if (grabbed.mine) {
+          director.hold(true);
           director.drag(dx, dy, height);
           canvas.style.cursor = "grabbing";
         }
@@ -767,6 +768,7 @@ async function build(
       else poke();
     }
     if (!touches.size) {
+      director.hold(false);
       grabbed = null;
       canvas.style.cursor = "";
       if (e.pointerType !== "mouse") pointer.inside = false;
