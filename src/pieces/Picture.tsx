@@ -6,9 +6,9 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { draw, fit, type Fitted } from "./draw";
+import { draw, fit } from "./draw";
 import { between, lasts } from "./motion";
-import type { Scene } from "./scene";
+import type { Group, Scene } from "./scene";
 import { column, motion, type View } from "./tokens";
 
 export interface PictureProps {
@@ -63,18 +63,16 @@ function Drawn({
   );
   const last = scenes.length - 1;
   const settled = fitted.drawings[last]!.svg;
-  const shown = useRef<{ fitted: Fitted; index: number; svg: string }>(null);
+  const shown = useRef<{ group: Group; svg: string }>(null);
   const stop = useRef<() => void>(undefined);
 
-  /** Move through the moments in order, then rest on the last. */
-  const play = (from: number, start = fitted) => {
+  const moments = fitted.groups.slice(0, last + 1);
+  /** Move through some moments in order, then rest on the last. */
+  const play = (steps: readonly Group[]) => {
     stop.current?.();
-    const steps = [
-      start.groups[from]!,
-      ...fitted.groups.slice(start === fitted ? from + 1 : last, last + 1),
-    ];
     const element = svg.current;
-    if (!element || steps.length < 2) return;
+    // The size that is not shown has nothing to play.
+    if (!element?.getClientRects().length || steps.length < 2) return;
     let frame = 0;
     let step = 1;
     let began: number | undefined;
@@ -114,19 +112,20 @@ function Drawn({
     };
   };
 
-  // A control changed the picture: move from what was there to what is there now.
+  // A control changed the picture: go from what was there through all that is new.
   useBeforePaint(() => {
     const before = shown.current;
-    shown.current = { fitted, index: last, svg: settled };
+    shown.current = { group: moments[last]!, svg: settled };
     if (!before || before.svg === settled || calm()) return;
-    play(before.index, before.fitted);
+    const same = JSON.stringify(before.group) === JSON.stringify(moments[0]);
+    play(same ? moments : [before.group, ...moments]);
   }, [settled]);
 
   // Several moments: play them the first time the picture scrolls into view.
-  const moments = scenes.length > 1;
+  const several = moments.length > 1;
   useEffect(() => {
     const element = svg.current;
-    if (!moments || !element || calm() || !("IntersectionObserver" in window))
+    if (!several || !element || calm() || !("IntersectionObserver" in window))
       return;
     let first = true;
     const watcher = new IntersectionObserver(
@@ -135,7 +134,8 @@ function Drawn({
         if (first && entry?.isIntersecting) watcher.disconnect();
         else if (entry?.isIntersecting) {
           watcher.disconnect();
-          play(0);
+          // A control may have been used before the picture was in view.
+          if (shown.current?.svg === settled) play(moments);
         }
         first = false;
       },
@@ -143,7 +143,7 @@ function Drawn({
     );
     watcher.observe(element);
     return () => watcher.disconnect();
-  }, [moments]);
+  }, [several]);
   useEffect(() => () => stop.current?.(), []);
 
   const [x, y] = fitted.box;

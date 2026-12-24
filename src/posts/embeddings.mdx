@@ -2,49 +2,18 @@
 title: Embeddings
 date: October 25, 2026
 description: Finding meaning in a space of numbers
+idea: Things that mean the same sit close together.
 tags: [Machine Learning, Data, Architecture]
 ---
 
-import {
-  EmbeddingCoordinatesDemo,
-  EmbeddingSearchDemo,
-} from "~/components/EmbeddingDemos";
+import { Near } from "./embeddings";
 
-An **embedding** represents something as a list of numbers, called a **vector**. An embedding model learns to give related things similar vectors, so an application can compare them using math.
+An **embedding** turns something into a list of numbers. You already know one for places: [coordinates](https://en.wikipedia.org/wiki/Geographic_coordinate_system). Chicago is about 41.9° north and 87.6° west, and those two numbers are enough to find what is nearby.
 
-## Geographic coordinates
+For text, a model learns where each sentence belongs in an [embedding space](https://developers.google.com/machine-learning/crash-course/embeddings/embedding-space). It uses hundreds of numbers instead of two. Here is a tiny map, drawn by hand:
 
-[Geographic coordinates](https://en.wikipedia.org/wiki/Geographic_coordinate_system)
-are a familiar way to represent a place with numbers. A city's latitude and
-longitude tell us where it is on the globe. Chicago is roughly 41.9° north,
-87.6° west. Those two numbers let us calculate how far it is from another city.
+<Near />
 
-<EmbeddingCoordinatesDemo />
+"A purring pet" and "a sleeping cat" share no words that matter, but they end up side by side. That is how [semantic search](https://www.sbert.net/examples/sentence_transformer/applications/semantic-search/README.html) finds one when you ask for the other.
 
-People define the coordinate system for places. For text embeddings, a model
-learns to assign coordinates based on relationships between pieces of text.
-Those coordinates form a vector
-in an [embedding space](https://developers.google.com/machine-learning/crash-course/embeddings/embedding-space).
-
-Real text embeddings often have hundreds or thousands of numbers. Unlike latitude
-and longitude, each number usually has no simple meaning on its own. What matters
-is how the vectors compare.
-
-## Search by meaning
-
-[Semantic search](https://www.sbert.net/examples/sentence_transformer/applications/semantic-search/README.html)
-uses embeddings to find relationships between text with similar meaning. For example, a search for “a purring pet” should be able to find “a sleeping cat,” even though
-the phrases share no words.
-
-The demo below uses three-dimensional vectors to visualize the idea.
-
-<EmbeddingSearchDemo />
-
-The query and each phrase have a vector. The demo ranks phrases by
-[cosine similarity](https://developers.google.com/machine-learning/clustering/dnn-clustering/supervised-similarity),
-which compares the directions of two vectors. A higher score means their
-directions are more alike.
-
-In an application, you would embed documents once and save their vectors.
-For each search, embed the query into the same space, compare it with the saved
-vectors, and return the best matches.
+You embed each document once and save its numbers. After that, a search only has to embed the question and look for its neighbors, often by [cosine similarity](https://developers.google.com/machine-learning/clustering/dnn-clustering/supervised-similarity).

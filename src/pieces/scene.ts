@@ -11,7 +11,7 @@
  * small the pieces get, so a scene is a function that is laid out again for
  * each size (see `on` below).
  */
-import { clearOf, outlineOf, roofOf, type Shape } from "./shapes";
+import { clearOf, outlineOf, type Shape } from "./shapes";
 import { textWidth } from "./text";
 import {
   size,
@@ -47,32 +47,20 @@ export interface Piece {
   r: number;
   /** What kind of thing it is, when that is not a plain square or a round. */
   shape?: Shape;
-  /** An outline used once, measured from the center, for things like a map. */
+  /** An outline used once, measured from the center, such as an arrow in a loop. */
   points?: readonly Point[];
   paint: Paint;
-  /** What is printed on it: a value, or several with a line between them. */
+  /** What is printed on it. */
   text?: string;
-  cells?: readonly Cell[];
   /** Set the text in Inter. Values are set in Lilex. */
   name?: boolean;
   /** An empty place: the piece could be here, and is not. */
   missing?: boolean;
   /** Clear, like glass: a tank, and what it holds shows through. */
   clear?: boolean;
-  /** Only what is printed: a line of text on whatever it rests on. */
-  bare?: boolean;
-  /** Lies under the links, like a map. */
-  under?: boolean;
   opacity: number;
   /** Part way from one paint to another, while a picture changes. */
   turning?: { from: Paint; done: number };
-}
-
-export interface Cell {
-  text: string;
-  w: number;
-  /** Words that are read from the left, instead of a value in the middle. */
-  start?: boolean;
 }
 
 export interface Link {
@@ -83,11 +71,10 @@ export interface Link {
   to?: string;
   exit?: Side;
   enter?: Side;
-  /** Where the corner sits between the two ends, from 0 to 1. */
+  /** Where the corner sits between the start and the arrowhead, from 0 to 1. */
   bend?: number;
   /** Arrive this far from the middle of the side, so two arrows do not share one place. */
   aside?: number;
-  straight?: boolean;
   /** How round its corners are, in records. A line that shows an amount has none. */
   round?: number;
   paint?: Paint;
@@ -98,7 +85,6 @@ export interface Link {
   weight: number;
   /** Drawn over the pieces instead of under them. */
   over?: boolean;
-  text?: string;
   opacity: number;
 }
 
@@ -127,7 +113,6 @@ export interface Area {
   w: number;
   d: number;
   r: number;
-  shape?: Shape;
   opacity: number;
 }
 
@@ -308,13 +293,7 @@ export type PieceOptions = Partial<Omit<Piece, "kind">> & {
   round?: boolean;
 };
 /** A value to print, `null` for an empty place, or a piece described in full. */
-export type Value =
-  | string
-  | number
-  | null
-  | readonly string[]
-  | PieceOptions
-  | Group;
+export type Value = string | number | null | PieceOptions | Group;
 
 /** Not there: a dashed outline of the same kind of thing. */
 export const gone = { missing: true, h: 0 } as const satisfies PieceOptions;
@@ -325,11 +304,7 @@ const describe = (value: Value): PieceOptions => {
     return value.items[0] as Piece;
   if (typeof value === "string" || typeof value === "number")
     return { text: String(value) };
-  if (Array.isArray(value))
-    return {
-      cells: value.map((text: string) => ({ text, w: 0 })),
-    };
-  return value as PieceOptions;
+  return value;
 };
 /** The thing to follow. A picture has one, though it can appear in several places. */
 export const follow = (
@@ -340,16 +315,6 @@ export const follow = (
   paint: "follow",
   ...more,
 });
-/** The other thing, when there are two to tell apart. */
-export const second = (
-  value: Value = "",
-  more?: PieceOptions,
-): PieceOptions => ({
-  ...describe(value),
-  paint: "second",
-  ...more,
-});
-
 function piece(o: PieceOptions): Piece {
   const { round, ...rest } = o;
   const w = o.w ?? size.record.w;
@@ -383,30 +348,12 @@ const textDepth = (d: number): number => Math.max(d, px(26));
 /** One row, message, page or value. It grows to hold its text. */
 export function record(value: Value = "", more: PieceOptions = {}): Group {
   const o = { ...describe(value), ...more };
-  if (o.cells) {
-    const cells = o.cells.map((c) => ({
-      ...c,
-      w: c.w || Math.max(0.7, textRoom(c.text, o.name)),
-    }));
-    return single(
-      piece({
-        d: textDepth(0.66),
-        ...o,
-        cells,
-        w: o.w ?? cells.reduce((sum, c) => sum + c.w, 0),
-      }),
-    );
-  }
   const [left, right] = clearOf(o.shape);
   const w =
     o.w ?? Math.max(1, o.text ? textRoom(o.text, o.name) + left + right : 1);
   const d = o.d ?? (o.text ? textDepth(1) : 1);
   return single(piece({ ...o, w, d }));
 }
-/** An empty place for a record. */
-export const missing = (text = "", more: PieceOptions = {}): Group =>
-  record({ text, ...gone, ...more });
-
 /**
  * A kind of thing with a shape of its own. Give it another width, and it keeps
  * its proportions. The text on it is a name.
@@ -454,6 +401,9 @@ export const phone = (more: PieceOptions = {}): Group =>
 /** A way in from outside. */
 export const tunnel = (more: PieceOptions = {}): Group =>
   thing({ ...size.tunnel, shape: "tunnel" }, "", more);
+/** Your own place. */
+export const home = (more: PieceOptions = {}): Group =>
+  thing({ ...size.home, shape: "house" }, "", more);
 /** Good for one. */
 export const ticket = (text = "", more: PieceOptions = {}): Group =>
   thing({ ...size.ticket, shape: "ticket" }, text, { name: false, ...more });
@@ -478,7 +428,7 @@ const worded = (
 ): Group =>
   record({ text, name: true }, { ...usual, d: textDepth(usual.d), ...more });
 /** Something said. The tail points at whoever says it. */
-export const said = (text: string, more: PieceOptions = {}): Group =>
+export const speech = (text: string, more: PieceOptions = {}): Group =>
   worded(text, size.bubble, { shape: "bubble", ...more });
 /** What a thing can be, one at a time. A missing one is a place it could go. */
 export const state = (text: string, more: PieceOptions = {}): Group =>
@@ -487,9 +437,12 @@ export const state = (text: string, more: PieceOptions = {}): Group =>
     ...more,
   });
 
-/** Somebody using it. */
+/**
+ * Somebody using it. The body is level with its neighbors, and arrows join it
+ * there. An arrow from above joins the head.
+ */
 export function person(more: PieceOptions = {}): Group {
-  const head = piece({ w: 0.46, h: 0.2, round: true, ...more, y: -0.36 });
+  const head = piece({ w: 0.46, h: 0.2, round: true, ...more, y: -0.58 });
   const body = piece({
     w: 0.96,
     d: 0.52,
@@ -497,7 +450,6 @@ export function person(more: PieceOptions = {}): Group {
     r: 0.26,
     ...more,
     id: more.id && `${more.id}-body`,
-    y: 0.22,
   });
   return group([body, head], seen(0, 0));
 }
@@ -505,43 +457,26 @@ export function person(more: PieceOptions = {}): Group {
 export interface ListOptions extends PieceOptions {
   /** Run down the page instead of across it. */
   down?: boolean;
-  /** Leave out the board. */
-  loose?: boolean;
   gap?: number;
 }
 /** Records in order, on a board: a log, a queue, a table, or what memory holds. */
 export function list(values: readonly Value[], o: ListOptions = {}): Group {
-  const {
-    down,
-    loose,
-    gap = loose ? space.neighbor : space.line,
-    ...board
-  } = o;
+  const { down, gap = space.line, ...board } = o;
   // With nothing in it, the board stays, as wide as one record.
   if (!values.length) {
     const nothing = list([{ opacity: 0 }], o);
-    return { ...nothing, items: nothing.items.slice(0, loose ? 0 : 1) };
+    return { ...nothing, items: nothing.items.slice(0, 1) };
   }
-  const z = loose ? 0 : size.board.h;
   const parts = values.map((v) => {
     const made = record(v).items[0] as Piece;
-    return { ...made, z, ...(made.missing ? gone : {}) };
+    return { ...made, z: size.board.h, ...(made.missing ? gone : {}) };
   });
-  // Neighbors share a width, and cells line up from row to row.
-  const cells = parts[0]?.cells?.map((_, i) =>
-    Math.max(...parts.map((p) => p.cells?.[i]?.w ?? 0)),
-  );
-  const width = cells
-    ? cells.reduce((a, b) => a + b, 0)
-    : Math.max(...parts.map((p) => p.w));
+  // One below another, they share a width.
+  const width = Math.max(...parts.map((p) => p.w));
   const depth = Math.max(...parts.map((p) => p.d));
   let at = 0;
   const placed = parts.map((p): Piece => {
-    const even: Piece = {
-      ...p,
-      w: down || cells ? width : p.w,
-      cells: p.cells?.map((c, i) => ({ ...c, w: cells?.[i] ?? c.w })),
-    };
+    const even = down ? { ...p, w: width } : p;
     const length = down ? even.d : even.w;
     const center = at + length / 2;
     at += length + gap;
@@ -549,7 +484,6 @@ export function list(values: readonly Value[], o: ListOptions = {}): Group {
   });
   const length = at - gap;
   const middle = length / 2;
-  if (loose) return group(placed, down ? seen(0, middle) : seen(middle, 0));
   const m = size.board.margin;
   const tray = piece({
     paint: "board",
@@ -562,41 +496,6 @@ export function list(values: readonly Value[], o: ListOptions = {}): Group {
     d: (down ? length : depth) + m * 2,
   });
   return group([tray, ...placed], seen(tray.x, tray.y));
-}
-
-/** Coins never lie quite straight. A pile that does looks like a database. */
-const uneven: readonly Point[] = [
-  [0, 0],
-  [0.05, -0.03],
-  [-0.03, 0.03],
-  [0.02, 0.05],
-  [-0.05, -0.02],
-  [0.04, 0.01],
-  [-0.01, -0.05],
-  [0.03, 0.04],
-];
-/**
- * Money, piled up: the higher, the more. Nothing else is piled up, because
- * nothing else is. `saved` leaves an empty place for coins that are gone.
- */
-export function coins(
-  count: number,
-  { saved = 0, ...more }: PieceOptions & { saved?: number } = {},
-): Group {
-  const { h } = size.coin;
-  const at = (i: number, below = i): Piece => {
-    const [x, y] = uneven[below % uneven.length]!;
-    const usual = { ...size.coin, round: true, shape: "coin" } as const;
-    return piece({ ...usual, x, y, z: i * h, ...more });
-  };
-  const pile = Array.from({ length: count }, (_, i) => at(i));
-  if (saved)
-    pile.push({
-      ...at(count, Math.max(0, count - 1)),
-      h: h * saved,
-      missing: true,
-    });
-  return group(pile, [0, 0]);
 }
 
 /** Many records in rows, to show a few among a great many. */
@@ -626,55 +525,8 @@ export function field(
     }
   return group(items);
 }
-/** Machines packed like a honeycomb, to show a few among a great many. */
-export function comb(
-  columns: number,
-  rows: number,
-  each: (index: number) => PieceOptions = () => ({}),
-  gap = 0.13,
-): Group {
-  const { w, d } = size.machine;
-  const deep = d / w;
-  return group(
-    Array.from({ length: columns * rows }, (_, i) => {
-      const column = i % columns;
-      return piece({
-        shape: "hexagon",
-        paint: "machine",
-        w: 1,
-        d: deep,
-        h: 0.3,
-        ...each(i),
-        x: column * (0.75 + gap * deep),
-        y: (Math.floor(i / columns) + (column % 2) / 2) * (deep + gap),
-      });
-    }),
-  );
-}
-
-/** Your own place, drawn around whatever runs there: a house. */
-export function home(inside: Group, pad = 0.34): Group {
-  const [x0, y0, x1, y1] = inside.box;
-  const w = x1 - x0 + pad * 2 + 0.32;
-  const roof = roofOf(w);
-  const around: Area = {
-    kind: "area",
-    shape: "house",
-    x: (x0 + x1) / 2,
-    y: (y0 + y1 - roof) / 2,
-    w,
-    d: y1 - y0 + roof + pad * 2,
-    r: 0,
-    opacity: 1,
-  };
-  return group([around, ...inside.items], inside.mid);
-}
 /** Ground that belongs together, drawn around a group. */
-export function area(
-  inside: Group,
-  o: { pad?: number; r?: number } = {},
-): Group {
-  const pad = o.pad ?? 0.3;
+export function area(inside: Group, { pad = 0.3 } = {}): Group {
   const [x0, y0, x1, y1] = inside.box;
   const [x, y] = groundAt((x0 + x1) / 2, (y0 + y1) / 2);
   const { ct } = angle();
@@ -684,7 +536,7 @@ export function area(
     y,
     w: x1 - x0 + pad * 2,
     d: (y1 - y0) / ct + pad * 2,
-    r: o.r ?? 0.4,
+    r: 0.4,
     opacity: 1,
   };
   return group([around, ...inside.items], inside.mid);
@@ -696,7 +548,6 @@ export interface NoteOptions {
   quiet?: boolean;
   mono?: boolean;
   paint?: Paint;
-  size?: number;
   weight?: number;
   align?: Label["anchor"];
   id?: string;
@@ -725,29 +576,9 @@ export function note(
     mid: [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2],
   };
 }
-/** The one number a picture is about, with what it counts below it. */
-export function number(value: string, of?: string, o: NoteOptions = {}): Group {
-  const big = note(value, { size: type_.number, weight: 600, ...o });
-  if (!of) return big;
-  const small = note(of, { quiet: true, align: o.align });
-  return union(big, move(small, 0, big.box[3] - small.box[1] + px(1)));
-}
-
-const labelled = (label: string | Group, align: Label["anchor"]): Group =>
-  typeof label === "string" ? note(label, { align }) : label;
-/** Put a name below something, centered on it. */
-export function under(g: Group, label: string | Group, gap = 7): Group {
-  const text = labelled(label, "middle");
-  const placed = move(
-    text,
-    g.mid[0] - (text.box[0] + text.box[2]) / 2,
-    g.box[3] - text.box[1] + px(gap),
-  );
-  return { ...union(g, placed), mid: g.mid };
-}
 /** Put a name above something, starting at its left edge. */
 export function over(g: Group, label: string | Group, gap = 7): Group {
-  const text = labelled(label, "start");
+  const text = typeof label === "string" ? note(label) : label;
   const placed = move(
     text,
     g.box[0] - text.box[0],
@@ -775,12 +606,32 @@ export const link = (from: string, to: string, o: LinkOptions = {}): Group => ({
   mid: [0, 0],
 });
 /**
- * How far the end of a line stays from the middle of a border: half of the
- * border and half of the line, so the two touch and do not overlap. `link` does
- * this by itself.
+ * How far a line stays from the middle of a border. Its round end takes up the
+ * rest, so it touches the border and goes no farther. `link` does this by itself.
  */
-export const touch = (weight = 1.5, border = 1): number =>
-  px((border + weight) / 2);
+export const touch = (weight = 1.5): number => px(weight / 2);
+/**
+ * Where a level line enters and leaves a piece, for an arrow that does not meet
+ * the middle of its side. For flat pictures.
+ */
+export function sidesAt(g: Group, y: number): readonly [number, number] {
+  const p = g.items.find((i): i is Piece => i.kind === "piece")!;
+  const outline = p.points ?? outlineOf(p.shape, p.w, p.d);
+  if (outline) {
+    const crossings = outline.flatMap(([ax, ay], i) => {
+      const [bx, by] = outline[(i + 1) % outline.length]!;
+      const at = y - p.y;
+      return ay > at !== by > at
+        ? [p.x + ax + ((bx - ax) * (at - ay)) / (by - ay)]
+        : [];
+    });
+    return [Math.min(...crossings), Math.max(...crossings)];
+  }
+  // How far into a round corner the line is, and what the corner takes off.
+  const into = Math.max(0, Math.abs(y - p.y) - (p.d / 2 - p.r));
+  const half = p.w / 2 - p.r + Math.sqrt(Math.max(0, p.r ** 2 - into ** 2));
+  return [p.x - half, p.x + half];
+}
 /** A line through points on the ground. */
 export const line = (points: readonly Point[], o: LinkOptions = {}): Group =>
   group([{ ...linkFrom({ arrow: false, ...o }), points }]);

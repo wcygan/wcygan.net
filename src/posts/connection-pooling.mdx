@@ -2,18 +2,19 @@
 title: Connection Pooling
 date: September 4, 2026
 description: How one slow query can exhaust the pool
+idea: One slow query, repeated, can hold every connection.
 tags: [Databases, Performance, Architecture]
 image: /connection-pooling/night-spa.webp
 imageAlt: A crowded thermal bath at night, lit in red and blue, full of swimmers
 imageCaption: "Partying in Széchenyi."
 ---
 
-import { ConnectionPoolExhaustionDemo } from "~/components/ConnectionPoolExhaustionDemo";
+import { Pool } from "./connection-pooling";
 
 Some microservice at work had a `SELECT * FROM table;` hidden inside it on an infrequently used codepath. The service eventually received a traffic surge, and that [full table scan](https://en.wikipedia.org/wiki/Full_table_scan) took 30+ seconds against a very large table. The same query began hogging all of the connections in the pool, which led to service disruption.
 
-A connection pool keeps a fixed number of established database connections in application memory. A request borrows an idle connection, sends its SQL query, and returns the connection upon completion. This avoids establishing a new TCP connection for each request, but it only works while queries give their connections back quickly.
+A connection pool keeps a fixed number of open database connections. A request borrows one, sends its query, and gives the connection back when it is done. This saves opening a new connection for each request, but it only works while queries give their connections back quickly.
 
-<ConnectionPoolExhaustionDemo />
+<Pool />
 
 A bigger pool would let more of these scans run at once. MySQL also [dedicates a thread to each connection](https://dev.mysql.com/doc/refman/8.4/en/connection-interfaces.html), and once the number of running queries passes the number of CPU cores, they compete for CPU time.

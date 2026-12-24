@@ -46,7 +46,10 @@ export function OpenStreetMap({
       const version = ++creationVersion;
 
       try {
-        const L = await import("leaflet");
+        const [L] = await Promise.all([
+          import("leaflet"),
+          import("leaflet/dist/leaflet.css"),
+        ]);
 
         if (disposed || version !== creationVersion || !mapElementRef.current) {
           return;

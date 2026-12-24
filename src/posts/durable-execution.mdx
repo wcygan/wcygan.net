@@ -2,25 +2,23 @@
 title: Durable Execution
 date: May 29, 2026
 description: How long-running work survives failures
+idea: Write down each finished step, so another worker can carry on.
 tags: [Data, Distributed Systems, Temporal]
 image: /durable-execution/delivery-truck.webp
 imageAlt: A UPS delivery truck unloading packages on a route
 imageCaption: "A worker delivers packages."
 ---
 
-import {
-  TemporalIdempotencyDemo,
-  TemporalRecoveryDemo,
-} from "~/components/TemporalDemos";
+import { Charge, Resume } from "./durable-execution";
 
 My team, [LBP Checkout & Ordering](https://www.linkedin.com/blog/engineering/platform-platformization/evolving-the-linkedin-business-platform), uses [Temporal](https://temporal.io/) to orchestrate order placement from the checkout page. When someone clicks the `Place Order` button, we start a workflow that waits for payment to succeed, then fulfills their order by provisioning a subscription.
 
 Steps in the workflow can fail. For example, the provisioning service may be down temporarily due to an incident. When it is available again, the workflow can proceed, giving the customer access to the subscription they purchased.
 
-Temporal survives failures by saving progress in an [Event History](https://docs.temporal.io/workflow-execution/event#event-history), an append-only record similar to a [commit log](/commit-log). If a Worker crashes, another Worker [replays the history](https://docs.temporal.io/workflows#resuming-a-workflow) to rebuild the workflow's state. Completed steps do not run again, because their results are already recorded.
+Temporal saves its progress in an [Event History](https://docs.temporal.io/workflow-execution/event#event-history), an append-only record similar to a [commit log](/commit-log). If a worker crashes, another one [replays the history](https://docs.temporal.io/workflows#resuming-a-workflow). The finished steps don't run again, because their results are already there.
 
-<TemporalRecoveryDemo />
+<Resume />
 
-Durable execution records progress, but it does not make side effects exactly once. If a Worker charges a card and then crashes before completion is recorded, a retry may charge the card again. Temporal recommends making each step [idempotent](https://docs.temporal.io/activity-definition#idempotency), for example by sending an idempotency key with the payment.
+There is one gap. A worker can charge a card and then crash before it writes that down. The next worker doesn't know, so it charges the card again. Temporal recommends making each step [idempotent](https://docs.temporal.io/activity-definition#idempotency), for example by sending a key with the payment.
 
-<TemporalIdempotencyDemo />
+<Charge />

@@ -1,6 +1,7 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { Suspense, use, useEffect, useMemo, useRef, useState } from "react";
 import { TableOfContents } from "~/components/TableOfContents";
+import { Idea } from "~/pieces";
 import {
   clearArticleGraphicMarkers,
   markArticleGraphics,
@@ -146,12 +147,12 @@ export const Route = createFileRoute("/$slug")({
         title: post.title,
         date: post.date,
         description: post.description,
+        idea: post.idea,
         image: post.image,
         imageAlt: post.imageAlt,
         imageCaption: post.imageCaption,
         tags: post.tags,
         unlisted: post.unlisted,
-        interviewQuestion: post.interviewQuestion,
         readingTime: post.readingTime ?? 1,
       },
       moduleKey,
@@ -238,7 +239,6 @@ function BlogPostPage() {
 
   const Content = postModule?.default ?? null;
   const toc = postModule?.toc ?? EMPTY_TOC;
-  const isInterviewProblem = meta.interviewQuestion === true;
   const postTitleTocId = `${POST_TITLE_TOC_ID_PREFIX}-${slug}`;
   const tocWithTitle = useMemo<TableOfContentsItem[]>(
     () => [
@@ -251,11 +251,8 @@ function BlogPostPage() {
     ],
     [meta.title, postTitleTocId, toc],
   );
-  const showToc =
-    !isInterviewProblem && shouldShowTableOfContents(tocWithTitle);
-  const activeTocId = useActiveTocId(
-    isInterviewProblem ? EMPTY_TOC : tocWithTitle,
-  );
+  const showToc = shouldShowTableOfContents(tocWithTitle);
+  const activeTocId = useActiveTocId(tocWithTitle);
 
   useEffect(() => {
     const postContent = postContentRef.current;
@@ -273,46 +270,32 @@ function BlogPostPage() {
   }, [Content, slug]);
 
   return (
-    <div className={showToc ? "post-shell post-shell-with-toc" : "post-shell"}>
-      <article className="blog-post h-entry">
+    <>
+      <article className="pieces-post h-entry">
         <WritingLink />
-        <h1
-          id={postTitleTocId}
-          className={
-            isInterviewProblem ? "sr-only p-name" : "post-title p-name"
-          }
-        >
-          <Link to="/$slug" params={{ slug }} className="post-permalink">
+        <h1 id={postTitleTocId} className="p-name">
+          <Link to="/$slug" params={{ slug }}>
             {meta.title}
           </Link>
         </h1>
-        {!isInterviewProblem ? (
-          <p className="post-footnote">
-            <time className="dt-published" dateTime={toIsoDate(meta.date)}>
-              {toDisplayDate(meta.date)}
-            </time>
-          </p>
-        ) : null}
-
+        <time className="dt-published" dateTime={toIsoDate(meta.date)}>
+          {toDisplayDate(meta.date)}
+        </time>
+        {meta.idea ? <Idea>{meta.idea}</Idea> : null}
         {meta.image ? (
-          <figure className="post-hero-image">
+          <figure>
             <img src={meta.image} alt={meta.imageAlt ?? meta.title} />
             {meta.imageCaption ? (
               <figcaption>{meta.imageCaption}</figcaption>
             ) : null}
           </figure>
         ) : null}
-        <div
-          ref={postContentRef}
-          className="post-content e-content"
-          data-interview-question={isInterviewProblem ? "" : undefined}
-        >
+        <div ref={postContentRef} className="e-content">
           <Suspense fallback={<p>Loading...</p>}>
             <PostContent moduleKey={moduleKey} />
           </Suspense>
         </div>
-
-        <nav className="post-navigation" aria-label="Article navigation">
+        <nav aria-label="Article navigation">
           <WritingLink />
         </nav>
       </article>
@@ -322,6 +305,6 @@ function BlogPostPage() {
           <TableOfContents activeId={activeTocId} items={tocWithTitle} />
         </aside>
       ) : null}
-    </div>
+    </>
   );
 }

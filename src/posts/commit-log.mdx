@@ -2,39 +2,41 @@
 title: The Commit Log
 date: May 27, 2026
 description: How databases commit before flushing every data page
+idea: Write the change down first. After a crash, replay the list.
 tags: [Data, Databases, Storage]
 image: /commit-log/ships-log.webp
 imageAlt: An open handwritten ship's logbook on a captain's desk
 imageCaption: "A record of operations."
 ---
 
-import { MySqlRedoReplayDemo } from "~/components/MySqlRedoReplayDemo";
+import { Sources } from "~/pieces";
+import { Replay } from "./commit-log";
 
-[The Log: What every software engineer should know about real-time data's unifying abstraction](https://www.linkedin.com/blog/engineering/distributed-systems/log-what-every-software-engineer-should-know-about-real-time-datas-unifying) explains why logs matter: they give systems a durable record and an order for replay.
+When you commit, MySQL doesn't have to update its data files right away. It writes the change to the end of a [log](https://dev.mysql.com/doc/refman/8.4/en/innodb-redo-log.html), and the data files can catch up later. By default, [the log is on disk](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) before the commit finishes:
 
-In MySQL, [InnoDB's redo log](https://dev.mysql.com/doc/refman/8.4/en/innodb-redo-log.html) stores redo log records for changes that may not have reached the data files yet. With MySQL's default full-ACID setting, [`innodb_flush_log_at_trx_commit=1`](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit), InnoDB writes the transaction's redo log records and flushes the redo log at commit.
-
-```sql
+```sql {7}
 START TRANSACTION;
 
--- Generate redo records
 UPDATE users
 SET plan = 'pro'
 WHERE id = 42;
 
--- Flush the log
 COMMIT;
 ```
 
-After a crash, [InnoDB recovery](https://dev.mysql.com/doc/refman/8.4/en/innodb-recovery.html) applies redo during initialization before accepting connections. Recovery starts from a checkpoint and replays durable redo in increasing Log Sequence Number (LSN) order to bring data files forward. Transactions that had not committed are rolled back as part of recovery, and that rollback can continue after the server is available.
+MySQL also keeps track of a [checkpoint](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_checkpoint), the point up to which the data files are complete. After a crash, it starts there and applies the rest of the log, in order.
 
-In the demo below, Account A and Account B already exist because their earlier insert records happened before the checkpoint and their pages made it into the data files. Recovery starts from that checkpointed data-file image, so the visible redo log only shows records newer than the checkpoint.
+<Replay />
 
-<MySqlRedoReplayDemo />
+The log can also hold changes from transactions that never committed. MySQL [rolls those back](https://dev.mysql.com/doc/refman/8.4/en/innodb-recovery.html).
 
-## References
-
-- [MySQL: InnoDB Redo Log](https://dev.mysql.com/doc/refman/8.4/en/innodb-redo-log.html)
-- [MySQL: InnoDB Recovery](https://dev.mysql.com/doc/refman/8.4/en/innodb-recovery.html)
-- [MySQL: InnoDB Log Buffer](https://dev.mysql.com/doc/refman/8.4/en/innodb-redo-log-buffer.html)
-- [MySQL: `innodb_flush_log_at_trx_commit`](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit)
+<Sources
+  items={[
+    {
+      title:
+        "The Log: What every software engineer should know about real-time data's unifying abstraction",
+      href: "https://www.linkedin.com/blog/engineering/distributed-systems/log-what-every-software-engineer-should-know-about-real-time-datas-unifying",
+      from: "Jay Kreps, LinkedIn Engineering",
+    },
+  ]}
+/>

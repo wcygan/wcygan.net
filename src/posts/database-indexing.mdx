@@ -2,46 +2,26 @@
 title: Database Indexing
 date: October 24, 2026
 description: Paying for faster database reads
+idea: An index lets a query skip almost every row.
 tags: [Databases, Architecture, Performance]
 ---
 
-import { IndexingPrimerDemo } from "~/components/IndexingPrimerDemos";
+import { Sources } from "~/pieces";
+import { RowsRead, Search } from "./database-indexing";
 
-An [index](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_index) helps a database find rows without checking every row. Indexes can reduce the work a query needs to do, but they use storage and add work to writes.
+InnoDB, the engine MySQL uses by default, keeps the rows of a table in [pages](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_page), sorted by [primary key](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_primary_key). In a table of people that is their ID, so finding ID 9 is quick. Finding Zoe is not. The rows aren't sorted by name, so MySQL has to read all of them. That is a [full table scan](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_full_table_scan).
 
-These examples use MySQL's InnoDB engine and a `people` table ordered by its [primary key](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_primary_key), `id`. To find every person named Zoe without an index on `name`, the database checks every row. This is a [full table scan](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_full_table_scan).
+A [secondary index](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html) on `name` is a smaller list, sorted by name, which holds each person's name and ID. MySQL finds Zoe in the index, gets ID 9, and looks up that ID in the table.
 
-<IndexingPrimerDemo lesson="scan" />
+<Search />
 
-InnoDB's indexes use a [B-tree structure](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_b_tree) made of [pages](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_page). Keys in the upper pages route a lookup to one leaf page. For `id = 9`, the database skips the other leaf pages.
+Both are [B-trees](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_b_tree). The page at the top says where the other pages start, so MySQL opens only the one it needs. If a query asks for nothing but `name` and `id`, it can stop at the index, which is then called a [covering index](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_covering_index).
 
-<IndexingPrimerDemo lesson="tree" />
+Indexes aren't free. They take up space, and every insert has to add an entry to each of them.
 
-## Secondary indexes
+## Choosing an index
 
-InnoDB stores full rows in the leaves of its [primary index](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_clustered_index). A [secondary index](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html) on `name` stores names alongside primary keys, such as `Zoe → 9`. To fetch Zoe's full row, the database looks up Zoe in the name index to get ID 9, then looks up that ID in the primary index.
-
-<IndexingPrimerDemo lesson="secondary" />
-
-A query that needs only `name` and `id` can skip the second lookup, because the name index already contains both. For that query, it is a [covering index](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_covering_index).
-
-<IndexingPrimerDemo lesson="cover" />
-
-## Composite indexes
-
-A [composite index](https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html) on `(city, name)` sorts entries by city first, then by name within each city. Zoe can appear in several city groups, so a search by name alone does not identify one continuous range of entries.
-
-<IndexingPrimerDemo lesson="compound" />
-
-## Paying for faster reads
-
-An insert adds an entry to the primary index and every secondary index. Each additional index uses storage and adds work to writes.
-
-<IndexingPrimerDemo lesson="writes" />
-
-## Comparing access paths
-
-[This Rust example](https://github.com/wcygan/examples/blob/3205ebd3742799518de1e3c616fe218d9c90d5dd/crates/conceptual-database/examples/index_strategies.rs#L27-L87) loads one million generated orders into memory and compares five ways to answer the same query:
+[This Rust example](https://github.com/wcygan/examples/blob/3205ebd3742799518de1e3c616fe218d9c90d5dd/crates/conceptual-database/examples/index_strategies.rs#L27-L87) makes one million orders and answers the same query with different indexes:
 
 ```sql
 SELECT * FROM orders
@@ -49,14 +29,18 @@ WHERE product_id = 7
   AND state = 'cancelled';
 ```
 
-Every access path returns the same 24 orders, but reads different numbers of index entries and rows:
+There are 24 matching orders. This is how many rows each index has to read to find them:
 
-| Access path                             | Index entries read | Rows fetched |
-| --------------------------------------- | -----------------: | -----------: |
-| Full scan                               |                  0 |    1,000,000 |
-| State index, then filter by product     |             20,087 |       20,087 |
-| Product index, then filter by state     |                886 |          886 |
-| Intersect the product and state indexes |             20,962 |           24 |
-| Composite product/state index           |                 24 |           24 |
+<RowsRead />
 
-An index needs to skip enough work to help. Change the state to `'shipped'`, which matches 90% of the orders, and the state index takes longer than the full scan.
+An index on [both columns](https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html) goes straight to the 24. An index has to skip enough rows to be worth it, though. Change the state to `'shipped'`, which matches 90% of the orders, and the index on state is slower than reading everything.
+
+<Sources
+  items={[
+    {
+      title: "How MySQL Uses Indexes",
+      href: "https://dev.mysql.com/doc/refman/8.4/en/mysql-indexes.html",
+      from: "MySQL documentation",
+    },
+  ]}
+/>

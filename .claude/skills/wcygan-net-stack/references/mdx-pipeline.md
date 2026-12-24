@@ -10,7 +10,7 @@ Blog posts are `.mdx` files in `src/posts/` compiled at build time by `@mdx-js/r
 .mdx file
   → remark-frontmatter (parses YAML block)
   → remark-mdx-frontmatter (exports as `frontmatter`)
-  → @shikijs/rehype (syntax highlighting with github-light theme)
+  → @shikijs/rehype (syntax highlighting with the Idle Toes theme)
   → custom rehype plugin (external links → target="_blank")
   → @mdx-js/rollup (compiles to React component)
 ```
@@ -23,7 +23,8 @@ Configured in `vite.config.ts` as the first plugin (must run before React).
 ---
 title: My Post Title
 date: January 1, 2026
-description: A short description for SEO and listings
+description: At most eight words for listings
+idea: The one thing to remember, shown below the title.
 tags: [Tag1, Tag2, Tag3]
 ---
 
@@ -32,30 +33,20 @@ Regular markdown content here. Links, **bold**, _italic_, etc.
 ## Code blocks get Shiki highlighting
 
 ```bash
-echo "highlighted with github-light theme"
+echo "highlighted while the site is built"
 ```
 ````
 
 ## React components work inline
 
-Diagrams embed a static SVG (built from `src/diagrams/<slug>/<name>.mmd` via `deno task render:diagrams`):
+A drawing is a component in `src/posts/<slug>.tsx`, made with Pieces
+(`src/pieces/README.md`):
 
 ```mdx
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/post-slug/name.svg"
-      alt="Description."
-      width={400}
-      height={300}
-    />
-  </div>
-  <figcaption>Caption.</figcaption>
-</figure>
-```
+import { Multiply } from "./fanout";
 
-````
+<Multiply />
+```
 
 ## Frontmatter Access
 
@@ -64,13 +55,15 @@ The `remark-mdx-frontmatter` plugin exports frontmatter as a named export:
 ```ts
 // After MDX compilation, each .mdx module has:
 export const frontmatter = {
-  title: 'My Post Title',
-  date: 'January 1, 2026',
-  description: '...',
-  tags: ['Tag1', 'Tag2'],
+  title: "My Post Title",
+  date: "January 1, 2026",
+  description: "...",
+  tags: ["Tag1", "Tag2"],
+};
+export default function MDXContent() {
+  /* ... */
 }
-export default function MDXContent() { /* ... */ }
-````
+```
 
 **Note**: This is `frontmatter`, not `metadata` (the old MDsveX convention).
 
@@ -109,19 +102,19 @@ useEffect(() => {
 
 Configured via `@shikijs/rehype` in the MDX rehype plugins:
 
-- **Theme**: `github-light` (matches the site's light design)
+- **Theme**: Idle Toes, in `src/lib/syntax/idle-toes-theme.ts`
 - **Languages**: javascript, typescript, json, bash, markdown, html, css, rust, go, java, python, diff, yaml
-- **Transformers**: Line numbers via `data-line` attribute
-- **CSS**: Styling in `src/styles/app.css` under `.shiki` rules (background, line numbers, copy button)
+- **Transformers**: `followLines()` marks the lines whose numbers follow the language, as in `sql {3}`. Another adds the copy button
+- **CSS**: Styling in `src/pieces/pieces.css` under `.pieces-post pre`
 
 To add a new language, add it to the `langs` array in `vite.config.ts`.
 
 ## Adding a New Blog Post
 
 1. Create `src/posts/my-new-post.mdx` with frontmatter
-2. It automatically appears on `/` and `/posts` (glob import picks it up)
+2. It automatically appears on `/writing`, in the feed and in the sitemap
 3. Accessible at `/my-new-post` (slug from filename)
-4. Update `public/rss.xml` manually if you want it in the RSS feed
+4. The `new-post` skill has a template
 
 ## Gotcha: Bare URLs Are Not Autolinked
 
@@ -149,5 +142,5 @@ If many bare URLs need linking across posts, adding `remark-gfm` to `remarkPlugi
 - `src/lib/services/blog.ts` — Post discovery and metadata
 - `src/routes/$slug.tsx` — Dynamic post rendering
 - `src/posts/*.mdx` — Blog content
-- `src/styles/app.css` — Code block styling (`.shiki` section)
+- `src/pieces/pieces.css` — Styling of posts and code blocks
 - `src/lib/types.ts` — `PostMetadata`, `Post` interfaces

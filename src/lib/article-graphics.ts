@@ -121,6 +121,14 @@ function graphicLabel(figure: HTMLElement, index: number): string {
     return visualLabel;
   }
 
+  // A picture that can change reads its words out instead of holding them.
+  const spokenText = normalizedText(
+    figure.querySelector("[aria-live]")?.textContent,
+  );
+  if (spokenText) {
+    return spokenText;
+  }
+
   const caption = normalizedText(
     figure.querySelector("figcaption")?.textContent,
   );

@@ -1,9 +1,13 @@
 ---
 name: wcygan-demo-migrations
-description: Migrate legacy wcygan.net article demos and explanatory animations from the retired light, dashboard-like, or perpetually looping design system into the current article-native editorial system. Use when modernizing Canvas, SVG, DOM, ASCII, or map demos; replacing looping timelines with finite replayable models; restyling old demo shells; consolidating their app.css sections; auditing which mounted demos still need migration; or bringing article-graphic metadata, accessibility, responsive layout, reduced motion, tests, and rendered verification up to the current repository contract.
+description: Modernize the older wcygan.net demos in src/components and src/demos that no post shows. A figure for a post is drawn again with Pieces instead (src/pieces/README.md). Use when modernizing Canvas, SVG, DOM, ASCII, or map demos; replacing looping timelines with finite replayable models; restyling old demo shells; consolidating their stylesheet sections; or bringing article-graphic metadata, accessibility, responsive layout, reduced motion, tests, and rendered verification up to the current repository contract.
 ---
 
 # wcygan.net Demo Migrations
+
+> Every post is drawn with Pieces: see `src/pieces/README.md`. To bring an older
+> demo into a post, draw its one lesson again with Pieces. What follows is only for
+> work on the older demos themselves.
 
 Migrate one mounted article explanation at a time without changing what it
 teaches. Preserve the owning prose and causal invariant, then replace only the
@@ -21,7 +25,7 @@ repository differ.
    unrelated work and define the files the migration may own.
 2. Read the MDX import plus the prose immediately before and after the demo.
 3. Read the component and its complete backing model, engine, renderer,
-   viewport, tests, and canonical `src/styles/app.css` section.
+   viewport, tests, and its section of `src/styles/draft-figures.css`.
 4. Render the current route before editing. Capture the first frame, a decisive
    middle frame, final or reset behavior, both required viewports, and reduced
    motion. Treat this as behavioral evidence, not a visual target.

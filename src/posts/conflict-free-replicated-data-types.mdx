@@ -2,48 +2,21 @@
 title: Conflict-Free Replicated Data Types
 date: "2026-09-20T12:00:00-05:00"
 description: Independent updates that converge without coordination
+idea: Keep the larger number in each place, and every copy agrees.
 relatedReading: Database Internals
 tags: [Distributed Systems]
 ---
 
-import { GrowOnlyCounterDemo } from "~/components/GrowOnlyCounterDemo";
-import { DatabaseInternalsReference } from "~/components/DatabaseInternalsReference";
-import {
-  GrowOnlyCounterDeliveryOrderEquation,
-  GrowOnlyCounterMergeEquation,
-} from "~/demos/grow-only-counter/MergeEquation";
-import {
-  NodeLetter,
-  VectorNotation,
-} from "~/demos/grow-only-counter/VectorNotation";
+import { Sources } from "~/pieces";
+import { databaseInternals } from "~/lib/database-internals";
+import { Merge } from "./conflict-free-replicated-data-types";
 
-<DatabaseInternalsReference
-  chapters={[
-    {
-      number: 11,
-      concept: "Causal consistency, strong eventual consistency, and CRDTs",
-    },
-  ]}
-/>
+[Conflict-free replicated data types (CRDTs)](https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type) let copies of shared data accept updates independently. Once every copy has received the same updates, they agree.
 
-[Conflict-free replicated data types (CRDTs)](https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type) let copies of shared data accept updates independently. Once every copy receives the same updates, they agree.
+A grow-only counter, or [G-Counter](<https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type#G-Counter_(Grow-only_Counter)>), is a simple example. Each copy keeps one number per machine, and a machine only ever adds to its own. The total is their sum.
 
-A grow-only counter, or [G-Counter](<https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type#G-Counter_(Grow-only_Counter)>), is a simple example. Each node stores a vector with one position per node: <span className="gc-vector">[<NodeLetter index={0} />, <NodeLetter index={1} />]</span>.
+<Merge />
 
-Each node increments only its own position, and adding the entries gives the total. Nodes share their vectors; when one arrives, the receiver keeps the larger number in each position. Since those counts only grow, a G-Counter cannot decrement or remove an increment. Those operations need a different CRDT design, such as a PN-Counter.
+The order of the merges doesn't matter, and merging the same copy twice changes nothing, because the larger number stays the larger number. The price is that this counter can only go up. Counting down needs another design, such as a PN-Counter.
 
-<GrowOnlyCounterDemo />
-
-## How the merge operation works
-
-A and B each increment once, producing <VectorNotation value={[1, 0]} /> and <VectorNotation value={[0, 1]} />. The merge keeps the larger number in each position, so their combined state is <VectorNotation value={[1, 1]} />.
-
-<GrowOnlyCounterMergeEquation />
-
-## Why delivery order does not matter
-
-Each merge keeps the larger count in every position.
-
-<GrowOnlyCounterDeliveryOrderEquation />
-
-Duplicates do not change the result: merging <VectorNotation value={[1, 1]} /> with <VectorNotation value={[1, 0]} /> still gives <VectorNotation value={[1, 1]} />.
+<Sources items={[databaseInternals(11)]} />

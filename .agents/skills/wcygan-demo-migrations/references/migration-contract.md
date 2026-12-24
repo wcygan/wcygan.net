@@ -126,7 +126,7 @@ src/components/ExampleDemo.tsx
 src/demos/example/model.ts
 src/demos/example/model.test.ts
 src/demos/example/component.test.tsx  # when lifecycle behavior needs coverage
-src/styles/app.css                    # one canonical section
+src/styles/draft-figures.css          # one canonical section
 ```
 
 Add `engine.ts`, `render-canvas.ts`, or `viewport.ts` only when the retained

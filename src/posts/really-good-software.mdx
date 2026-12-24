@@ -2,224 +2,84 @@
 title: Really Good Software
 date: November 1, 2025
 description: Power tools I rely on
+idea: Eleven tools I rely on, and one I'm still watching.
 tags: [Programming, CLI, Productivity]
 ---
 
-import { SoftwareIconGrid } from "~/components/SoftwareIconGrid";
+import { Software, Tool } from "~/components/Software";
 
-<SoftwareIconGrid />
+<Software>
 
-## Ghostty
+<Tool name="Ghostty" icon="ghostty.png" href="https://github.com/ghostty-org/ghostty">
 
-[https://github.com/ghostty-org/ghostty](https://github.com/ghostty-org/ghostty)
+The best terminal I've used. It replaced iTerm and Warp for me.
 
-<aside class="pull-quote">
-  <p>
-    Ghostty is a terminal emulator that differentiates itself by being fast,
-    feature-rich, and native.
-  </p>
-</aside>
+</Tool>
 
-This is the best terminal I've used; it's replaced iTerm and Warp for me.
+<Tool name="Zed" icon="zed.svg" href="https://github.com/zed-industries/zed">
 
-## Zed
+A fast code editor. Its team also made a really nice contribution to the Rust ecosystem with [gpui](https://www.gpui.rs/)!
 
-[https://github.com/zed-industries/zed](https://github.com/zed-industries/zed)
+</Tool>
 
-<aside class="pull-quote">
-  <p>
-    Zed is a high-performance, multiplayer code editor from the creators of Atom
-    and Tree-sitter.
-  </p>
-</aside>
+<Tool name="fish" icon="fish.png" href="https://github.com/fish-shell/fish-shell">
 
-They also made a really nice contribution to the Rust ecosystem with [gpui](https://www.gpui.rs/)!
+A shell. I really like its [tab completion](https://fishshell.com/docs/current/interactive.html#tab-completion) and [syntax highlighting](https://fishshell.com/docs/current/tutorial.html#syntax-highlighting).
 
-## Fish
+</Tool>
 
-[https://github.com/fish-shell/fish-shell](https://github.com/fish-shell/fish-shell)
+<Tool name="LazyGit" icon="lazygit.svg" href="https://github.com/jesseduffield/lazygit">
 
-<aside class="pull-quote">
-  <p>
-    fish is a smart and user-friendly command line shell for macOS, Linux, and
-    the rest of the family. fish includes features like syntax highlighting,
-    autosuggest-as-you-type, and fancy tab completions that just work, with no
-    configuration required.
-  </p>
-</aside>
+Working on stacked PRs was a pain before this. It took away ~80% of the keystrokes!
 
-I really like the [tab completion](https://fishshell.com/docs/current/interactive.html#tab-completion) and [syntax highlighting](https://fishshell.com/docs/current/tutorial.html#syntax-highlighting)
+</Tool>
 
-## LazyGit
+<Tool name="RipGrep" icon="ripgrep.svg" href="https://github.com/BurntSushi/ripgrep">
 
-[https://github.com/jesseduffield/lazygit](https://github.com/jesseduffield/lazygit)
+Searches for patterns in files. Really nice for going through logs.
 
-<aside class="pull-quote">
-  <p>simple terminal UI for git commands</p>
-</aside>
+</Tool>
 
-Before LazyGit, working on stacked PRs was a pain...
+<Tool name="fzf" icon="fzf.png" href="https://github.com/junegunn/fzf">
 
-```bash
-git checkout main
-git pull --rebase
-git checkout wcygan/branch-one
-git merge main
-git checkout wcygan/branch-two
-git merge wcygan/branch-one
-git checkout wcygan/branch-three
-git merge wcygan/branch-two
-...
-```
+I fuzzy-search my `history` with it, which makes it really easy to find an old command.
 
-After LazyGit, the amount of keystrokes that I needed to achieve this went down by ~80%!
+</Tool>
 
-## RipGrep
+<Tool name="fd" icon="fd.png" href="https://github.com/sharkdp/fd">
 
-[https://github.com/BurntSushi/ripgrep](https://github.com/BurntSushi/ripgrep)
+Finds files on your computer. `fd json` is all you type.
 
-<aside class="pull-quote">
-  <p>
-    ripgrep recursively searches directories for a regex pattern while
-    respecting your gitignore
-  </p>
-</aside>
+</Tool>
 
-```bash
-→ rg 'rpc'
-pnpm-lock.yaml
-1468:  '@rollup/rollup-linux-powerpc64le-gnu@4.42.0':
-5525:  vscode-jsonrpc@8.2.0:
-6382:  '@rollup/rollup-linux-powerpc64le-gnu@4.42.0':
-8399:      '@rollup/rollup-linux-powerpc64le-gnu': 4.42.0
-8940:  vscode-jsonrpc@8.2.0: {}
-8944:      vscode-jsonrpc: 8.2.0
-```
+<Tool name="jq" icon="jq.svg" href="https://github.com/jqlang/jq">
 
-Search for patterns in files. Really nice for searching through logs.
+Makes your JSON pretty, and picks out the part you want.
 
-## fzf
+</Tool>
 
-[https://github.com/junegunn/fzf](https://github.com/junegunn/fzf)
+<Tool name="Starship" icon="starship.svg" href="https://github.com/starship/starship">
 
-<aside class="pull-quote">
-  <p>fzf is a general-purpose command-line fuzzy finder.</p>
-</aside>
+My prompt. You can customize it in very dynamic ways too, if that's what you want.
 
-I use this to fuzzy-search my `history`. It's similar to doing this:
+</Tool>
 
-```bash
-history | nl | fzf
-```
+<Tool name="uv" icon="uv.svg" href="https://docs.astral.sh/uv/">
 
-This makes it really easy to find commands you did in the past.
+My de facto scripting platform. A single `.py` file can [declare its own dependencies](https://docs.astral.sh/uv/guides/scripts/), and `uv run` takes care of the rest.
 
-## fd
+</Tool>
 
-[https://github.com/sharkdp/fd](https://github.com/sharkdp/fd)
+<Tool name="just" icon="just.png" href="https://github.com/casey/just">
 
-<aside class="pull-quote">
-  <p>
-    fd is a program to find entries in your filesystem. It is a simple, fast and
-    user-friendly alternative to find.
-  </p>
-</aside>
+Runs a project's commands, similar to `make`: `just up`, `just test`.
 
-Find files on your computer
+</Tool>
 
-```bash
-→ fd json
-deno.json
-package.json
-tsconfig.json
-```
-
-## jq
-
-[https://github.com/jqlang/jq](https://github.com/jqlang/jq)
-
-<aside class="pull-quote">
-  <p>jq is a command-line JSON processor.</p>
-</aside>
-
-Make your json pretty and run commands on it.
-
-```bash
-→ cat deno.json | jq 'keys'
-[
-  "imports",
-  "tasks"
-]
-
-→ cat deno.json | jq '.tasks'
-{
-  "fix-mermaid": "deno run --allow-read --allow-write scripts/fix-mermaid-formatting.ts"
-}
-```
-
-## Starship
-
-[https://github.com/starship/starship](https://github.com/starship/starship)
-
-<aside class="pull-quote">
-  <p>
-    The minimal, blazing-fast, and infinitely customizable prompt for any shell!
-  </p>
-</aside>
-
-My prompt:
-
-```bash
-wcygan@foobar wcygan.net on main
-→
-```
-
-You can customize it in very dynamic ways too, if that's what you want.
-
-## uv
-
-[https://docs.astral.sh/uv/](https://docs.astral.sh/uv/)
-
-<aside class="pull-quote">
-  <p>An extremely fast Python package and project manager, written in Rust.</p>
-</aside>
-
-`uv` has become my de facto scripting platform. With [PEP 723 inline script metadata](https://docs.astral.sh/uv/guides/scripts/), a single `.py` file can declare its own dependencies and `uv run` will resolve them into an ephemeral environment before executing.
-
-```python
-# /// script
-# requires-python = ">=3.12"
-# dependencies = ["httpx"]
-# ///
-import httpx
-print(httpx.get("https://example.com").status_code)
-```
-
-```bash
-→ uv run script.py
-200
-```
-
-## just
-
-[https://github.com/casey/just](https://github.com/casey/just)
-
-<aside class="pull-quote">
-  <p>just is a handy way to save and run project-specific commands.</p>
-</aside>
-
-I use `just` for task orchestration across my projects (similar to `make`). For example, I would have commands like `just up`, `just down`, `just test`, etc...
-
-## jj (experimental)
-
-[https://github.com/jj-vcs/jj](https://github.com/jj-vcs/jj)
-
-<aside class="pull-quote">
-  <p>
-    Jujutsu is a powerful version control system for software projects. You use
-    it to get a copy of your code, track changes to the code, and finally
-    publish those changes for others to see and use.
-  </p>
-</aside>
+<Tool name="jj" icon="jj.svg" href="https://github.com/jj-vcs/jj">
 
 Seems like a nice successor to git. But I don't think there is a TUI as nice as LazyGit yet, so I stay on git.
+
+</Tool>
+
+</Software>

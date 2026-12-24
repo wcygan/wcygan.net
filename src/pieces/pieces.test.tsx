@@ -1,10 +1,14 @@
+/** @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as offered from ".";
 import {
   Button,
   Chip,
   Choice,
-  Contents,
   database,
   field,
   follow,
@@ -12,34 +16,53 @@ import {
   link,
   list,
   machine,
-  Moments,
   note,
   Picture,
   reach,
   record,
   row,
+  sidesAt,
   Slider,
   Switch,
   union,
   type Piece,
   type Scene,
 } from ".";
+import * as code from "./code";
 import { draw, fit } from "./draw";
-import {
-  MachinesDown,
-  SendRequest,
-  ShardKey,
-  Timeout,
-} from "./examples/what-if";
 import { between, lasts } from "./motion";
 import { on } from "./scene";
 import { textWidth } from "./text";
 
+const file = (name: string) =>
+  readFileSync(`${import.meta.dirname}/${name}`, "utf8");
 const flat = { view: "flat", width: 644, unit: 44 } as const;
 const drawn = (scene: Scene, view: "flat" | "tilted" = "flat") =>
   fit([scene], { view, key: "t" }).drawings[0]!.svg;
 const pieces = (scene: Scene) =>
   on(flat, scene).items.filter((i): i is Piece => i.kind === "piece");
+
+describe("the README", () => {
+  const readme = file("README.md");
+  const all = (found: RegExp) =>
+    [...readme.matchAll(found)].map((m) => m.slice(1).find(Boolean)!);
+  it("names only what there is", () => {
+    const names = [
+      // Called, as in `list(…)`, and put on a page, as in `Chip`.
+      ...all(/`<?(?:([a-z]\w*)\(|([A-Z][a-z]\w*)\b(?!\.))/g),
+      ...all(/import \{([^}]+)\} from "~\/pieces"/g).flatMap((names) =>
+        names.split(/,|type/).flatMap((name) => name.trim() || []),
+      ),
+    ];
+    expect(names).toContain("tracks");
+    expect(names).toContain("Sources");
+    const here = new Set(["Scene", ...Object.keys({ ...offered, ...code })]);
+    expect(names.filter((name) => !here.has(name))).toEqual([]);
+    expect(
+      all(/`space\.(\w+)`/g).filter((name) => !(name in offered.space)),
+    ).toEqual([]);
+  });
+});
 
 describe("measuring text without a browser", () => {
   // Widths in Chrome with the fonts the site loads.
@@ -109,6 +132,18 @@ describe("laying out a scene", () => {
       drawn(() => union(machine("A", { id: "a" }), link("a", "b"))),
     ).toThrow('"b"');
   });
+  it("finds both sides of a piece at any height, so a line can end there", () => {
+    const circle = on(flat, () => database("", { w: 2, d: 2, y: 5 }));
+    expect(sidesAt(circle, 5)).toEqual([-1, 1]);
+    expect(sidesAt(circle, 5.6)[1]).toBeCloseTo(0.8);
+    const machineAt = (y: number) =>
+      sidesAt(
+        on(flat, () => machine("A")),
+        y,
+      );
+    expect(machineAt(0)[0]).toBeCloseTo(-machineAt(0)[1]);
+    expect(machineAt(0.3)[1]).toBeLessThan(machineAt(0.1)[1]);
+  });
 });
 
 describe("drawing", () => {
@@ -177,6 +212,60 @@ describe("moving from one moment to the next", () => {
   });
 });
 
+describe("a control that changes the picture", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** What the picture says, frame by frame, after going from one to the other. */
+  function told(calm: boolean) {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("matchMedia", () => ({ matches: calm }));
+    vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) =>
+      frames.push(f),
+    );
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const says =
+      (text: string): Scene =>
+      () =>
+        note(text, { id: text });
+    const [before, after] = [says("zero"), ["one", "two", "three"].map(says)];
+    const host = document.createElement("div");
+    const page = createRoot(host);
+    const show = (scene: Scene | readonly Scene[]) =>
+      act(() =>
+        page.render(
+          <Picture scene={scene} room={[before, ...after]} label="Words.">
+            <Button>Go</Button>
+          </Picture>,
+        ),
+      );
+    show(before);
+    const svg = host.querySelector("svg")!;
+    // jsdom lays nothing out, so say that this size is the one on the page.
+    svg.getClientRects = () => [{}] as unknown as DOMRectList;
+    show(after);
+    const seen: string[] = [];
+    for (let now = 0; ; now += 50) {
+      const words = svg.textContent!;
+      if (seen.at(-1) !== words) seen.push(words);
+      const frame = frames.shift();
+      if (!frame) break;
+      frame(now);
+    }
+    act(() => page.unmount());
+    return seen;
+  }
+
+  it("plays everything that is new, and stays on the last", () => {
+    const seen = told(false);
+    const alone = seen.filter((words) => /^(zero|one|two|three)$/.test(words));
+    expect(alone).toEqual(["zero", "one", "two", "three"]);
+  });
+  it("goes straight to the last for readers who want less movement", () => {
+    expect(told(true)).toEqual(["three"]);
+  });
+});
+
 describe("components", () => {
   const scene: Scene = () => list([1, follow(2)]);
   const none = () => {};
@@ -218,33 +307,6 @@ describe("components", () => {
     });
     expect(sizes[0]).toBe(sizes[1]);
   });
-  it("shows an answer before anything is pressed", () => {
-    const html = renderToStaticMarkup(
-      <>
-        <MachinesDown />
-        <Timeout />
-        <ShardKey />
-        <SendRequest send={async () => 84} />
-      </>,
-    );
-    expect(html).toContain("the write is safe");
-    expect(html).toContain("300 milliseconds after the last heartbeat");
-    expect(html).toContain("one shard of three");
-    expect(html).toContain("Send a request");
-  });
-  it("puts each moment after the sentence that explains it", () => {
-    const html = renderToStaticMarkup(
-      <Moments
-        scenes={[scene, scene]}
-        steps={[
-          { says: "First.", label: "One." },
-          { says: "Then.", label: "Two." },
-        ]}
-      />,
-    );
-    expect(html.indexOf("First.")).toBeLessThan(html.indexOf("One."));
-    expect(html.indexOf("One.")).toBeLessThan(html.indexOf("Then."));
-  });
   it("keeps a working button reachable by keyboard", () => {
     const html = renderToStaticMarkup(<Button working>Checking…</Button>);
     expect(html).toContain('aria-busy="true"');
@@ -270,23 +332,40 @@ describe("components", () => {
     expect(html).toContain("<legend>Down</legend>");
     expect(html).toContain('aria-valuetext="3 of 5"');
   });
-  it("marks the section the reader has reached", () => {
-    const html = renderToStaticMarkup(
-      <Contents
-        items={[
-          { id: "one", title: "One" },
-          { id: "two", title: "Two" },
-        ]}
-        current="two"
-      />,
-    );
-    expect(html.match(/aria-current="location"/g)).toHaveLength(1);
-    expect(html).toMatch(/href="#two" aria-current="location"/);
-  });
   it("gives a chip the outline from the picture, and keeps its text real", () => {
     const html = renderToStaticMarkup(<Chip shape="hexagon">C</Chip>);
     expect(html).toContain('data-paint="machine"');
     expect(html).toMatch(/>C<\/span><svg aria-hidden="true"[^>]*><path /);
+  });
+  it("keeps a comma or a period on the same line as a chip", () => {
+    // Browsers may break a line after any box, so the two are held together.
+    for (const chip of [
+      <Chip key="4">4</Chip>,
+      <Chip key="c" shape="cloud" label="cloud" />,
+    ])
+      expect(renderToStaticMarkup(<p>{chip}, and</p>)).toMatch(
+        /^<p><span class="pieces-inline">.*<\/span>\u2060<\/span>, and<\/p>$/,
+      );
+    const css = file("pieces.css");
+    expect(css).toContain(".pieces-inline {\n  white-space: nowrap;\n}");
+  });
+  it("lines up a value in a table with the numbers above it", () => {
+    // The rule finds a chip by its parents, so it can stop working unnoticed.
+    const [, rule] = file("pieces.css").match(
+      /\/\n([^{}]+)\{[^{}]*margin-inline: -7px;/,
+    )!;
+    document.body.innerHTML = renderToStaticMarkup(
+      <table className="pieces-post">
+        <tbody>
+          <tr>
+            <td data-number>
+              <Chip>20 ms</Chip>
+            </td>
+          </tr>
+        </tbody>
+      </table>,
+    );
+    expect(document.querySelectorAll(rule!)).toHaveLength(1);
   });
   it("widens a chip to hold a long name", () => {
     const wide = (name: string) => {

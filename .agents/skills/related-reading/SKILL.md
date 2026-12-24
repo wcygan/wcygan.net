@@ -13,8 +13,8 @@ reviewed on an article and the homepage.
 
 Related reading has one visual surface and one data surface:
 
-1. The article opens with a shared reference component that owns the resource
-   artwork, title, external links, and chapter/concept links.
+1. The article ends with `Sources` from `~/pieces`, under the heading "Read more".
+   It owns the artwork, title, and external links.
 2. The optional frontmatter value records the relationship for indexing and
    future navigation, but the homepage writing list stays a clean list of posts
    and does not render a mini icon or nested resource link.
@@ -27,7 +27,7 @@ topic.
 
 1. Read `AGENTS.md`, the target post, `src/lib/types.ts`,
    `src/lib/services/post-index.ts`, `src/components/HomeWritingList.tsx`, and
-   the existing shared reference component before editing.
+   `src/lib/database-internals.ts` before editing.
 2. Add an optional `relatedReading` frontmatter value using the exact canonical
    display name, for example:
 
@@ -38,15 +38,12 @@ topic.
    Keep the field optional so ordinary posts remain unassociated. Make sure the
    post index copies it into `Post`; absent metadata should stay absent.
 
-3. Put the shared reference component near the beginning of the article, after
-   imports and before the first explanatory section. For Database Internals, use
-   `DatabaseInternalsReference` and pass the relevant chapter number and the
-   concept the post teaches. Extend the shared registry when adding a chapter
-   rather than duplicating O'Reilly URLs or book-cover markup in MDX.
-4. For a new resource, create a focused shared article component rather than
-   adding resource-specific markup to the homepage writing list. Keep the entire
-   homepage writing row as its only link and do not add a nested resource link
-   or mini card there.
+3. Put `<Sources items={[…]} />` last in the article. For Database Internals, pass
+   `databaseInternals(chapter)` from `~/lib/database-internals`, and add a missing
+   chapter there rather than writing O'Reilly URLs or the cover in MDX.
+4. For another resource, pass its `title`, its `href`, and in `from` who made it.
+   Keep the entire homepage writing row as its only link and do not add a nested
+   resource link or mini card there.
 
 ## Rendering and accessibility
 

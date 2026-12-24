@@ -2,37 +2,31 @@
 title: Change Data Capture
 date: May 16, 2026
 description: Tracing a Postgres update through a CDC pipeline
+idea: The database already writes down every change. Follow that list.
 tags: [Data, Databases, Architecture]
 image: /change-data-capture/trading-floor.webp
 imageAlt: The NYSE trading floor ringed with screens streaming quotes
 imageCaption: "Updates being streamed to a trading floor."
 ---
 
-import { CdcWalKafkaDemo } from "~/components/CdcWalKafkaDemo";
-import { IncrementalEtlFlowDemo } from "~/components/IncrementalEtlFlowDemo";
+import { Readers } from "./change-data-capture";
 
-Someone subscribes to your website, so the application executes this SQL against the database:
+Someone subscribes to your website, so the application runs this:
 
-```sql
+```sql {2}
 UPDATE users
 SET plan = 'pro'
 WHERE id = 42;
 ```
 
-Now your derived data stores (such as [Redis](https://en.wikipedia.org/wiki/Redis) or [OpenSearch](<https://en.wikipedia.org/wiki/OpenSearch_(software)>)) may be out of sync, showing `free` instead of `pro`. [Change Data Capture](https://en.wikipedia.org/wiki/Change_data_capture) ("CDC") reconciles the difference in near-real time by propagating database changes to downstream systems.
+The cache and the search index still say `free`. [Change data capture](https://en.wikipedia.org/wiki/Change_data_capture) brings them up to date. Postgres already records every change in its [write-ahead log](https://www.postgresql.org/docs/current/wal-intro.html). [Debezium](https://debezium.io/documentation/reference/stable/connectors/postgresql.html) reads that log and copies each change into a [Kafka topic](https://kafka.apache.org/intro/), where other programs can read them in order.
 
-Postgres records the committed update in its [write-ahead log](https://www.postgresql.org/docs/current/wal-intro.html). [Debezium](https://debezium.io/documentation/reference/stable/connectors/postgresql.html) reads that log and writes a change record to a [Kafka topic](https://kafka.apache.org/intro/). Downstream systems consume the topic in order and track their position in it, so they never poll the source table.
+<Readers />
 
-<CdcWalKafkaDemo />
+Each reader remembers how far it got. A slow one doesn't hold up the others, and none of them has to keep asking the database what's new.
 
-You can run this pipeline locally with [wcygan/change-data-capture-demo](https://github.com/wcygan/change-data-capture-demo).
+You can run this pipeline yourself with [wcygan/change-data-capture-demo](https://github.com/wcygan/change-data-capture-demo).
 
 ## At LinkedIn
 
-Change Data Capture at LinkedIn is powered by [Brooklin](https://www.linkedin.com/blog/engineering/open-source/brooklin-open-source), which streams database updates with low latency. It isolates applications from the online databases, so they can scale without the risk of bringing down the database.
-
-One use is analytics. Questions such as "What were the top 5 products purchased by English-speaking customers this week?" join tables that are not located in the same database. We answer them from offline data in [HDFS](https://apache.github.io/hadoop/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html#Introduction), away from the online databases that are performing work on behalf of a customer.
-
-The offline datasets start from a snapshot of the database, then stay in sync through change streams with Brooklin, [Kafka](https://kafka.apache.org/), and [Gobblin](https://gobblin.apache.org/docs/). [Opal](https://www.linkedin.com/blog/engineering/data-management/opal-building-a-mutable-dataset-in-data-lake) applies each change to the offline rows.
-
-<IncrementalEtlFlowDemo />
+[Brooklin](https://www.linkedin.com/blog/engineering/open-source/brooklin-open-source) streams changes from our databases. One use is analytics. [Gobblin](https://gobblin.apache.org/docs/) brings the changes to [HDFS](https://apache.github.io/hadoop/hadoop-project-dist/hadoop-hdfs/HdfsDesign.html#Introduction), where [Opal](https://www.linkedin.com/blog/engineering/data-management/opal-building-a-mutable-dataset-in-data-lake) applies them to copies of our tables. A question such as "What were the top 5 products purchased by English-speaking customers this week?" is answered from those copies, away from the databases that serve customers.

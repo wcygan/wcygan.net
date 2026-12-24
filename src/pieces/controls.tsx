@@ -1,5 +1,4 @@
 import { useId, type ComponentProps, type ReactNode } from "react";
-import { Mark } from "./Chip";
 
 /**
  * Controls are pieces you can press, so they are the only things on the page
@@ -141,7 +140,15 @@ export function Slider({
 export function Problem({ children }: { children: ReactNode }) {
   return (
     <p className="pieces-problem" role="alert">
-      <Mark mark="cross" />
+      <svg viewBox="-9 -9 18 18" aria-hidden="true">
+        <path
+          d="M-5.2-5.2 5.2 5.2M5.2-5.2-5.2 5.2"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+        />
+      </svg>
       <span>{children}</span>
     </p>
   );

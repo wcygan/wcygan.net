@@ -5,6 +5,10 @@ description: Run, record, or compare local development first-frame benchmarks fo
 
 # 3D Benchmark Harness
 
+> Posts are drawn with Pieces, which is plain SVG, so no post mounts a
+> `SceneCanvas` and there is nothing to record. This is for anyone who puts one of
+> the older figures back into a post.
+
 Use the shared harness to measure first-frame readiness for the article's
 Three.js demos. The benchmark records the local development scenario; it is not
 a production performance budget or a GPU draw-time profile.

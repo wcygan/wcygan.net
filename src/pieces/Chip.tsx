@@ -1,29 +1,7 @@
 import type { ReactNode } from "react";
-import { markSvg, type Mark as MarkName } from "./marks";
 import { clearOf, shapes, shapeSvg, usual, type Shape } from "./shapes";
 import { textWidth } from "./text";
 import { materials, size, type as type_, type Paint } from "./tokens";
-
-/** A small sign that means the same everywhere. See `marks.ts`. */
-export function Mark({
-  mark,
-  label,
-}: {
-  mark: MarkName;
-  /** Leave it out when the words beside it already say it. */
-  label?: string;
-}) {
-  return (
-    <svg
-      className="pieces-mark"
-      viewBox="-9 -9 18 18"
-      {...(label
-        ? { role: "img", "aria-label": label }
-        : { "aria-hidden": true })}
-      dangerouslySetInnerHTML={{ __html: markSvg(mark, 24, "currentColor") }}
-    />
-  );
-}
 
 /** Every chip is as tall as a square one, so a line of text stays even. */
 const DEEP = size.machine.d;
@@ -91,6 +69,7 @@ type Wordless =
   | "cloud"
   | "coin"
   | "heart"
+  | "house"
   | "lock"
   | "phone"
   | "robot"
@@ -104,7 +83,7 @@ export type ChipProps = {
 } & (
   | {
       /** What kind of thing it is, when that is not a plain square. */
-      shape?: Exclude<Shape, Wordless | "house" | "step-down">;
+      shape?: Exclude<Shape, Wordless>;
       children?: ReactNode;
       /** What it is, when nothing is printed on it. */
       label?: string;
@@ -125,34 +104,38 @@ export function Chip({
 }: ChipProps) {
   const [left, right, above, below] = clearOf(shape).map(em);
   return (
-    <span
-      className="pieces-chip"
-      data-paint={paint}
-      data-shape={shape}
-      data-value={VALUES.includes(shape) || undefined}
-      data-round={round || undefined}
-      data-missing={missing || undefined}
-      data-blank={children === undefined || undefined}
-      {...(label ? { role: "img", "aria-label": label } : {})}
-    >
-      {shape && children !== undefined ? (
-        <span style={{ padding: `${above} ${right} ${below} ${left}` }}>
-          {children}
-        </span>
-      ) : (
-        children
-      )}
-      {shape && (
-        <Outline
-          shape={shape}
-          missing={missing}
-          text={
-            typeof children === "string" || typeof children === "number"
-              ? String(children)
-              : ""
-          }
-        />
-      )}
+    <span className="pieces-inline">
+      <span
+        className="pieces-chip"
+        data-paint={paint}
+        data-shape={shape}
+        data-value={VALUES.includes(shape) || undefined}
+        data-round={round || undefined}
+        data-missing={missing || undefined}
+        data-blank={children === undefined || undefined}
+        {...(label ? { role: "img", "aria-label": label } : {})}
+      >
+        {shape && children !== undefined ? (
+          <span style={{ padding: `${above} ${right} ${below} ${left}` }}>
+            {children}
+          </span>
+        ) : (
+          children
+        )}
+        {shape && (
+          <Outline
+            shape={shape}
+            missing={missing}
+            text={
+              typeof children === "string" || typeof children === "number"
+                ? String(children)
+                : ""
+            }
+          />
+        )}
+      </span>
+      {/* A comma or a period after it stays on the same line. */}
+      {"\u2060"}
     </span>
   );
 }

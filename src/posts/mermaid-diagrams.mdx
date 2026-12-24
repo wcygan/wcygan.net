@@ -2,177 +2,44 @@
 title: Mermaid Diagrams
 date: June 25, 2025
 description: Embedding Mermaid diagrams on the web
+idea: Write a diagram as text, and ship it as a plain picture.
 tags: [Mermaid, Visualization, Diagrams]
 ---
 
-[Mermaid.js](https://mermaid.js.org/) renders the diagrams on this blog. The
-source lives in `.mmd` files and is compiled to static SVG at build time, so
-each diagram ships as a plain image with no client-side JavaScript.
-
-## Temperature by Day of Week
-
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/mermaid-diagrams/temperature.svg"
-      alt="Bar-and-line chart of high and low temperatures across a week, with bars for daily highs and a line for daily lows."
-      width={700}
-      height={500}
-    />
-  </div>
-</figure>
-
-## More Examples
-
-### Flow Chart
-
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/mermaid-diagrams/flow-chart.svg"
-      alt="Flowchart of a CI/CD pipeline: a developer push enters the CI pipeline; passing tests build a Docker image, push to a registry, deploy to Kubernetes, and update the service, while failing tests notify the developer."
-      width={496.234375}
-      height={712.296875}
-    />
-  </div>
-</figure>
-
-### Sequence Diagram
-
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/mermaid-diagrams/sequence.svg"
-      alt="Sequence diagram of an OAuth2 authentication flow between a user, client app, authorization server, and resource server, ending with the client displaying protected data to the user."
-      width={888}
-      height={783}
-    />
-  </div>
-</figure>
-
-### State Diagram
-
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/mermaid-diagrams/state.svg"
-      alt="State diagram for order processing: orders move from Pending to Processing or Cancelled, then to Shipped or Refunded, and Shipped orders become Delivered before the process ends."
-      width={407.2890625}
-      height={496}
-    />
-  </div>
-</figure>
-
-### Task Priority Matrix
-
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/mermaid-diagrams/quadrant.svg"
-      alt="Quadrant chart organizing tasks by effort and impact into quick wins, big bets, fill-ins, and work to reconsider."
-      width={500}
-      height={500}
-    />
-  </div>
-</figure>
-
-### Git Flow
-
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/mermaid-diagrams/git-flow.svg"
-      alt="Git Flow branching diagram: a feature branch off develop merges back into develop, develop merges into main for a v1.0.0 release, followed by a hotfix commit on main."
-      width={538.59375}
-      height={379.90167236328125}
-    />
-  </div>
-</figure>
-
-### Entity Relationship
-
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/mermaid-diagrams/er.svg"
-      alt="Entity relationship diagram of a blog schema: users write many posts, posts have many comments, and posts belong to one category, with fields shown for each entity."
-      width={581.984375}
-      height={844.75}
-    />
-  </div>
-</figure>
-
-### Pie Chart
-
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/mermaid-diagrams/pie.svg"
-      alt="Pie chart of the technology stack: TanStack Start 35 percent, TypeScript 25 percent, Tailwind CSS 20 percent, MDX with Shiki 15 percent, and tooling 5 percent."
-      width={623.40625}
-      height={450}
-    />
-  </div>
-</figure>
-
-## Usage in Markdown
-
-Each diagram is a `.mmd` file under `src/diagrams/<post>/`. For example,
-`src/diagrams/mermaid-diagrams/flow-chart.mmd`:
+[Mermaid](https://mermaid.js.org/) draws diagrams from text. This is all it takes to describe a deployment:
 
 ```text
-flowchart LR
-  Start --> Process --> End
+flowchart TD
+  push[Push] --> tests{Tests pass?}
+  tests -- yes --> deploy[Deploy]
+  tests -- no --> fix[Fix it]
+  fix --> push
 ```
 
-`bun run render:diagrams` compiles every `.mmd` to a matching SVG under
-`public/` using a shared theme, then the post embeds the result as a static
-image:
-
-```html
-<figure class="static-mermaid-figure">
-  <div class="static-mermaid-frame">
-    <img
-      class="static-mermaid-diagram"
-      src="/mermaid-diagrams/flow-chart.svg"
-      alt="A short description of the diagram"
-      width="496"
-      height="712"
-    />
-  </div>
+<figure className="pieces-drawn">
+  <img
+    src="/mermaid-diagrams/flow-chart.svg"
+    alt="A flowchart. A push leads to the question whether the tests pass. Yes leads to deploy. No leads to fix it, and from there back to push."
+    width={237}
+    height={325}
+  />
 </figure>
+
+It also knows [many other kinds](https://mermaid.js.org/intro/), such as who says what to whom:
+
+```text
+sequenceDiagram
+  Browser->>Server: GET /writing
+  Server-->>Browser: 200 OK
 ```
 
-A diagram that needs custom colors can ship a sibling `.mmd`-named `.css` file,
-which the renderer inlines into the SVG so the image stays self-contained.
+<figure className="pieces-drawn">
+  <img
+    src="/mermaid-diagrams/sequence.svg"
+    alt="A sequence diagram. The browser sends GET /writing to the server, and the server answers 200 OK."
+    width={298}
+    height={140}
+  />
+</figure>
 
-## Bonus: Code Blocks with Shiki
-
-Code blocks get syntax highlighting at build time via
-[Shiki](https://shiki.style/).
-
-Bash:
-
-```bash
-k get nodes
-NAME    STATUS   ROLES           AGE   VERSION
-k8s-1   Ready    control-plane   51d   v1.33.1
-k8s-2   Ready    control-plane   51d   v1.33.1
-k8s-3   Ready    control-plane   51d   v1.33.1
-```
-
-Rust:
-
-```rust
-fn main() {
-    println!("Hello, world!");
-}
-```
+The text lives in a `.mmd` file next to the post. [A script](https://github.com/wcygan/wcygan.net/blob/main/scripts/render-diagrams.mjs) opens it in Chrome, runs Mermaid once, and saves the result as an SVG. Your browser only has to load that picture, not Mermaid.

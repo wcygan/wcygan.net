@@ -4,7 +4,6 @@
  */
 :root {
   --pieces-page: #fdfdfc;
-  --pieces-raised: #f7f6f3;
   --pieces-ink: #21201c;
   --pieces-quiet: #63635e;
   --pieces-underline: #bcbbb5;
@@ -19,36 +18,14 @@
   --pieces-machine-side: #12110e;
   --pieces-board: #efede6;
   --pieces-board-edge: #dedad0;
-  --pieces-board-side: #c1bdaf;
   --pieces-follow: #ff7a45;
   --pieces-follow-edge: #d9561d;
-  --pieces-follow-side: #c34300;
-  --pieces-follow-text: #b83f00;
   --pieces-second: #5aa9ff;
   --pieces-second-edge: #2f7fd4;
-  --pieces-second-side: #2174c5;
-  --pieces-second-text: #1c66b0;
-  --pieces-third: #ffc93c;
-  --pieces-third-edge: #b88300;
-  --pieces-third-side: #c79200;
-  --pieces-third-text: #7a5900;
-  --pieces-fourth: #3ecf8e;
-  --pieces-fourth-edge: #00965a;
-  --pieces-fourth-side: #00985b;
-  --pieces-fourth-text: #00764a;
-  --pieces-fifth: #ff8cc6;
-  --pieces-fifth-edge: #cf5c98;
-  --pieces-fifth-side: #c45791;
-  --pieces-fifth-text: #a83c78;
-  --pieces-sixth: #a673ff;
-  --pieces-sixth-edge: #8d58e1;
-  --pieces-sixth-side: #743cc4;
-  --pieces-sixth-text: #743cc4;
 
   --pieces-missing: #d8d3c5;
   --pieces-missing-edge: #8b8982;
-  --pieces-line: #8b8982;
-  --pieces-area: #f5f4f0;
+  --pieces-area: #f1efe8;
   --pieces-code: #2c2b27;
   --pieces-code-follow: #322119;
 
@@ -131,16 +108,17 @@
   align-items: end;
   margin-top: var(--pieces-space-text);
 }
-.pieces-mark {
-  flex: none;
-  display: inline-block;
-  width: 1.1em;
-  height: 1.1em;
-  vertical-align: -0.18em;
+@media (max-width: 639px) {
+  .pieces-controls {
+    gap: 12px;
+  }
 }
 
 /* ---- Pieces in a sentence ---- */
 
+.pieces-inline {
+  white-space: nowrap;
+}
 .pieces-chip {
   --face: var(--pieces-record);
   --edge: var(--pieces-record-edge);
@@ -160,6 +138,7 @@
   font: 500 0.875em/1.3 var(--pieces-mono);
   font-feature-settings: normal;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 /* Its text sits on the line. With nothing printed on it, its middle does. */
 .pieces-chip[data-blank] {
@@ -186,22 +165,6 @@
 .pieces-chip[data-paint="second"] {
   --face: var(--pieces-second);
   --edge: var(--pieces-second-edge);
-}
-.pieces-chip[data-paint="third"] {
-  --face: var(--pieces-third);
-  --edge: var(--pieces-third-edge);
-}
-.pieces-chip[data-paint="fourth"] {
-  --face: var(--pieces-fourth);
-  --edge: var(--pieces-fourth-edge);
-}
-.pieces-chip[data-paint="fifth"] {
-  --face: var(--pieces-fifth);
-  --edge: var(--pieces-fifth-edge);
-}
-.pieces-chip[data-paint="sixth"] {
-  --face: var(--pieces-sixth);
-  --edge: var(--pieces-sixth-edge);
 }
 .pieces-chip[data-missing] {
   --face: transparent;
@@ -450,6 +413,7 @@
 }
 .pieces-slider output {
   grid-area: 1 / 2;
+  justify-self: end;
   color: var(--pieces-ink);
   font: 500 14px/1.4 var(--pieces-mono);
 }
@@ -526,18 +490,18 @@
   box-shadow: none;
 }
 
-.pieces-answer,
 .pieces-problem {
   align-self: center;
   margin: 0 0 5px;
   color: var(--pieces-ink);
   font: 400 15px/1.45 var(--pieces-sans);
-}
-.pieces-problem {
   display: flex;
   gap: 8px;
 }
-.pieces-problem .pieces-mark {
+.pieces-problem > svg {
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
   margin-top: 0.17em;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -555,9 +519,11 @@
   font: 400 16px/1.65 var(--pieces-sans);
   font-feature-settings: "cv01", "ss03";
   font-variant-ligatures: none;
+  overflow-wrap: break-word;
 }
 .pieces-post h1 {
   margin: 0;
+  color: inherit;
   font-size: clamp(1.875rem, 4vw, 2.25rem);
   font-weight: 600;
   line-height: 1.12;
@@ -572,12 +538,16 @@
   font-weight: 500;
   line-height: 1.5;
 }
+/* The way back, after the last line. */
+.pieces-post > nav {
+  margin-top: var(--pieces-space-section);
+}
 /* The one sentence to remember, and the only one larger than the prose. */
 .pieces-idea {
-  margin: var(--pieces-space-block) 0 0;
+  margin: var(--pieces-space-block) 0;
   color: var(--pieces-ink);
   font: 400 20px/1.45 var(--pieces-sans);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 .pieces-post :is(h2, h3, h4, h5) {
   color: inherit;
@@ -617,8 +587,9 @@
 .pieces-post li:not([class])::marker {
   color: var(--pieces-quiet);
 }
-.pieces-post li + li {
-  margin-top: 6px;
+.pieces-post li + li,
+.pieces-post li > :is(ul, ol):not([class]) {
+  margin: 6px 0 0;
 }
 .pieces-post a {
   color: inherit;
@@ -634,30 +605,17 @@
   }
 }
 /* A heading links to itself. That is a convenience, not something to point out. */
-.pieces-post :is(h2, h3, h4, h5) > a {
+.pieces-post :is(h1, h2, h3, h4, h5) > a {
   font-weight: inherit;
   text-decoration-color: transparent;
+}
+.pieces-post :is(h1, h2, h3, h4, h5) {
+  scroll-margin-top: var(--pieces-space-block);
 }
 .pieces-post a:focus-visible {
   outline: 2px solid var(--pieces-focus);
   outline-offset: 2px;
   border-radius: 3px;
-}
-
-/* One picture for each thing that changes. */
-.pieces-post .pieces-moments {
-  margin: var(--pieces-space-picture) 0;
-  padding: 0;
-  list-style: none;
-}
-.pieces-moments > li + li {
-  margin-top: var(--pieces-space-section);
-}
-.pieces-moments > li > p {
-  margin: 0 0 var(--pieces-space-text);
-}
-.pieces-moments .pieces-picture {
-  margin: 0;
 }
 
 /* Words you would type. Values from a picture are chips instead. */
@@ -670,7 +628,7 @@
   font-feature-settings: normal;
 }
 
-/* Code keeps the site's colors, on the same dark as a machine. */
+/* Code has the colors of `idle-toes-theme.ts`, on the same dark as a machine. */
 .pieces-post pre {
   position: relative;
   margin: var(--pieces-space-block) 0;
@@ -687,27 +645,25 @@
   tab-size: 2;
 }
 .pieces-post pre code {
-  /* A column, because the line breaks between the lines are text as well. */
-  display: flex;
-  flex-direction: column;
+  /* A grid, because the line breaks between the lines are text as well. Its one
+     column is as wide as the longest line, so a marked line stays marked when
+     the code is scrolled sideways. */
+  display: grid;
   box-sizing: border-box;
   overflow-x: auto;
   padding: 18px 0;
-  background: none;
   font: inherit;
+}
+/* Text to type into some other program, so show each character as it is typed. */
+.pieces-post pre[data-language="text"] code {
+  font-variant-ligatures: none;
 }
 .pieces-post pre:not(.shiki) code {
   display: block;
   padding-inline: 20px;
 }
-.pieces-post .shiki code::before,
-.pieces-post .shiki .line::before {
-  content: none;
-}
 .pieces-post .shiki .line {
   display: block;
-  width: max-content;
-  min-width: 100%;
   min-height: 1.65em;
   box-sizing: border-box;
   padding: 0 20px;
@@ -739,10 +695,13 @@
 .pieces-post .shiki span:is([style*="#d25252" i], [style*="rgb(210, 82, 82)"]) {
   color: #f07070 !important;
 }
+/* The keyboard scrolls the code, and the ring is around the whole block. */
 .pieces-post pre code:focus-visible {
-  outline: 2px solid #ffffff;
-  outline-offset: -5px;
-  border-radius: var(--pieces-radius-board);
+  outline: none;
+}
+.pieces-post pre:has(code:focus-visible) {
+  outline: 2px solid var(--pieces-focus);
+  outline-offset: 2px;
 }
 /* It covers the end of the first line, which passes behind it. */
 .pieces-post .shiki button[data-copy-label] {
@@ -827,7 +786,10 @@
   white-space: nowrap;
 }
 /* The number inside a chip lines up with the numbers above it. */
-.pieces-post td:is([data-number], [style*="right"]) > .pieces-chip:only-child {
+.pieces-post
+  td:is([data-number], [style*="right"])
+  > .pieces-inline:only-child
+  > .pieces-chip {
   max-width: none;
   margin-inline: -7px;
 }
@@ -877,6 +839,9 @@
 /* A long aside the reader can open: a button that stays down while it is open. */
 .pieces-post details {
   margin: var(--pieces-space-block) 0;
+}
+.pieces-post summary + * {
+  margin-top: var(--pieces-space-text);
 }
 .pieces-post summary {
   box-sizing: border-box;
@@ -939,19 +904,28 @@
   margin-bottom: 0;
 }
 
-.pieces-photo {
+/* Something real, such as a photo or a map. */
+.pieces-post figure:not(.pieces-picture) {
   margin: var(--pieces-space-picture) 0;
 }
-.pieces-photo > :is(img, iframe, div) {
+.pieces-post figure:not(.pieces-picture, .pieces-drawn) > :is(img, iframe) {
   display: block;
   width: 100%;
   height: auto;
+  margin: 0;
   border: 0;
   border-radius: var(--pieces-radius-board);
   outline: 1px solid oklch(0 0 0 / 0.1);
   outline-offset: -1px;
 }
-.pieces-photo figcaption {
+/* Drawn by another program: as large as it was made, and on the page itself. */
+.pieces-post .pieces-drawn > img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+}
+.pieces-post figure:not(.pieces-picture) figcaption {
   margin-top: var(--pieces-space-heading);
   color: var(--pieces-quiet);
   font-size: 14px;
@@ -981,53 +955,6 @@
   line-height: 1.2;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
-}
-
-.pieces-post .pieces-shelf,
-.pieces-shelf {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
-  gap: 28px 12px;
-  margin: var(--pieces-space-picture) 0;
-  padding: 0;
-  list-style: none;
-}
-.pieces-shelf li {
-  margin: 0;
-}
-.pieces-post .pieces-shelf a,
-.pieces-shelf a {
-  color: inherit;
-  font-weight: 500;
-  text-decoration: underline transparent 1px;
-  text-underline-offset: 0.2em;
-  display: grid;
-  justify-items: center;
-  gap: 8px;
-  font-size: 14px;
-  line-height: 1.3;
-  text-align: center;
-}
-@media (hover: hover) {
-  .pieces-post .pieces-shelf a:hover,
-  .pieces-shelf a:hover {
-    text-decoration-color: currentColor;
-  }
-}
-.pieces-shelf a > span {
-  box-sizing: border-box;
-  display: grid;
-  place-items: center;
-  width: 64px;
-  height: 64px;
-  border: 1px solid var(--pieces-record-edge);
-  border-radius: var(--pieces-radius-control);
-  background: var(--pieces-record);
-  box-shadow: var(--pieces-shadow);
-}
-.pieces-shelf :is(img, a svg) {
-  max-width: 40px;
-  max-height: 40px;
 }
 
 .pieces-post .pieces-sources ul {
@@ -1061,47 +988,4 @@
 }
 .pieces-sources li + li {
   margin-top: 12px;
-}
-
-/* Beside the column on a wide page. The piece marks where the reader is. */
-.pieces-contents {
-  color: var(--pieces-quiet);
-  font: 400 14px/1.4 var(--pieces-sans);
-}
-.pieces-contents ol {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.pieces-contents a {
-  position: relative;
-  display: block;
-  padding: 6px 0 6px 20px;
-  color: inherit;
-  text-decoration: none;
-}
-.pieces-contents a[aria-current] {
-  color: var(--pieces-ink);
-  font-weight: 500;
-}
-.pieces-contents a[aria-current]::before {
-  content: "";
-  box-sizing: border-box;
-  position: absolute;
-  inset: 11px auto auto 0;
-  width: 10px;
-  height: 10px;
-  border: 1px solid var(--pieces-follow-edge);
-  border-radius: 50%;
-  background: var(--pieces-follow);
-}
-@media (hover: hover) {
-  .pieces-contents a:hover {
-    color: var(--pieces-ink);
-  }
-}
-.pieces-contents a:focus-visible {
-  outline: 2px solid var(--pieces-focus);
-  outline-offset: 0;
-  border-radius: 3px;
 }

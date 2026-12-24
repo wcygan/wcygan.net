@@ -2,49 +2,35 @@
 title: Multi-Region Data
 date: June 3, 2026
 description: Routing, consistency, and failover across multiple regions
+idea: Send each account to the region that owns it.
 tags: [Data, Databases, Architecture]
 image: /multi-region-data/submarine-cable.webp
 imageAlt: A severed submarine cable on the ocean floor
 imageCaption: "Cables on the ocean floor connect the world digitally."
 ---
 
-import { MultiRegionDataMap } from "~/components/MultiRegionDataMap";
-import { GeoDnsRoutingDemo } from "~/components/GeoDnsRoutingDemo";
-import { HomeRegionRoutingDemo } from "~/components/HomeRegionRoutingDemo";
-import { ReplicationLagDemo } from "~/components/ReplicationLagDemo";
+import { Regions } from "./multi-region-data";
 
 Once upon a time, I had a system design interview at [Adyen](https://www.adyen.com/) and I couldn't clearly articulate the mechanism which routes users between regions.
 
-LinkedIn, where I work, has data centers in three US locations: Ashburn, Virginia; Richardson, Texas; and Hillsboro, Oregon. If Virginia is unavailable, traffic can move to Texas or Oregon.
+LinkedIn, where I work, has data centers in Oregon, Texas and Virginia. There is more than one way to decide which of them should answer a request:
 
-<MultiRegionDataMap />
+<Regions />
 
-## GeoDNS
+## Nearest region
 
-I think the answer they were looking for was a primitive like [GeoDNS](https://en.wikipedia.org/wiki/GeoDNS), which would enable a user in Seattle to usually land near Oregon, a user in New York to usually land near Virginia, etc.
+I think the answer they were looking for was [GeoDNS](https://en.wikipedia.org/wiki/GeoDNS). Everyone asks for the same site, and DNS answers with a region near them. A user in Seattle usually lands in Oregon, and one in New York in Virginia.
 
-GeoDNS works by answering the same hostname with different regional endpoints. The user still asks for the same site, but DNS can return Oregon, Texas, or Virginia depending on where the lookup appears to come from.
+LinkedIn's setup [as of 2017](https://www.linkedin.com/blog/engineering/scalability/trafficshift-load-testing-at-scale) used DNS only to pick a nearby edge location. A proxy there read a signed cookie, which named the user's data center.
 
-<GeoDnsRoutingDemo />
+## Home region
 
-## Sticky sessions
-
-GeoDNS can get a user to a nearby region, but once the user has an active session, later requests should keep landing on the same region. For example, if the user issues writes to Texas, that data may not be replicated to Virginia or Oregon yet, so the user's session should continue in Texas _at least_ until the other regions are updated.
-
-LinkedIn's setup [as of 2017](https://www.linkedin.com/blog/engineering/scalability/trafficshift-load-testing-at-scale) used DNS only to pick an edge location. GeoDNS sent browsers to one of 13 of them, where a proxy read a signed cookie naming the user's data center. If the cookie was missing or expired, or that data center was offline, the proxy asked a routing service where to send the user and set a new cookie.
-
-## Entity routing
-
-Entity routing means choosing a home region for each important business object, like a customer or tenant. A request can enter through any healthy region, but work for that entity is routed back to the region that owns it, especially writes.
+The nearest region may not have the latest data yet. With entity routing, every account has a home region that owns it. A request can arrive anywhere, but work for the account is sent home, especially writes.
 
 LinkedIn uses this for enterprise products, where many people work on the same data. Its [Entity Routing Service](https://www.linkedin.com/blog/engineering/infrastructure/entity-routing-service-ers-load-test-evolution) sends users on the same contract to one data center, so they don't see stale data from a region that is still catching up.
 
-<HomeRegionRoutingDemo />
+## When a region is down
 
-## Failover
+Another region has to take over, but not just any of them. One that is still catching up looks healthy, but it answers with old data.
 
-The 2017 article also explains what happens when a data center has problems. Every member is assigned a primary and a secondary data center. When one is marked offline, its traffic moves to the secondaries. The tool that does this, TrafficShift, has a "big red button."
-
-The risky case is a healthy-looking replica that is still behind: it can answer requests successfully while returning an older account version. In the demo below, Virginia accepts version 19, Texas catches up, Oregon remains on version 18, and failover has to treat Oregon as too stale to serve the account.
-
-<ReplicationLagDemo />
+LinkedIn's 2017 setup gave every member a primary and a secondary data center. When one was marked offline, its traffic moved to the secondaries. The tool that did this, TrafficShift, had a "big red button."

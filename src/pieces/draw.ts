@@ -51,7 +51,6 @@ const escape = (text: string): string =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!,
   );
 const MIDDLE = 'text-anchor="middle" dominant-baseline="central"';
-const START = 'dominant-baseline="central"';
 
 // ---- where the reader stands
 
@@ -290,8 +289,6 @@ const OUT: Readonly<Record<Side, Point>> = {
   top: [0, -1],
   bottom: [0, 1],
 };
-/** Every piece has a border this wide, in pixels. */
-const BORDER = 1;
 /** An arrowhead, in pixels: how far it reaches back from its tip, and to each side. */
 const HEAD = { back: 7, aside: 3.5 };
 /** A line that is not there yet, in pixels: a dash, and the space after it. */
@@ -322,9 +319,9 @@ interface End {
   around: Piece | Area;
 }
 /**
- * Where a line that runs from the middle of a piece crosses the border. The
- * border and the line are drawn on both sides of their middles, so half of each
- * keeps them from overlapping: the tip touches the border and goes no farther.
+ * Where a line that runs from the middle of a piece meets its border. The end of
+ * a line is round and half as long as the line is thick, so that much is left for
+ * it: the tip reaches the middle of the border, and goes no farther.
  */
 function meet(
   end: End,
@@ -339,7 +336,7 @@ function meet(
     end.y - p.y + Math.abs(dx) * aside,
   ];
   const rim = rimOf(p);
-  const touch = (BORDER + l.weight) / 2 / u;
+  const touch = l.weight / 2 / u;
   let far =
     edgeOf(
       rim.map(([ax, ay]) => [ax - x, ay - y] as const),
@@ -378,23 +375,19 @@ const facing = (a: Piece, b: Piece): readonly [exit: Side, enter: Side] => {
       : ["top", "bottom"];
 };
 function route(
-  l: Link,
+  l: Link & Record<"exit" | "enter", Side>,
   a: Piece,
   b: Piece,
   on: readonly (Piece | Area)[],
   u: number,
 ): readonly Point[] {
-  const [exit, enter] = [l.exit ?? facing(a, b)[0], l.enter ?? facing(a, b)[1]];
-  const straight = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-  const away: Point = [(b.x - a.x) / straight, (b.y - a.y) / straight];
-  const [out, into] = l.straight
-    ? [away, [-away[0], -away[1]] as const]
-    : [OUT[exit], OUT[enter]];
+  const { exit, enter } = l;
+  const [out, into] = [OUT[exit], OUT[enter]];
   const edge = (p: Piece, [dx, dy]: Point): Point => [
     p.x + (dx * p.w) / 2,
     p.y + (dy * p.d) / 2,
   ];
-  /** A line that comes from outside a tray or a house ends at that border, and not at one inside it. */
+  /** A line from outside a board or an area ends at that border, and not at one inside it. */
   const end = (p: Piece, other: Point): End => {
     const holders = on.filter(
       (h) =>
@@ -415,7 +408,6 @@ function route(
   const arrive = { aside: l.aside, head: l.arrow };
   let from = meet(first, out, l, u);
   let to = meet(last, into, l, u, arrive);
-  if (l.straight) return [from, to];
 
   const flatExit = OUT[exit][0] !== 0;
   const flatEnter = OUT[enter][0] !== 0;
@@ -424,17 +416,6 @@ function route(
       ? [from, [to[0], from[1]], to]
       : [from, [from[0], to[1]], to];
   const i = flatExit ? 0 : 1;
-  if (exit === enter) {
-    // Out of one side and back into the same side.
-    const reach = l.bend ?? 0.45;
-    const far =
-      OUT[exit][i]! > 0
-        ? Math.max(from[i]!, to[i]!) + reach
-        : Math.min(from[i]!, to[i]!) - reach;
-    return flatExit
-      ? [from, [far, from[1]], [far, to[1]], to]
-      : [from, [from[0], far], [to[0], far], to];
-  }
   // Straight across when the two face each other, level with the smaller one.
   const [near, far] = flatExit ? [a.d / 2, b.d / 2] : [a.w / 2, b.w / 2];
   const off = to[1 - i]! - from[1 - i]!;
@@ -444,7 +425,11 @@ function route(
     else from = meet(first, out, l, u, { aside: off });
   }
   if (Math.abs(from[1 - i]! - to[1 - i]!) < 0.03) return [from, to];
-  const middle = from[i]! + (to[i]! - from[i]!) * (l.bend ?? 0.5);
+  // The corner sits between the start and the back of the head, so that both
+  // ends have room to turn.
+  const gap = to[i]! - from[i]!;
+  const plain = Math.max(0, Math.abs(gap) - (l.arrow ? HEAD.back / u : 0));
+  const middle = from[i]! + Math.sign(gap) * plain * (l.bend ?? 0.5);
   return flatExit
     ? [from, [middle, from[1]], [middle, to[1]], to]
     : [from, [from[0], middle], [to[0], middle], to];
@@ -457,20 +442,24 @@ export function routed(g: Group, u: number): Group {
       i.kind === "piece" && i.id ? [[i.id, i] as const] : [],
     ),
   );
-  // What pieces lie on. A map lies under everything, and nobody arrives at its border.
+  // A person has a head as well. Lines join it from above, and the body from anywhere else.
+  const bodyOf = (id: string) => byId.get(`${id}-body`) ?? byId.get(id);
+  // What pieces lie on.
   const on = g.items.filter(
-    (i): i is Piece | Area =>
-      i.kind === "area" || (i.kind === "piece" && !i.under && !i.bare),
+    (i): i is Piece | Area => i.kind === "area" || i.kind === "piece",
   );
   return {
     ...g,
     items: g.items.map((l) => {
       if (l.kind !== "link" || !l.from || !l.to) return l;
-      const a = byId.get(l.from);
-      const b = byId.get(l.to);
+      const [a, b] = [bodyOf(l.from), bodyOf(l.to)];
       if (!a || !b)
         throw new Error(`No piece called "${a ? l.to : l.from}" to link to`);
-      return { ...l, points: route(l, a, b, on, u) };
+      const [out, into] = facing(a, b);
+      const way = { ...l, exit: l.exit ?? out, enter: l.enter ?? into };
+      const from = way.exit === "top" ? byId.get(l.from)! : a;
+      const to = way.enter === "top" ? byId.get(l.to)! : b;
+      return { ...l, points: route(way, from, to, on, u) };
     }),
   };
 }
@@ -609,8 +598,7 @@ export function draw(scene: Group, o: DrawOptions): Drawing {
     return { id, x, y };
   };
   /** A shadow under a pixel long would only blur the edge. */
-  const casts = (p: Piece) =>
-    !p.missing && !p.clear && !p.bare && p.h * u > 1.2;
+  const casts = (p: Piece) => !p.missing && !p.clear && p.h * u > 1.2;
   const shade = (list: readonly Piece[], from = 0) => {
     const dark = list.filter(casts);
     if (!dark.length) return "";
@@ -680,8 +668,9 @@ export function draw(scene: Group, o: DrawOptions): Drawing {
     });
   // -- what is printed on it
   const print = (p: Piece): string => {
+    if (!p.text) return "";
     const color = p.missing ? page.quiet : materialOf(p).print;
-    const [w, d] = [p.w * u, p.d * u];
+    const w = p.w * u;
     const family = p.name ? "" : ' class="value"';
     const [left, right, above, below] = clearOf(p.shape).map((v) => v * u) as [
       number,
@@ -689,37 +678,8 @@ export function draw(scene: Group, o: DrawOptions): Drawing {
       number,
       number,
     ];
-    const write = (
-      text: string,
-      x: number,
-      room: number,
-      { y = 0, place = MIDDLE } = {},
-    ) =>
-      text &&
-      `<text x="${n(x)}" y="${n(y)}" ${place} font-size="${printSize(text, room, p.name)}" font-weight="${p.name ? 600 : 500}"${family} fill="${color}">${escape(text)}</text>`;
-    let inside = "";
-    if (p.cells?.length) {
-      let x = -w / 2;
-      const total = p.cells.reduce((sum, c) => sum + c.w, 0) || 1;
-      p.cells.forEach((c, i) => {
-        const room = (c.w / total) * w;
-        if (i)
-          inside += `<path d="M${n(x)} ${n(-d / 2)}V${n(d / 2)}" stroke="${color}" stroke-opacity=".16" ${dent}/>`;
-        inside += c.start
-          ? write(c.text, x + 8, room, { place: START })
-          : write(c.text, x + room / 2, room);
-        x += room;
-      });
-    }
-    if (p.bare)
-      inside += `<path d="M${n(-w / 2)} ${n(-d / 2)}H${n(w / 2)}" stroke="${color}" stroke-opacity=".16" ${dent}/>`;
-    if (p.text)
-      inside += write(p.text, (left - right) / 2, w - left - right, {
-        y: (above - below) / 2,
-      });
-    return (
-      inside && `<g transform="${cam.plane(p.x, p.y, p.z + p.h)}">${inside}</g>`
-    );
+    const inside = `<text x="${n((left - right) / 2)}" y="${n((above - below) / 2)}" ${MIDDLE} font-size="${printSize(p.text, w - left - right, p.name)}" font-weight="${p.name ? 600 : 500}"${family} fill="${color}">${escape(p.text)}</text>`;
+    return `<g transform="${cam.plane(p.x, p.y, p.z + p.h)}">${inside}</g>`;
   };
 
   /** Only an outline: dashed around an empty place, and solid around glass. */
@@ -744,9 +704,8 @@ export function draw(scene: Group, o: DrawOptions): Drawing {
     return walls.join("") + top;
   };
 
-  /** Pieces rest on a board, and on a page. */
-  const holds = (p: Piece) =>
-    !p.points && (p.paint === "board" || p.shape === "sheet");
+  /** Pieces rest on a board. */
+  const holds = (p: Piece) => p.paint === "board";
   /** What rests on one casts its shadow there. */
   const resting = (board: Piece): readonly Piece[] =>
     pieces.filter(
@@ -759,7 +718,6 @@ export function draw(scene: Group, o: DrawOptions): Drawing {
   const whole = (p: Piece): string => {
     if (p.missing || p.clear)
       return `<g${fade(p.opacity)}>${empty(p)}${print(p)}</g>`;
-    if (p.bare) return `<g${fade(p.opacity)}>${print(p)}</g>`;
     let under = "";
     if (holds(p)) {
       const shadows = shade(resting(p), p.z + p.h);
@@ -778,13 +736,7 @@ export function draw(scene: Group, o: DrawOptions): Drawing {
 
   /** Nothing but its shape, so its neighbors can be drawn with it. */
   const plain = (p: Piece) =>
-    !p.missing &&
-    !p.clear &&
-    !p.bare &&
-    p.opacity === 1 &&
-    !holds(p) &&
-    !p.text &&
-    !p.cells?.length;
+    !p.missing && !p.clear && p.opacity === 1 && !holds(p) && !p.text;
   const all = (list: readonly Piece[]): string => {
     let out = "";
     let waiting: Use[] = [];
@@ -864,34 +816,6 @@ export function draw(scene: Group, o: DrawOptions): Drawing {
     const plane = cam.flat ? "" : ` transform="${cam.plane(0, 0)}"`;
     return `<g${plane}${fade(l.opacity)}><path d="${d}" fill="none" ${stroke}${dashes}/>${head}</g>`;
   };
-  /** The words on a link sit beside its longest stretch. */
-  const linkLabel = (l: Link): Label | null => {
-    if (!l.text) return null;
-    let best = 0;
-    let from: Point = l.points[0]!;
-    let to: Point = l.points[1]!;
-    for (let i = 1; i < l.points.length; i++) {
-      const [a, b] = [l.points[i - 1]!, l.points[i]!];
-      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (length > best + 1e-6) [best, from, to] = [length, a, b];
-    }
-    const [x, y] = cam
-      .at((from[0] + to[0]) / 2, (from[1] + to[1]) / 2)
-      .map((v) => v / u) as [number, number];
-    const level = Math.abs(to[1] - from[1]) < Math.abs(to[0] - from[0]);
-    return {
-      kind: "label",
-      x: level ? x : x + 9 / u,
-      y: level ? y - 11 / u : y,
-      lines: [l.text],
-      size: type_.label,
-      anchor: level ? "middle" : "start",
-      weight: 400,
-      quiet: !l.paint,
-      paint: l.paint,
-      opacity: l.opacity,
-    };
-  };
   const drawLabel = (l: Label): string => {
     const color = l.paint ? textIn(l.paint) : l.quiet ? page.quiet : page.ink;
     const x = n(l.x * u);
@@ -909,26 +833,21 @@ export function draw(scene: Group, o: DrawOptions): Drawing {
     }</text>`;
   };
   const drawArea = (a: Area): string =>
-    `<g transform="${cam.plane(a.x, a.y)}"${fade(a.opacity)}>${shape(a, `fill="${ground.area}" stroke="${ground.areaEdge}" ${dent}`)}</g>`;
+    `<g transform="${cam.plane(a.x, a.y)}"${fade(a.opacity)} style="mix-blend-mode:multiply">${shape(a, `fill="${ground.area}" stroke="${ground.areaEdge}" ${dent}`)}</g>`;
 
-  const words = [...labels, ...links.flatMap((l) => linkLabel(l) ?? [])];
-  const grounds = pieces.filter((p) => p.under);
-  const standing = pieces.filter((p) => !p.under);
   const parts = [
     ...areas.map(drawArea),
-    shade(grounds),
-    all(grounds),
     ...links.filter((l) => !l.over).map(drawLink),
-    shade(standing),
-    all(standing),
+    shade(pieces),
+    all(pieces),
     ...links.filter((l) => l.over).map(drawLink),
-    ...words.map(drawLabel),
+    ...labels.map(drawLabel),
   ].join("");
 
   // Pieces start where the text does. Shadows may reach past the box.
   const pad = o.pad ?? 0.5;
   const around = boxAround(
-    [...pieces, ...links, ...areas, ...words].map(boxOf),
+    [...pieces, ...links, ...areas, ...labels].map(boxOf),
   ).map((v) => v * u) as unknown as Box;
   const box: Box = o.box ?? [
     around[0] - pad,

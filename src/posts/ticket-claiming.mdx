@@ -2,74 +2,45 @@
 title: Ticket Claim Service
 date: September 26, 2026
 description: Find and claim numbered tickets
+idea: "Two people want ticket 7. Only one gets it."
 tags: [Systems Design]
 unlisted: true
 interviewQuestion: true
 ---
 
-import { ProblemBoard } from "../components/ProblemBoard.tsx";
+import { Claim } from "./ticket-claiming";
 
-<ProblemBoard title="Ticket Claim Service">
-
-## Problem
-
-Build a service for 100 numbered tickets. Clients can find available tickets and claim one.
-
-## Requirements
-
-1. Tickets are numbered `1` through `100`.
-2. Clients can list available tickets.
-3. A client can attempt to claim a ticket and receive `true` or `false`.
-4. Tickets cannot be oversold: each ticket can be claimed by at most one client.
-
-</ProblemBoard>
-
-## Operations
-
-### Find available tickets
-
-- **Input:** None.
-- **Result:** The IDs of tickets currently available.
-
-### Claim a ticket
-
-- **Input:** A ticket ID and client ID.
-- **Result:** `true` if the ticket is claimed by the client; otherwise `false`.
-
-## HTTP mapping
-
-One possible HTTP mapping is:
+Build a service for 100 numbered tickets. Anybody can list the ones that are left, and try to claim one:
 
 ```http
 GET /tickets?status=unclaimed
-POST /tickets/{ticketId}/claim
-Content-Type: application/json
-
-{
-  "clientId": "client-42"
-}
+POST /tickets/7/claim
 ```
 
-The search response can encode available IDs as:
+A claim answers `true` or `false`, and no ticket may go to two people.
 
-```json
-{
-  "ticketIds": [3, 7, 12]
-}
+<Claim />
+
+## One server, one request at a time
+
+A map from each ticket to its owner is enough. If the ticket has no owner, write down the client and answer `true`.
+
+## One server, many requests
+
+Two requests can both see that ticket 7 is free, and both write down their client. Looking and writing have to happen as one step, for example under a lock.
+
+## Many servers
+
+A lock inside one server doesn't stop the others, so the database has to decide:
+
+```sql {3}
+UPDATE tickets
+SET owner = 'client-42'
+WHERE id = 7 AND owner IS NULL;
 ```
 
-The claim endpoint returns `true` when the claim succeeds and `false` when it does not. For example:
+One changed row means `true`, and none means `false`. This is a small case of [optimistic locking](/optimistic-locking).
 
-```json
-true
-```
+## Many regions
 
-## Progression
-
-### 1. Single server without concurrency
-
-### 2. Single server with concurrency
-
-### 3. Multi-server
-
-### 4. Multi-region
+Give every ticket a [home region](/multi-region-data), and send each claim there. People far away wait a little longer, but there is still one place that decides.

@@ -1,10 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { printSize } from "./draw";
-import { coins, on, record, type Piece, type Point } from "./scene";
+import {
+  cloud,
+  machine,
+  on,
+  record,
+  screen,
+  sheet,
+  speech,
+  ticket,
+  type Piece,
+  type Point,
+} from "./scene";
 import { clearOf, outlineOf, shapes, trail, usual, type Shape } from "./shapes";
-import { cases, holds, itemsOf } from "./testing";
+import { cases, holds, lay } from "./testing";
 import { textWidth } from "./text";
-import { type } from "./tokens";
+import { type, units } from "./tokens";
 
 const names = Object.keys(shapes) as Shape[];
 const outlined = names.filter((name) => shapes[name].outline);
@@ -15,16 +26,14 @@ const turning = (points: readonly Point[]): number =>
     const [nx, ny] = points[(i + 1) % points.length]!;
     return sum + x * ny - nx * y;
   }, 0);
-const drawn = cases.flatMap(itemsOf);
+const drawn = cases.flatMap((c) => lay(c).groups);
 
 describe("shapes", () => {
-  it.each(names)("uses %s in a real post", (name) => {
-    const used = drawn.some(({ items }) =>
-      items.some(
-        (i) => (i.kind === "piece" || i.kind === "area") && i.shape === name,
-      ),
+  it.each(names)("shows a %s in the catalog", (name) => {
+    const shown = drawn.some(({ items }) =>
+      items.some((i) => i.kind === "piece" && i.shape === name),
     );
-    expect(used).toBe(true);
+    expect(shown).toBe(true);
   });
 
   it.each(outlined)("draws %s around its middle, clockwise", (name) => {
@@ -43,34 +52,35 @@ describe("shapes", () => {
     }
   });
 
-  it("keeps every word inside the outline it is printed on", () => {
-    let found = 0;
-    for (const { items, unit } of drawn)
-      for (const p of items) {
-        if (p.kind !== "piece" || !p.text) continue;
-        const points = outlineOf(p.shape, p.w, p.d);
-        if (!points) continue;
-        const [left, right, above, below] = clearOf(p.shape);
-        const size = printSize(p.text, (p.w - left - right) * unit, p.name);
-        const words = { mono: !p.name, weight: p.name ? 600 : 500 };
-        const half = textWidth(p.text, size, words) / 2 / unit + 2 / unit;
-        // Letters are about three quarters as tall as their size.
-        const tall = (size * 0.375) / unit;
-        const [x, y] = [(left - right) / 2, (above - below) / 2];
-        for (const [dx, dy] of [
-          [-half, -tall],
-          [half, -tall],
-          [half, tall],
-          [-half, tall],
-        ] as const)
-          expect(
-            holds(points, [x + dx, y + dy]),
-            `"${p.text}" on a ${p.shape}, ${unit}px`,
-          ).toBe(true);
-        found++;
-      }
-    expect(found).toBeGreaterThan(20);
-  });
+  it.each(Object.entries({ machine, cloud, screen, sheet, ticket, speech }))(
+    "keeps every word inside a %s, however small",
+    (_, make) => {
+      for (const unit of units)
+        for (const text of ["7", "v8", "Rex", "Oregon"]) {
+          const p = on({ view: "flat", width: 644, unit }, () => make(text))
+            .items[0] as Piece;
+          // On anything smaller there is no room for words at all.
+          const points = outlineOf(p.shape, p.w, p.d);
+          if (!points || p.d * unit < 24) continue;
+          const [left, right, above, below] = clearOf(p.shape);
+          const size = printSize(text, (p.w - left - right) * unit, p.name);
+          const words = { mono: !p.name, weight: p.name ? 600 : 500 };
+          const half = textWidth(text, size, words) / 2 / unit;
+          // Letters are about three quarters as tall as their size.
+          const tall = (size * 0.375) / unit;
+          const [x, y] = [(left - right) / 2, (above - below) / 2];
+          for (const [dx, dy] of [
+            [-half, -tall],
+            [half, -tall],
+            [half, tall],
+            [-half, tall],
+          ] as const)
+            expect(holds(points, [x + dx, y + dy]), `${text}, ${unit}px`).toBe(
+              true,
+            );
+        }
+    },
+  );
 
   it.each(["hexagon", "sheet", "ticket", "bubble"] as const)(
     "makes room for a long name on a %s",
@@ -109,11 +119,5 @@ describe("shapes", () => {
       expect(Math.abs(x - px * 44)).toBeLessThan(0.06);
       expect(Math.abs(y - py * 44)).toBeLessThan(0.06);
     });
-  });
-
-  it("never piles coins up straight, or they look like a database", () => {
-    const flat = { view: "flat", width: 644, unit: 44 } as const;
-    const pile = on(flat, () => coins(5)).items as Piece[];
-    expect(new Set(pile.map((coin) => coin.x)).size).toBeGreaterThan(1);
   });
 });

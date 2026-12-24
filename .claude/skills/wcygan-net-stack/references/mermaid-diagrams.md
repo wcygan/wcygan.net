@@ -37,68 +37,48 @@ committed SVGs. Pass `--force` to re-render everything regardless of mtime.
 
 ## Usage in MDX Posts
 
+Draw with Pieces first (`src/pieces/README.md`). Only the post about Mermaid itself
+shows Mermaid diagrams.
+
 ```mdx
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/post-slug/name.svg"
-      alt="One-sentence description of what the diagram shows."
-      width={400}
-      height={300}
-    />
-  </div>
-  <figcaption>Caption.</figcaption>
+<figure className="pieces-drawn">
+  <img
+    src="/post-slug/name.svg"
+    alt="One or two sentences that say what the diagram shows."
+    width={400}
+    height={300}
+  />
 </figure>
 ```
 
-Use `static-mermaid-frame-simple` alongside `static-mermaid-frame` for small or
-narrow diagrams:
-
-```mdx
-<div className="static-mermaid-frame static-mermaid-frame-simple">
-```
-
-The `width`/`height` are the values the render script prints. They give the SVG
-a stable intrinsic size; CSS owns responsive scaling from there.
+The `width` and `height` are the values the render script prints. `.pieces-drawn`
+leaves the picture as large as it is, and never wider than the column.
 
 ## Theme Configuration
 
 `scripts/render-diagrams.mjs` is the sole owner of the diagram theme. It uses
-`theme: 'base'` with custom `themeVariables` matching the site design system:
-
-- **Primary blue**: `#466eaa` (borders, titles, git/pie color 0)
-- **Link blue**: `#1e468c` (secondary accent, git/pie color 1)
-- **Background**: `#f9f9f9` (nodes, actors, labels)
-- **Text**: `#000000` (all text elements)
-- **Lines**: `#666666` (connections, signals)
-- **Colorblind-safe palette**: Orange `#E69F00`, Blue `#0072B2`, Teal `#009E73`,
-  Purple `#CC79A7`, plus others for pie/git series
-- **Font**: Inter / system stack matching `design.md`
+`theme: 'base'` with `themeVariables` that it reads from `src/pieces/tokens.ts`,
+so the diagrams have the colors, the border and the shadow of Pieces. A change to
+those tokens needs `bun run render:diagrams --force`.
 
 `htmlLabels` is `false`, so labels render as SVG `<text>` that measures correctly
-at build time. This sidesteps the `foreignObject` clipping and global-`p`-style
-leakage that the old runtime renderer had to fight in CSS.
+at build time.
 
 ## Per-diagram CSS Override
 
-When the base theme is not enough (for example the temperature bar/line chart),
-add a sibling `.css` next to the `.mmd`. It targets Mermaid's internal SVG
-classes and is inlined verbatim. Example:
-`src/diagrams/mermaid-diagrams/temperature.css`.
+When the base theme is not enough, add a sibling `.css` next to the `.mmd`. It
+targets Mermaid's internal SVG classes and is inlined verbatim. No diagram needs
+one now.
 
 ## Supported Diagram Types
 
 flowchart, sequence, state, gitGraph, erDiagram, pie, quadrant, and others. See
 the examples under `src/diagrams/mermaid-diagrams/` and the rendered post.
 
-## CSS in app.css
+## CSS
 
-The only Mermaid-related classes remaining in `src/styles/app.css` are the
-static figure styles: `.static-mermaid-figure`, `.static-mermaid-frame`,
-`.static-mermaid-frame-simple`, and `.static-mermaid-diagram`. All runtime
-classes (`.mermaid-container`, fullscreen dialog, etc.) were removed with the
-runtime component.
+`.pieces-drawn` in `src/pieces/pieces.css` is all the styling a diagram has on the
+page.
 
 ## Key Files
 
@@ -106,5 +86,5 @@ runtime component.
 - `src/diagrams/<post-slug>/<name>.css` — optional inlined style sidecar
 - `scripts/render-diagrams.mjs` — renderer (owns theme + config)
 - `public/<post-slug>/<name>.svg` — committed output, embedded via `<img>`
-- `src/styles/app.css` — `.static-mermaid-*` figure styles
+- `src/pieces/pieces.css` — `.pieces-drawn`
 - `src/posts/mermaid-diagrams.mdx` — blog post demonstrating the embed markup

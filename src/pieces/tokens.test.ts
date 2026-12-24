@@ -36,29 +36,35 @@ const paints = Object.keys(materials) as Paint[];
 
 describe("one set of values", () => {
   it("gives the stylesheet the same colors as the pictures", () => {
-    expect(inCss("page")).toBe(page.ground);
-    for (const name of [
-      "raised",
-      "ink",
-      "quiet",
-      "underline",
-      "hairline",
-      "focus",
-    ] as const)
-      expect(inCss(name), name).toBe(page[name]);
-    for (const paint of paints) {
-      expect(inCss(paint), paint).toBe(materials[paint].face);
-      expect(inCss(`${paint}-edge`), paint).toBe(materials[paint].edge);
-      expect(inCss(`${paint}-side`), paint).toBe(materials[paint].dark);
-      const text = inCss(`${paint}-text`);
-      if (text) expect(text, paint).toBe(textIn(paint));
-    }
-    expect(inCss("missing")).toBe(missing.face);
-    expect(inCss("missing-edge")).toBe(missing.edge);
-    expect(inCss("line")).toBe(ground.line);
-    expect(inCss("area")).toBe(ground.area);
-    expect(inCss("code")).toBe(code.ground);
-    expect(inCss("code-follow")).toBe(code.follow);
+    const known: Record<string, string> = {
+      ...page,
+      page: page.ground,
+      ...Object.fromEntries(
+        paints.flatMap((paint) => {
+          const { face, edge, dark } = materials[paint];
+          return [
+            [paint, face],
+            [`${paint}-edge`, edge],
+            [`${paint}-side`, dark],
+          ];
+        }),
+      ),
+      missing: missing.face,
+      "missing-edge": missing.edge,
+      area: ground.area,
+      code: code.ground,
+      "code-follow": code.follow,
+    };
+    const colors = [...css.matchAll(/--pieces-([\w-]+): (#\w{6});/g)];
+    expect(colors.length).toBeGreaterThan(15);
+    for (const [, name, value] of colors)
+      expect(value, name).toBe(known[name!]);
+  });
+
+  it("defines nothing that it does not use", () => {
+    const names = [...css.matchAll(/^ {2}(--pieces-[\w-]+):/gm)];
+    expect(names.length).toBeGreaterThan(30);
+    for (const [, name] of names) expect(css).toContain(`var(${name})`);
   });
 
   it("gives the stylesheet the same spaces and corners", () => {

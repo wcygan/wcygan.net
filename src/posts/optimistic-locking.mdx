@@ -2,23 +2,24 @@
 title: Optimistic Locking
 date: May 28, 2026
 description: Preventing lost updates with version guards
+idea: Save only if nobody else saved first.
 tags: [Data, Databases, Concurrency]
 image: /optimistic-locking/tv-rush.webp
 imageAlt: Shoppers rushing to grab TVs during a store sale
 imageCaption: "Shoppers competing for limited resources."
 ---
 
-import { OptimisticLockingRaceDemo } from "~/components/OptimisticLockingRaceDemo";
+import { Race } from "./optimistic-locking";
 
-At LinkedIn, my team uses [Temporal workflows](/durable-execution) to orchestrate order placement. Some steps can execute in parallel, which creates a [race condition](https://en.wikipedia.org/wiki/Race_condition) when they update the same order state.
+At LinkedIn, my team uses [Temporal workflows](/durable-execution) to orchestrate order placement. Some steps can run in parallel, which creates a [race condition](https://en.wikipedia.org/wiki/Race_condition) when they update the same order.
 
-In this simplified example, two steps read the same order. One sends the receipt, the other activates the plan, and each saves the whole order back. Without a check, the second save overwrites the first with old data.
+In this simplified example, two steps read the same order. One adds the receipt, the other activates the plan, and each saves the whole order back. Without a check, the second save overwrites the first with old data.
 
-<OptimisticLockingRaceDemo />
+<Race />
 
-[Optimistic locking](https://en.wikipedia.org/wiki/Optimistic_concurrency_control) stores a version alongside the row and requires each write to match the version it read:
+[Optimistic locking](https://en.wikipedia.org/wiki/Optimistic_concurrency_control) stores a version with the row, and only saves if the version is still the one that was read:
 
-```sql
+```sql {4,6}
 UPDATE orders
 SET receipt = :receipt,
     plan = :plan,
@@ -27,6 +28,6 @@ WHERE id = 42
   AND version = :version;
 ```
 
-If one row changed, the write was saved. If zero rows changed, another step saved first, and the retry must reread the latest row and recompute its change. Replaying the same stale version cannot succeed.
+If one row changed, the order was saved. If zero rows changed, another step saved first, so this step has to read the order again and redo its change.
 
-It is "optimistic" because no database lock is held between the read and the write. The pessimistic alternative is [`SELECT ... FOR UPDATE`](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html), which makes the second step wait for the first one's transaction to finish.
+It is "optimistic" because nothing is locked between the read and the write. The pessimistic alternative is [`SELECT ... FOR UPDATE`](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html), which makes the second step wait for the first one's transaction to finish.

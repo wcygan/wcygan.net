@@ -8,8 +8,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RaftLeaderElectionFigure } from "./RaftLeaderElectionFigure";
-import { RaftLogReplicationFigure } from "./RaftLogReplicationFigure";
-import { RaftLeaderRecoveryFigure } from "./RaftLeaderRecoveryFigure";
 import { RaftLogConflictFigure } from "./RaftLogConflictFigure";
 let width = 644;
 let resize: () => void;
@@ -58,8 +56,6 @@ afterEach(() => {
 });
 const components = [
   ["election", RaftLeaderElectionFigure],
-  ["replication", RaftLogReplicationFigure],
-  ["recovery", RaftLeaderRecoveryFigure],
   ["repair", RaftLogConflictFigure],
 ] as const;
 const visible = () =>
@@ -123,8 +119,6 @@ it.each(components)(
   (name, Component) => {
     const states = {
       election: ["Waiting for a heartbeat", "B starts first"],
-      replication: ["Empty logs", "B stores command #1"],
-      recovery: ["Working majority", "Leader stops"],
       repair: [
         "A returning server has a conflicting suffix",
         "Check the preceding entry",

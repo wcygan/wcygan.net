@@ -7,7 +7,6 @@
 /** The page a picture stands on. These match the site's existing palette. */
 export const page = {
   ground: "#fdfdfc",
-  raised: "#f7f6f3",
   ink: "#21201c",
   quiet: "#63635e",
   underline: "#bcbbb5",
@@ -16,16 +15,7 @@ export const page = {
 } as const;
 
 /** What a piece is made of. Pick by meaning. */
-export type Paint =
-  | "record"
-  | "machine"
-  | "board"
-  | "follow"
-  | "second"
-  | "third"
-  | "fourth"
-  | "fifth"
-  | "sixth";
+export type Paint = "record" | "machine" | "board" | "follow" | "second";
 
 export interface Material {
   /** The top, which is all a flat picture shows. */
@@ -90,42 +80,6 @@ export const materials: Readonly<Record<Paint, Material>> = {
     dark: "#2174c5",
     seam: "#0764b5",
   },
-  third: {
-    face: "#ffc93c",
-    print: "#21201c",
-    edge: "#b88300",
-    rim: "#ffdd55",
-    light: "#e2ad00",
-    dark: "#c79200",
-    seam: "#b68300",
-  },
-  fourth: {
-    face: "#3ecf8e",
-    print: "#21201c",
-    edge: "#00965a",
-    rim: "#57e3a1",
-    light: "#03b374",
-    dark: "#00985b",
-    seam: "#00894d",
-  },
-  fifth: {
-    face: "#ff8cc6",
-    print: "#21201c",
-    edge: "#cf5c98",
-    rim: "#ff9fd9",
-    light: "#e171ab",
-    dark: "#c45791",
-    seam: "#b34882",
-  },
-  sixth: {
-    face: "#a673ff",
-    print: "#21201c",
-    edge: "#8d58e1",
-    rim: "#b886ff",
-    light: "#8d58e1",
-    dark: "#743cc4",
-    seam: "#662ab4",
-  },
 };
 
 /** An empty place: where a piece could be, and is not. */
@@ -135,9 +89,9 @@ export const missing = { face: "#d8d3c5", edge: "#8b8982" } as const;
 export const ground = {
   /** Lines that join pieces. */
   line: "#8b8982",
-  /** An area that belongs together, such as a region. */
-  area: "#f5f4f0",
-  areaEdge: "#e4e3de",
+  /** Ground that belongs together. Where two of them cross, it is darker. */
+  area: "#f1efe8",
+  areaEdge: page.underline,
   shadow: "#21201c",
   shadowOpacity: 0.16,
 } as const;
@@ -146,10 +100,6 @@ export const ground = {
 const colorText: Readonly<Partial<Record<Paint, string>>> = {
   follow: "#b83f00",
   second: "#1c66b0",
-  third: "#7a5900",
-  fourth: "#00764a",
-  fifth: "#a83c78",
-  sixth: "#743cc4",
 };
 export const textIn = (paint?: Paint): string =>
   (paint && colorText[paint]) ?? page.ink;
@@ -188,6 +138,7 @@ export const size = {
   cloud: { w: 1.9, d: 1.22, h: 0.3 },
   robot: { w: 1.42, d: 1.4, h: 0.3 },
   tunnel: { w: 1.36, d: 1.36, h: 0.42 },
+  home: { w: 1.5, d: 1.4, h: 0.3 },
   sheet: { w: 1.05, d: 1.3, h: 0.1 },
   ticket: { w: 1.4, d: 1, h: 0.12 },
   coin: { w: 1.06, h: 0.27 },
@@ -199,11 +150,10 @@ export const size = {
 } as const;
 
 /**
- * Space in records: between neighbors, between groups, between rows, and between
- * two pieces with an arrow from one to the other.
+ * Space in records: between groups, between rows, between records on a board, and
+ * between two pieces with an arrow from one to the other.
  */
 export const space = {
-  neighbor: 0.16,
   group: 0.5,
   row: 0.42,
   line: 0.14,
@@ -218,7 +168,6 @@ export const type = {
   label: 13,
   value: 14,
   smallest: 11.5,
-  number: 28,
 } as const;
 
 export type View = "flat" | "tilted";
@@ -251,12 +200,9 @@ export const rhythm = {
 /** Corners on the page in pixels. A part inside a control is rounder by less. */
 export const radius = { control: 10, board: 14 } as const;
 
-/** Milliseconds and curves. */
+/** How a picture moves, in milliseconds. The pause is long enough to read a few words. */
 export const motion = {
-  press: 120,
   move: 420,
-  pause: 260,
+  pause: 600,
   stagger: 45,
-  out: "cubic-bezier(0.23, 1, 0.32, 1)",
-  inOut: "cubic-bezier(0.77, 0, 0.175, 1)",
 } as const;

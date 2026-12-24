@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import net from "node:net";
+import { ground, materials, page } from "../src/pieces/tokens.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const diagramsDir = resolve(root, "src/diagrams");
@@ -32,126 +33,72 @@ const CHROME_CANDIDATES = [
   "/usr/bin/chromium-browser",
 ].filter(Boolean);
 
-// Shared theme + per-diagram-type config. This script is the sole owner of the
-// diagram theme (it replaced a runtime React component). htmlLabels stays false
-// so SVG <text> measures correctly at build time, which avoids the foreignObject
-// padding hack the runtime renderer needed.
+// This script is the sole owner of how Mermaid's diagrams look: the same faces,
+// edges and lines as the pictures in `src/pieces`. Labels are SVG text and not
+// HTML, so an <img> draws them the same way in every browser.
+const { record, board } = materials;
+const fontFamily = "Inter, system-ui, sans-serif";
 const mermaidConfig = {
   startOnLoad: false,
   securityLevel: "loose",
   logLevel: "error",
-  // Icon-badge diagrams embed base64 SVG nodes; the source text can exceed
-  // mermaid's default 50,000-char maxTextSize and silently render an error box.
-  maxTextSize: 200000,
   theme: "base",
+  // Sequence diagrams read this one, and not the size in the theme.
+  fontSize: 14,
+  htmlLabels: false,
   themeVariables: {
-    background: "#ffffff",
-    primaryColor: "#f9f9f9",
-    primaryBorderColor: "#466eaa",
-    primaryTextColor: "#000000",
-    secondaryColor: "#f9f9f9",
-    tertiaryColor: "#ffffff",
-    nodeBkg: "#f9f9f9",
-    nodeBorder: "#466eaa",
-    nodeTextColor: "#000000",
-    lineColor: "#666666",
-    textColor: "#000000",
-    mainBkg: "#f9f9f9",
-    secondBkg: "#ffffff",
-    actorBkg: "#f9f9f9",
-    actorBorder: "#466eaa",
-    actorTextColor: "#000000",
-    actorLineColor: "#666666",
-    signalColor: "#666666",
-    signalTextColor: "#000000",
-    labelBoxBkgColor: "#f9f9f9",
-    labelBoxBorderColor: "#466eaa",
-    labelTextColor: "#000000",
-    loopTextColor: "#000000",
-    noteBorderColor: "#466eaa",
-    noteBkgColor: "#f9f9f9",
-    noteTextColor: "#000000",
-    activationBorderColor: "#466eaa",
-    activationBkgColor: "#f9f9f9",
-    sequenceNumberColor: "#000000",
-    specialStateColor: "#466eaa",
-    innerEndBackground: "#f9f9f9",
-    compositeBackground: "#f9f9f9",
-    compositeTitleBackground: "#ffffff",
-    classText: "#000000",
-    git0: "#466eaa",
-    git1: "#1e468c",
-    git2: "#E69F00",
-    git3: "#0072B2",
-    git4: "#CC79A7",
-    git5: "#009E73",
-    git6: "#D55E00",
-    git7: "#F0E442",
-    gitBranchLabel0: "#000000",
-    gitBranchLabel1: "#000000",
-    gitBranchLabel2: "#000000",
-    gitBranchLabel3: "#000000",
-    gitBranchLabel4: "#000000",
-    gitBranchLabel5: "#000000",
-    gitBranchLabel6: "#000000",
-    gitBranchLabel7: "#000000",
-    gitInnerCommitLabel: "#000000",
-    gitBranchLabelColor: "#000000",
-    gitLabelColor: "#000000",
-    commitLabelFontSize: "16px",
-    commitLabelColor: "#000000",
-    pie1: "#466eaa",
-    pie2: "#1e468c",
-    pie3: "#E69F00",
-    pie4: "#0072B2",
-    pie5: "#CC79A7",
-    pie6: "#009E73",
-    pie7: "#D55E00",
-    pie8: "#F0E442",
-    pie9: "#666666",
-    pie10: "#aaaaaa",
-    pie11: "#dedede",
-    pie12: "#000000",
-    section0: "#466eaa",
-    section1: "#1e468c",
-    section2: "#E69F00",
-    section3: "#0072B2",
-    clusterBkg: "#f9f9f9",
-    clusterBorder: "#dedede",
-    defaultLinkColor: "#666666",
-    titleColor: "#466eaa",
-    edgeLabelBackground: "#f9f9f9",
-    errorBkgColor: "#f9f9f9",
-    errorTextColor: "#D55E00",
-    fontFamily:
-      '"Inter", system, -apple-system, "system-ui", "Helvetica Neue", "Lucida Grande", sans-serif',
-    fontSize: "16px",
+    fontFamily,
+    fontSize: "14px",
+    background: page.ground,
+    primaryColor: record.face,
+    primaryBorderColor: record.edge,
+    primaryTextColor: page.ink,
+    secondaryColor: board.face,
+    secondaryBorderColor: board.edge,
+    tertiaryColor: ground.area,
+    tertiaryBorderColor: board.edge,
+    lineColor: ground.line,
+    textColor: page.ink,
+    titleColor: page.ink,
+    edgeLabelBackground: page.ground,
+    noteBkgColor: ground.area,
+    noteBorderColor: board.edge,
+    actorLineColor: record.edge,
+    signalColor: ground.line,
+    signalTextColor: page.ink,
   },
+  themeCSS: `
+    .node rect, .node polygon, rect.actor {
+      stroke-width: 1px;
+      filter: drop-shadow(1px 2px 1.5px rgb(33 32 28 / ${ground.shadowOpacity}));
+    }
+    .node rect, rect.actor { rx: 8px; ry: 8px; }
+    .node .label tspan, text.actor tspan { font-weight: 600; }
+    text.actor tspan { dominant-baseline: central; }
+    .edgeLabel rect { opacity: 1; fill: ${page.ground}; }
+    .flowchart-link, .messageLine0, .messageLine1 { stroke-width: 1.25px; }
+    .actor-line { stroke-width: 1px; }
+  `,
   flowchart: {
     useMaxWidth: true,
-    htmlLabels: false,
     curve: "basis",
-    padding: 20,
-    subGraphTitleMargin: { top: 8, bottom: 16 },
+    // The pictures begin where the text does.
+    diagramPadding: 1,
+    padding: 14,
+    nodeSpacing: 44,
+    rankSpacing: 44,
   },
   sequence: {
     useMaxWidth: true,
-    actorMargin: 50,
-    width: 150,
-    height: 65,
-    boxMargin: 10,
-    boxTextMargin: 5,
-    noteMargin: 10,
-    messageMargin: 35,
+    diagramMarginX: 1,
+    diagramMarginY: 8,
+    actorMargin: 96,
+    width: 100,
+    height: 40,
+    messageMargin: 32,
+    boxMargin: 8,
+    mirrorActors: false,
   },
-  state: { useMaxWidth: true },
-  gitGraph: {
-    useMaxWidth: true,
-    mainBranchName: "main",
-    showBranches: true,
-    showCommitLabel: true,
-  },
-  pie: { useMaxWidth: true, textPosition: 0.75 },
 };
 
 async function exists(path) {
@@ -237,37 +184,9 @@ function createRendererServer() {
 <script type="module">
   import mermaid from "/node_modules/mermaid/dist/mermaid.esm.mjs";
 
-  window.renderMermaid = async (
-    id,
-    diagram,
-    config,
-    addMessageLabelBackplates = false,
-  ) => {
+  window.renderMermaid = async (id, diagram, config) => {
     mermaid.initialize(config);
-    const result = await mermaid.render(id, diagram.trim());
-    if (!addMessageLabelBackplates) return result.svg;
-
-    const target = document.getElementById("target");
-    target.innerHTML = result.svg;
-    const svg = target.querySelector("svg");
-    for (const label of svg.querySelectorAll(".messageText")) {
-      const bounds = label.getBBox();
-      const backplate = document.createElementNS(
-        "http://www.w3.org/2000/svg",
-        "rect",
-      );
-      backplate.setAttribute("class", "message-label-backplate");
-      backplate.setAttribute("x", String(bounds.x - 6));
-      backplate.setAttribute("y", String(bounds.y - 3));
-      backplate.setAttribute("width", String(bounds.width + 12));
-      backplate.setAttribute("height", String(bounds.height + 6));
-      backplate.setAttribute("rx", "2");
-      backplate.setAttribute("aria-hidden", "true");
-      backplate.setAttribute("pointer-events", "none");
-      label.parentNode.insertBefore(backplate, label);
-    }
-
-    return svg.outerHTML;
+    return (await mermaid.render(id, diagram.trim())).svg;
   };
 
   window.__ready = true;
@@ -497,7 +416,7 @@ async function renderAll(diagrams) {
         let svg = await evaluate(
           cdp,
           sessionId,
-          `window.renderMermaid(${JSON.stringify(diagram.id)}, ${JSON.stringify(source)}, ${JSON.stringify(mermaidConfig)}, ${JSON.stringify(["distributed-transactions/two-phase-commit.mmd", "distributed-transactions/three-phase-commit.mmd"].includes(relative(diagramsDir, diagram.sourcePath)))})`,
+          `window.renderMermaid(${JSON.stringify(diagram.id)}, ${JSON.stringify(source)}, ${JSON.stringify(mermaidConfig)})`,
         );
 
         svg = makeStableSvg(svg);

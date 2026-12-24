@@ -2,39 +2,24 @@
 title: Batching (LLM Inference)
 date: August 30, 2026
 description: Halving LLM costs with the OpenRouter Batch API
+idea: Wait for the answer, and pay half.
 tags: [LLM, AI, Rust]
 image: /batching/muffins.webp
 imageAlt: A conveyor line of packaged muffins moving through a factory
 imageCaption: A batch of muffins.
 ---
 
-[OpenRouter](https://openrouter.ai/) allows you to batch requests[^batch-docs]. Providers discount batch traffic to fill idle capacity, and OpenRouter passes the discount through to the client. The examples use Claude Sonnet 5, where batched requests cost 50% of the regular API pricing.
+import { Cost } from "./batching";
 
-## Synchronous API
+[OpenRouter](https://openrouter.ai/) lets you send [many requests in one batch](https://openrouter.ai/docs/batch-quickstart). Providers use batches to fill idle capacity, so they give a discount, and OpenRouter passes it on. For most models the price is half.
 
-| Page                                                    | In / Out per 1M |
-| ------------------------------------------------------- | --------------- |
-| [Sync](https://openrouter.ai/anthropic/claude-sonnet-5) | $2.00 / $10.00  |
+Say you classify 10,000 support tickets with [Claude Sonnet 5](https://openrouter.ai/anthropic/claude-sonnet-5), at 1,000 tokens in and 200 tokens out for each one:
 
-```python
-results = []
-for doc in docs:
-    response = client.chat.completions.create(
-        model="anthropic/claude-sonnet-5",
-        messages=[{"role": "user", "content": f"Summarize: {doc}"}],
-    )
-    results.append(response.choices[0].message.content)
-```
+<Cost />
 
-## Asynchronous Batch API
+A batch is a list of ordinary requests:
 
-| Page                                                           | In / Out per 1M |
-| -------------------------------------------------------------- | --------------- |
-| [Batch](https://openrouter.ai/anthropic/claude-sonnet-5:batch) | $1.00 / $5.00   |
-
-The batch route bills at exactly half the sync rate.
-
-```python
+```python {8-11}
 batch = requests.post(
     "https://openrouter.ai/api/v1/batches",
     headers={"Authorization": f"Bearer {key}"},
@@ -50,56 +35,10 @@ batch = requests.post(
         ],
     },
 )
-
-# Poll GET /api/v1/batches/:id until status == "completed".
-# The finished results come back inline, matched by custom_id.
 ```
 
-## What the same workload costs
+Then you ask for the batch by its id until it is completed. The answers can come back in any order, and the `custom_id` tells you which is which.
 
-For example, classifying 10,000 support tickets at 1,000 input tokens
-and 200 output tokens each lands us at 10M input tokens and 2M output tokens:
+## In Rust
 
-| Route | In $/1M | Out $/1M | Cost (10M in + 2M out) |
-| ----- | ------- | -------- | ---------------------- |
-| Sync  | $2.00   | $10.00   | $40.00                 |
-| Batch | $1.00   | $5.00    | **$20.00**             |
-
-The batch route costs 50% of the sync price and saves $20.00 on one job.
-Run the same job weekly and batch saves $1,040 a year on this model alone.
-
-## Embeddings
-
-The [batch endpoint](https://openrouter.ai/docs/batch-quickstart#use-other-endpoints) also
-covers `/v1/embeddings`, with inputs as strings or token arrays. The
-[Embeddings API reference](https://openrouter.ai/docs/api_reference/embeddings)
-documents the request and response shape.
-
-## In Rust: openrouter-batch
-
-I packaged this flow as [openrouter-batch](https://crates.io/crates/openrouter-batch), a small Rust client for the Batch API, structured output, and embeddings ([docs.rs](https://docs.rs/openrouter-batch)).
-
-The demo is two questions, one shared strict JSON Schema, submitted as a batch to a `:batch` model. The [`examples/cli.rs`](https://github.com/wcygan/openrouter-batch/blob/36ff529334d37f561ad55a39a4eecfc625e7befb/examples/cli.rs) binary runs it against the live API:
-
-```bash
-cargo run --release --example cli -- batch
-```
-
-Output from my run — status transitions, counts, usage, then each decoded result line keyed by `custom_id`:
-
-```text
-submitted: batch-1788203224-A92OrCi1hb82JNrfN6M1 status: Validating
-status: InProgress
-status: Completed
-request_counts: Some(RequestCounts { total: 2, completed: 2, failed: 0 })
-usage: Some(BatchUsage { prompt_tokens: Some(52), completion_tokens: Some(27), total_tokens: Some(79), cost: Some(2.13e-5), is_byok: Some(false) })
-req-1: {"answer": "4", "confidence": 99}
-req-2: { "answer": "21", "confidence": 1 }
-```
-
-The whole run cost $0.0000213.
-
-[^batch-docs]:
-    OpenRouter's
-    [Batch API Quickstart](https://openrouter.ai/docs/batch-quickstart) covers
-    submission, polling, limits, and pricing.
+I packaged this as [openrouter-batch](https://crates.io/crates/openrouter-batch), a small Rust client for the Batch API. [Its example](https://github.com/wcygan/openrouter-batch/blob/36ff529334d37f561ad55a39a4eecfc625e7befb/examples/cli.rs) asks two questions in one batch. My run cost $0.0000213.

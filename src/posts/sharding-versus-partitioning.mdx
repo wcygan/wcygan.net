@@ -2,22 +2,32 @@
 title: Sharding vs. Partitioning
 date: June 5, 2026
 description: How the key decides which queries stay cheap
+idea: Partitions split one database. Shards split it across several.
 tags: [Data, Databases, Architecture]
 image: /sharding-versus-partitioning/global-cuisine.webp
 imageAlt: A grocery store global cuisine aisle with signs for Milan, Tokyo, and Mexico
 imageCaption: "The global cuisine aisle of the grocery store."
 ---
 
-import { PartitionsAndShardsDemo } from "~/components/PartitionsAndShardsDemo";
+import { Sources } from "~/pieces";
+import { Split } from "./sharding-versus-partitioning";
 
-Sharding and partitioning both split one logical dataset into smaller pieces. [The simplest distinction](https://planetscale.com/blog/sharding-vs-partitioning-whats-the-difference) is that partitioning splits one table under a single database engine, while sharding spreads ownership across multiple independent storage nodes.
+Both divide the rows by a key, such as an account ID, and that key decides which queries stay cheap.
 
-Both split rows by a key, and the key decides which queries stay cheap:
-
-<PartitionsAndShardsDemo />
+<Split />
 
 With partitioning, the planner proves that a partition cannot hold any matching rows and [skips it entirely](https://www.postgresql.org/docs/current/ddl-partitioning.html#DDL-PARTITION-PRUNING). With sharding, a router such as [Vitess's VTGate](https://vitess.io/docs/concepts/vtgate/) sends the query to the shard that owns the row. A query that does not filter on the key usually has to visit every partition or every shard.
 
-Each shard has its own disk and compute, so storage and write load can grow past what one node can handle. The hard part of sharding is any operation that spans shards. For example, a transaction across shards needs a [distributed commit](/distributed-transactions) to stay atomic.
+Each shard has its own disk and compute, so storage and write load can grow past what one node can handle. The hard part is any operation that spans shards. For example, a transaction across shards needs a [distributed commit](/distributed-transactions) to stay atomic.
 
 A large row count alone does not call for either one. [The big database at work](/the-big-database-at-work) holds roughly 20 billion rows, and it isn't partitioned or sharded.
+
+<Sources
+  items={[
+    {
+      title: "Sharding vs. partitioning: What's the difference?",
+      href: "https://planetscale.com/blog/sharding-vs-partitioning-whats-the-difference",
+      from: "PlanetScale",
+    },
+  ]}
+/>

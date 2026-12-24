@@ -263,20 +263,24 @@ export const shapes: Readonly<Record<Shape, Form>> = {
     },
     clear: [0.15, 0.15, 0, 0],
   },
-  /** Home. Other pieces stand inside it. */
+  /** Your own place. */
   house: {
     outline: (w, d) => {
       const [x, y] = [w / 2, d / 2];
-      const eaves = -y + roofOf(w);
+      const [eaves, wall] = [-y + d * 0.47, x - w * 0.11];
       return corners([
-        [0, -y, 0.16],
-        [x, eaves, 0.14],
-        [x - 0.16, eaves + 0.02, 0.02],
-        [x - 0.16, y, 0.2],
-        [-x + 0.16, y, 0.2],
-        [-x + 0.16, eaves + 0.02, 0.02],
-        [-x, eaves, 0.14],
+        [0, -y, 0.1],
+        [x, eaves, 0.08],
+        [wall, eaves + 0.01, 0.02],
+        [wall, y, 0.12],
+        [-wall, y, 0.12],
+        [-wall, eaves + 0.01, 0.02],
+        [-x, eaves, 0.08],
       ]);
+    },
+    detail: (w, d, m) => {
+      const [x, y, high] = [w * 0.12, d / 2, d * 0.32];
+      return fine(m, `M${n(-x)} ${n(y)}v${n(-high)}h${n(x * 2)}v${n(high)}`);
     },
   },
   /** Held, so nobody else can change it. */
@@ -483,7 +487,7 @@ export const usual: Readonly<
   coin: size.coin,
   heart: size.heart,
   hexagon: size.machine,
-  house: {},
+  house: size.home,
   lock: size.lock,
   phone: size.phone,
   robot: size.robot,
@@ -492,9 +496,6 @@ export const usual: Readonly<
   tunnel: size.tunnel,
   window: size.screen,
 };
-
-/** How high the roof of a house is. */
-export const roofOf = (w: number): number => Math.min(0.92, w * 0.2 + 0.1);
 
 const NONE = [0, 0, 0, 0] as const;
 /** Space inside a shape where text does not fit. */
