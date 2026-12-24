@@ -32,7 +32,7 @@ type Status = "waiting" | "loading" | "ready" | "failed" | "unable";
 const TITLE =
     "Williams Bay on a July evening, following a Baja 236 across the water",
   STILL =
-    "The Baja 236 out on Williams Bay in evening light, seen from the north shore";
+    "The Baja 236 out on Williams Bay in evening light, seen from high above the shore";
 const HELP = `${TITLE}. Arrow keys look around, plus and minus move closer and farther, space pauses, Escape goes back to the Baja.`;
 /** Milliseconds until the buttons fade away and leave only the picture. */
 const QUIET = 3500;
