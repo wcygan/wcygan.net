@@ -127,6 +127,8 @@ const LEVELS: { mirror: number; shadow: number; trees: TreeDetail }[] = [
 ];
 /** On screens with fine dots, this many picture dots per dot of the canvas in each direction. With four samples in each of them and a sharper finish, nobody can tell. */
 const FINE = 0.75;
+/** The most dots of the canvas per CSS pixel. Phones have three and are held close, so with two everything looks soft there. */
+const DOTS = { phone: 3, computer: 2 };
 /** Metres to each side that the shadow picture may cover. */
 const SHADOWS = [64, 100, 160, 260];
 /** Seconds without a touch before the camera leaves something else and returns to the Baja. */
@@ -426,7 +428,7 @@ async function build(
       parseFloat(getComputedStyle(o.room).getPropertyValue("--under")) || 0;
     dots = Math.min(
       devicePixelRatio || 1,
-      2,
+      coarse ? DOTS.phone : DOTS.computer,
       Math.sqrt(8.4e6 / (width * height)),
     );
     // Phones and tablets keep to 60 pictures a second. With more they soon get hot, and then they slow down.
@@ -857,6 +859,14 @@ async function build(
   let above = true;
   /** What can wait. One of these is done after each picture, so that none is late because of them. */
   const chores: (() => void)[] = [];
+  /** Draws a picture, waits until the graphics card is done, and says how many ms that took. */
+  const pixel = new Uint8Array(4),
+    cost = () => {
+      const a = performance.now();
+      draw(0);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return performance.now() - a;
+    };
   const tick = (now: number) => {
     raf = 0;
     if (screen.offer(now)) {
@@ -912,7 +922,7 @@ async function build(
     placeLabel();
     chores.shift()?.();
     inspect.watch?.(now, dt, ms);
-    if (playing && held === null && pace.next(ms, ladder.length - 1))
+    if (playing && held === null && pace.next(ms, ladder.length - 1, cost))
       applySize();
     if (playing || settling > 0 || chores.length)
       raf = requestAnimationFrame(tick);
@@ -1075,18 +1085,16 @@ async function build(
   await pause(); // it is on its way to the screen
   // Time a few pictures, and start with as much detail as this device can keep up.
   {
-    const pixel = new Uint8Array(4),
-      once = () => {
-        const a = performance.now();
-        draw(0);
-        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-        return performance.now() - a;
-      };
     for (; ; pace.step++, applySize(), await pause()) {
       const enough = stay * screen.turn * 0.9;
       let least = Infinity;
-      for (let i = 0, spent = 0; i < 4 && spent < 60 && least > enough; i++) {
-        const ms = once();
+      // The first one after a change of size can be slow on any device, so there are always two before it counts.
+      for (
+        let i = 0, spent = 0;
+        i < 4 && (i < 2 || spent < 60) && least > enough;
+        i++
+      ) {
+        const ms = cost();
         spent += ms;
         least = Math.min(least, ms);
       }

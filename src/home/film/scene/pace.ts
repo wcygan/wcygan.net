@@ -23,7 +23,7 @@ export function rungs(
   if (turns > 1 && !cool) list.push([most, first, Math.ceil(turns / 2)]);
   for (let s = most; s > least * 1.04; s *= 0.85) list.push([s, first, turns]);
   for (let row = first; row < rows; row++) list.push([least, row, turns]);
-  for (let s = least * 0.85; s > 0.55; s *= 0.85)
+  for (let s = least * 0.85; s > Math.max(0.55, most * 0.4); s *= 0.85)
     list.push([s, rows - 1, turns]);
   return list;
 }
@@ -126,8 +126,11 @@ export class Pace {
     this.fresh();
   }
 
-  /** Takes the time since the last picture, in ms, and the number of the lowest step. Returns true when the step changed. */
-  next(ms: number, lowest: number): boolean {
+  /**
+   * Takes the time since the last picture, in ms, and the number of the lowest step. Returns true when the step changed.
+   * `cost` draws one picture and says how many ms that took. It is only asked before detail would be taken away.
+   */
+  next(ms: number, lowest: number, cost?: () => number): boolean {
     // One picture a second is a browser resting a covered page, not a slow computer.
     if (ms > 900) {
       this.fresh();
@@ -148,6 +151,8 @@ export class Pace {
     } else this.calm();
     this.last = ms;
     this.smooth = this.average < this.goal * 1.06 ? this.smooth + ms : 0;
+    if (this.slow > 800 && !this.strict && cost && this.capped(cost()))
+      return false;
     if (this.slow > 800 || (this.strict && this.late > 0.08))
       return this.down(lowest);
     if (this.limit && this.average < this.goal * 0.86 && this.smooth > 2_000)
@@ -173,6 +178,20 @@ export class Pace {
 
   private calm() {
     this.slow = this.pictures = this.steady = this.steadyTime = 0;
+  }
+
+  /**
+   * Whether pictures take more turns of the screen than drawing one needs. Then something else holds them back, like the
+   * battery saver of an iPhone, which can allow as few as 24 a second. Less detail would change nothing, so that pace is accepted.
+   */
+  private capped(cost: number) {
+    const each = this.slow / this.pictures,
+      needs = Math.max(1, Math.ceil((cost * 1.1) / this.want)) * this.want;
+    if (needs > each * 0.85) return false;
+    this.limit = each;
+    this.same = this.before = 0;
+    this.fresh();
+    return true;
   }
 
   private down(lowest: number) {
