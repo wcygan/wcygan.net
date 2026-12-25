@@ -1,10 +1,16 @@
 /** Runs in the workers that `early` has started. Where a worker can't do this, the page loads the same file and does the work itself. */
-import { make, type JobName, type PartName } from "./make";
+import { KINDS } from "../pack/bundle";
+import { make, type JobName } from "./make";
 
-/** A finished part, or the end of a job and what went wrong with it. */
-export type News =
-  | { name: PartName; part: unknown }
-  | { job: JobName; error?: string };
+/** What to make, or its number among the kinds of a bundle, which one of them, and from what. */
+export type Work = [name: JobName | number, n?: number, bytes?: ArrayBuffer];
+/** Something finished, or what went wrong with it. */
+export interface News {
+  name: JobName;
+  n: number;
+  part?: unknown;
+  error?: string;
+}
 
 declare global {
   interface Window {
@@ -12,8 +18,6 @@ declare global {
   }
 }
 
-/** What to make, and from what. */
-type Work = [name: JobName, bytes?: ArrayBuffer];
 const here = self as unknown as {
   /** What has come before this code. */
   bayJobs: Work[];
@@ -31,22 +35,19 @@ function owned(x: unknown, all: Set<Transferable>): Set<Transferable> {
   return all;
 }
 
-async function work([name, bytes = new ArrayBuffer(0)]: Work) {
+async function work([what, n = 0, bytes = new ArrayBuffer(0)]: Work) {
+  const name =
+    typeof what === "number" ? (KINDS[what] as JobName) : (what as JobName);
   try {
-    await make(name, bytes, (part, made, keep) =>
-      here.postMessage(
-        { name: part, part: made },
-        keep ? [] : [...owned(made, new Set())],
-      ),
-    );
-    here.postMessage({ job: name });
+    const part = await make(name, n, bytes);
+    here.postMessage({ name, n, part }, [...owned(part, new Set())]);
   } catch (error) {
-    here.postMessage({ job: name, error: String(error) });
+    here.postMessage({ name, n, error: String(error) });
   }
 }
 
 if (typeof document !== "undefined") window.bayMake = make;
 else {
-  here.onmessage = ({ data }) => work(data);
-  here.bayJobs.forEach(work);
+  here.onmessage = ({ data }) => void work(data);
+  here.bayJobs.forEach((job) => void work(job));
 }

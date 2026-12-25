@@ -2,7 +2,8 @@
  * The evening light: where the sun stands, the color of the air in each direction, and how far the shore's shadow reaches. Plain numbers and shader
  * code, so the shaders can be on their way before anything else has loaded.
  */
-import { GUSTS } from "./codes";
+import { ACROSS, BLOCK, DOWN, NORTH, WEST } from "../pack/lake";
+import { GUSTS, TILES } from "./codes";
 import { SUN } from "./sun";
 
 type RGB = readonly [number, number, number];
@@ -47,6 +48,14 @@ const flat = Math.hypot(SUN[0], SUN[2]),
 export const HEAD =
   "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow;\n";
 
+/** For vertex shaders: where a place is in the picture. Places are measured from the camera, because the numbers of those at the ends of the lake are too large to be fine enough for what is close to it. */
+export const CLIP = /* glsl */ `
+  uniform vec4 uClip[4]; uniform vec3 uEye;
+  vec4 clip(vec3 from) { vec4 w = vec4(from, 1.0); return vec4(dot(uClip[0], w), dot(uClip[1], w), dot(uClip[2], w), dot(uClip[3], w)); }`;
+/** The whole lake with the land around it: where it begins, and its width and depth. */
+export const WORLD = /* glsl */ `
+  const vec4 WORLD = vec4(${[WEST, NORTH, ACROSS * BLOCK, DOWN * BLOCK].map((n) => n.toFixed(1)).join(", ")});`;
+
 const band = (c: readonly RGB[]) => `band(k, ${c.map(vec3).join(", ")})`;
 /** For shaders with a `uEye`, the place of the camera. */
 export const AIR = /* glsl */ `
@@ -67,21 +76,24 @@ export const AIR = /* glsl */ `
     return mix(c, (horizon(way) * .9 + ${vec3(SKY.glow)} * k * k * .22) * mix(vec3(.56, .92, 1.6), vec3(1.0), sqrt(l)), l);
   }`;
 
-/** The map of evening shadows: for each place, the height below which the sun is hidden by the land, trees and houses around the bay. */
+/**
+ * The map of evening shadows: for each place, the height below which the land, trees and houses around it hide the sun. It holds the blocks around the boat, and a place
+ * always lies at the same spot in it, however far the boat goes. `uNearBox` is the middle of the part that counts, half its width, and how much it counts yet.
+ */
 export const SHADE = /* glsl */ `
-  uniform sampler2D uShade, uNoise;
-  float shadeTop(vec2 p) { vec2 uv = p / 1524.003 + .5; return textureLod(uShade, vec2(uv.x, 1.0 - uv.y), 0.0).r * 91.8 - 12.0; }
+  uniform sampler2D uShade, uNoise; uniform vec4 uNearBox;
+  float shadeTop(vec2 p) { return textureLod(uShade, p / ${(TILES * BLOCK).toFixed(1)}, 0.0).r * 91.8 - 12.0; }
   /** How much of the sun reaches a place: 0 in the shore's shadow, 1 in the open. Between the trees, long bands of light get through. */
   float sunAt(vec3 at) {
-    vec2 q = abs(at.xz); float under = shadeTop(at.xz) - at.y; if (under < -1.2 || max(q.x, q.y) > 755.0) return 1.0;
+    vec2 q = abs(at.xz - uNearBox.xy); float off = max(q.x, q.y) / uNearBox.z, under = shadeTop(at.xz) - at.y; if (under < -1.2 || off > 1.0) return 1.0;
     // The pattern stays the same along every ray of the sun.
     float gap = textureLod(uNoise, vec2(dot(at.xz, vec2(-SUNWAY.y, SUNWAY.x)) * .031, (at.y - dot(at.xz, SUNWAY) * ${num(SUN[1] / flat)}) * .045), 0.0).r;
-    return max(max(smoothstep(1.0, -1.2, under), smoothstep(.55, .72, gap) * .8 * smoothstep(19.0, 6.0, under)), smoothstep(715.0, 755.0, max(q.x, q.y)));
+    return max(max(smoothstep(1.0, -1.2, under), smoothstep(.55, .72, gap) * .8 * smoothstep(19.0, 6.0, under)), max(smoothstep(.85, 1.0, off), 1.0 - uNearBox.w));
   }`;
 
 /** The shadow picture that the sun's own camera takes, looked up at five places on a small disc that turns from pixel to pixel. */
 export const SHADOW = /* glsl */ `
-  uniform sampler2DShadow uShadow; uniform float uTexel, uShaded; // the size of its dots, and how dark shadows are yet, from 0 to 1
+  uniform sampler2DShadow uShadow; uniform float uTexel, uShaded; // the size of its dots, and how dark shadows are yet, from 0 to 1. Browsers take longer to prepare a shader for each other kind of picture that it uses.
   float shadowAt(vec3 p) {
     p.z -= .0008; if (uShaded <= 0.0 || min(p.x, p.y) < 0.0 || max(max(p.x, p.y), p.z) > 1.0) return 1.0;
     float a = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) * 6.2831853; vec2 c = vec2(cos(a), sin(a)) * uTexel, s = vec2(-c.y, c.x);

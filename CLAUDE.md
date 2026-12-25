@@ -14,6 +14,7 @@ bun run pre-commit  # Format, typecheck, and tests
 bun run test        # Vitest unit tests
 bun run build       # Production build and prerendering
 bun run bench:film  # Is the home film slower to draw than at the last commit?
+bun run bench:start # Does the built home page show its film later than at the last commit?
 bun scripts/verify-reading-path.ts # Browser checks with the dev server running
 bun scripts/audit-demo-copy.ts    # Review copy in article-imported demo code
 ```
@@ -184,7 +185,7 @@ Webring footer closes every route. On the film at `/` it is in the menu.
 
 ## The film at `/`, and the homepage at `/writing`
 
-The first page of the site is a film of an evening on Williams Bay, drawn live,
+The first page of the site is a film of an evening on Geneva Lake, drawn live,
 with the name and five links on top of it. The page that used to be there, with
 the full identity hero and the writing list, is now `/writing`. Everything that
 this guide says about the homepage, its hero, its scale and its composition is
@@ -194,24 +195,26 @@ That includes the `/` in the list of routes under "Visual validation matrix".
 Load the repository's `$wcygan-home-film` skill before changing or debugging any
 of this.
 
-- `src/home/HomePage.tsx` and `home.css` hold the name, the links and the menu.
-  While the camera is high above the bay, the links lie in a row in the sky, and
-  pointing at one holds the camera there. When it dives, they fold into the menu
-  button at the top right. Hovering opens the menu until the pointer leaves, and a
-  click keeps it open.
+- `src/home/HomePage.tsx`, `home.css` and `home-menu.css` hold the name, the links
+  and the menu. While the camera is high above the lake, the links lie in a row in
+  the sky, and pointing at one holds the camera there. When it dives, they fold into
+  the menu button at the top right. Hovering opens the menu until the pointer leaves,
+  and a click keeps it open.
 - `src/home/film/` is the film. Its README explains the parts, and the rules that
   keep its start quick. `bun scripts/film/stills.ts` makes its stills again, which
-  every visible change to its first picture needs. The measurements, photos and
-  models behind its data are in another project, `baja-boat-236`.
+  every visible change to its first picture needs, and `bun scripts/film/starts.ts`
+  the files that visits begin with. The measurements, photos and models behind its
+  data are in another project, `baja-boat-236`.
 - `src/home/icons/` draws the five moving icons with one small shader, after the
   film has started. `*.webp` are stills of their first moment, for the time before
-  that, reduced motion, and browsers that can't draw them.
+  that, reduced motion, and browsers that can't draw them. `stills.avif` holds all
+  five and is a part of the page's HTML.
 - Starting fast matters most. `src/home/film/first.ts` writes scripts into the
   page's HTML that begin with the shaders and the data before any other code has
   arrived. For the same reason `/` loads neither `app.css` nor web fonts, and
   links between it and other pages load a new document. Compare the start before
-  and after any change, on a phone if possible: `/?time` shows how long each step
-  took.
+  and after any change with `bun run bench:start`, and on a phone if possible:
+  `/?time` shows how long each step took.
 - The credit for OpenStreetMap is required. It is at the bottom left at first,
   and in the menu later.
 - After a visual change, check the overview, the dive, and the menu with a mouse,
@@ -344,7 +347,7 @@ mark lines, write their numbers after the language, as in `sql {3}`.
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
 | `src/styles/app.css`           | What every page shares, the homepage and its card, and what only one post has: the map, the hot dog and the list of software |
 | `src/pieces/pieces.css`        | Posts: their text, code, drawings and controls                                                                               |
-| `src/home/home.css`            | The film at `/`, which loads neither of the others                                                                           |
+| `src/home/*.css`               | The film at `/`, which loads neither of the others: `home.css` for its first picture, `home-menu.css` for the rest           |
 | `src/styles/draft-figures.css` | Nothing on the site. The rules of the older figures, for anyone who shows one again                                          |
 
 - One canonical rule should own each shared primitive. Change it, instead of

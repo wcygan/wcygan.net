@@ -1,17 +1,17 @@
 /**
- * Ways the film can begin: where the camera hangs, high above the shore on one side of the bay or the other, and the place in the bay it looks toward. This is all that the page
- * has to know before the scene arrives, to show the right still picture.
+ * Ways the film can begin: where the camera hangs, high above some part of the shore, and the place on the water it looks toward. This is all that the page
+ * has to know before the scene arrives, to show the right still picture. Where the boats are comes with the scene: scripts/film/lineups.ts finds good places for them.
  */
 type P = readonly [x: number, z: number];
 export interface Opening {
   id: string;
   eye: readonly [x: number, y: number, z: number];
   toward: P;
-  /** Two numbers for setting out the boats that put the Baja near the middle of the first picture, whatever the shape of the window. */
-  starts: readonly [number, number];
-  /** Where the horizon crosses the picture, from 0 in the middle to 1 at the top. */
-  sky: number;
 }
+/** Where the horizon crosses every first picture, from 0 in the middle to 1 at the top. */
+export const SKY = 0.5;
+/** So many dots has the blurred picture of a beginning. */
+export const BLUR = { wide: 16, high: 20 };
 
 /** Height of the first picture in degrees. Narrow windows see a little more. */
 export const openingHeight = (wide: number) => {
@@ -24,131 +24,101 @@ export const SHAPES = {
   tall: { until: 0.8, up: 0.543, wide: 0.75 },
   wide: { until: Infinity, up: 0.5085, wide: 1.83 },
 };
-/** The shape of the sketches. It shows all that either of the stills does. */
-export const SKETCH = { up: 0.543, wide: 1.714 };
 
 export const OPENINGS: Opening[] = [
   {
-    id: "beach",
+    id: "Williams Bay beach",
     eye: [230, 95, -755],
     toward: [200, -330],
-    starts: [2, 143],
-    sky: 0.5,
   },
   {
-    id: "village",
-    eye: [60, 120, -720],
-    toward: [190, -260],
-    starts: [137, 73],
-    sky: 0.5,
+    id: "Riviera",
+    eye: [8190, 103, -2240],
+    toward: [8200, -1800],
   },
   {
-    id: "east end",
-    eye: [680, 108, -620],
-    toward: [380, -320],
-    starts: [67, 53],
-    sky: 0.5,
+    id: "yacht club",
+    eye: [225, 104, 2885],
+    toward: [270, 2450],
   },
   {
-    id: "marina",
-    eye: [500, 98, -720],
-    toward: [330, -310],
-    starts: [149, 42],
-    sky: 0.5,
+    id: "Yerkes lawn",
+    eye: [-422, 108, 430],
+    toward: [35, 230],
   },
   {
-    id: "west end",
-    eye: [10, 105, -700],
-    toward: [150, -300],
-    starts: [25, 39],
-    sky: 0.5,
+    id: "Stone Manor",
+    eye: [8610, 108, -1230],
+    toward: [8200, -1120],
   },
   {
-    id: "highest",
-    eye: [280, 125, -755],
-    toward: [330, -270],
-    starts: [118, 95],
-    sky: 0.5,
+    id: "Fontana",
+    eye: [-2965, 102, 2850],
+    toward: [-2560, 2690],
   },
   {
-    id: "northwest corner",
-    eye: [-300, 114, -588],
-    toward: [110, -262],
-    starts: [89, 44],
-    sky: 0.5,
+    id: "the Narrows",
+    eye: [5085, 106, 895],
+    toward: [4870, 530],
   },
   {
     id: "west lawn",
-    eye: [-250, 98, -330],
-    toward: [130, -100],
-    starts: [13, 1],
-    sky: 0.5,
+    eye: [-323, 104, -374],
+    toward: [80, -130],
   },
   {
-    id: "west piers",
-    eye: [-320, 104, -20],
-    toward: [110, 90],
-    starts: [14, 9],
-    sky: 0.5,
+    id: "Green Gables",
+    eye: [6080, 112, -612],
+    toward: [6060, -180],
   },
   {
-    id: "west shore",
-    eye: [-330, 108, 180],
-    toward: [90, 195],
-    starts: [56, 41],
-    sky: 0.5,
+    id: "Black Point",
+    eye: [2334, 108, 1636],
+    toward: [2450, 1210],
   },
   {
-    id: "below Yerkes",
-    eye: [-422, 108, 430],
-    toward: [35, 230],
-    starts: [31, 336],
-    sky: 0.5,
+    id: "Cisco Bay",
+    eye: [2306, 110, -509],
+    toward: [2330, -80],
   },
   {
-    id: "Conference Point",
-    eye: [-425, 110, 560],
-    toward: [-60, 236],
-    starts: [101, 408],
-    sky: 0.5,
+    id: "marina",
+    eye: [490, 98, -695],
+    toward: [335, -300],
   },
   {
-    id: "east shore",
-    eye: [790, 96, -330],
-    toward: [470, -60],
-    starts: [8, 0],
-    sky: 0.5,
+    id: "Big Foot Beach",
+    eye: [8420, 98, 551],
+    toward: [8030, 330],
   },
   {
-    id: "east moorings",
-    eye: [810, 104, -120],
-    toward: [460, 130],
-    starts: [30, 17],
-    sky: 0.5,
+    id: "college",
+    eye: [-1624, 110, 709],
+    toward: [-1340, 1040],
   },
   {
-    id: "east woods",
-    eye: [805, 112, 20],
-    toward: [450, 215],
-    starts: [14, 2],
-    sky: 0.5,
+    id: "country club",
+    eye: [5660, 106, 1395],
+    toward: [5560, 970],
   },
   {
     id: "Cedar Point",
     eye: [715, 106, 560],
     toward: [468, 160],
-    starts: [1, 14],
-    sky: 0.5,
   },
 ];
 
-/** How many different first pictures there are: each opening with either of its starts. */
+/** The name of the file that a visit begins with. */
+export const startOf = (opening: number, tall: boolean) =>
+  `start-${opening}-${tall ? "tall" : "wide"}.bin`;
+/** How far the clouds are turned around the horizon, in radians, so that each opening has a sky of its own. Their light is painted on, so it only suits a turn of about 1 or less. */
+export const cloudsAt = (opening: number) =>
+  (((opening * 7) % 16) / 15 - 0.5) * 1.8;
+
+/** How many different first pictures there are: each opening with two sets of boats. */
 export const BEGINNINGS = OPENINGS.length * 2;
-/** The opening of a first picture, and the number that sets out its boats. */
-export const beginning = (n: number) => {
-  const opening = OPENINGS[n % OPENINGS.length];
-  return {
-    opening,
-    boats: opening.starts[Math.floor(n / OPENINGS.length) % 2],
-  };
-};
+/** The opening of a first picture, and the number of its set of boats. */
+export const beginning = (n: number) => ({
+  opening: OPENINGS[n % OPENINGS.length],
+  set: Math.floor(n / OPENINGS.length) % 2,
+});

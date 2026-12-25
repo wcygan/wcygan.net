@@ -30,7 +30,7 @@ export const Route = createFileRoute("/")({
       { property: "og:image:height", content: "630" },
       {
         property: "og:image:alt",
-        content: "A motorboat crossing Williams Bay on a summer evening",
+        content: "A motorboat crossing Geneva Lake on a summer evening",
       },
       { name: "twitter:card", content: "summary_large_image" },
     ],

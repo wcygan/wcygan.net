@@ -1,6 +1,6 @@
 /**
- * Draws the still pictures of the film with the film itself: the first live picture of every beginning, which stands in until that one is there, the sketches that stand in for
- * those, and the picture that shared links show. Run it after any change to how the film looks when it begins, or the picture will jump there:
+ * Draws the still pictures of the film with the film itself: the first live picture of every beginning, which stands in until that one is there, a blurred one that is part
+ * of the page, and the picture that shared links show. Run it after any change to how the film looks when it begins, or the picture will jump there:
  *
  *   bun scripts/film/stills.ts
  *
@@ -17,16 +17,15 @@ import {
   serve,
   startBrowser,
 } from "../benchmark-browser";
-import { DOTS, sketch } from "../../src/home/film/sketch";
+import { blur } from "./blur";
 import type { Instant, Shape, Stills } from "./stills-page";
 
 const FOLDER = "src/home/film/stills",
+  BLURRED = "src/home/film/blur.avif",
+  TOPS = "src/home/film/blur.json",
   SHARED = "public/home/share.jpg";
 /** Height in pixels of the finished stills, and how closely each shape keeps to what was drawn. */
-const SIZES: Record<
-  Exclude<Shape, "sketch">,
-  { high: number; quality: number }
-> = {
+const SIZES: Record<Shape, { high: number; quality: number }> = {
   tall: { high: 1280, quality: 40 },
   wide: { high: 1600, quality: 30 },
 };
@@ -34,17 +33,6 @@ const SIZES: Record<
 const MOMENT: Instant = [7, 46, 62];
 
 const bytes = (url: string) => Buffer.from(url.split(",", 2)[1], "base64"),
-  /** Softened first, or the finest waves would show as ripples. */
-  sketched = async (picture: Buffer) => {
-    const [width, height] = [DOTS.width * 2, DOTS.height * 2],
-      dots = await sharp(picture)
-        .removeAlpha()
-        .resize(width, height, { fit: "fill", kernel: "lanczos3" })
-        .blur(width / 64)
-        .raw()
-        .toBuffer();
-    return sketch(dots, width, height);
-  },
   programs: ChildProcess[] = [],
   folder = await mkdtemp(join(tmpdir(), "film-stills-"));
 try {
@@ -65,14 +53,11 @@ try {
   const count = await page.evaluate<number>(
       `import("/scripts/film/stills-page.ts").then(() => stills.count)`,
     ),
-    saved: Promise<[shape: Shape, size: number]>[] = [],
-    sketches: Promise<string>[] = [];
+    saved: Promise<[shape: Shape, size: number]>[] = [];
   for (let n = 0; n < count; n++) {
     const drawn = await page.evaluate<Awaited<ReturnType<Stills["still"]>>>(
       `stills.still(${n}, 800)`,
     );
-    // Every place comes twice, with other boats. No sketch shows those.
-    if (n < count / 2) sketches.push(sketched(bytes(drawn.sketch)));
     for (const [shape, { high, quality }] of Object.entries(SIZES) as [
       Shape,
       { high: number; quality: number },
@@ -98,10 +83,8 @@ try {
       `${sizes.length} ${shape} stills of ${Math.min(...sizes)} to ${Math.max(...sizes)} kB`,
     );
   }
-  const letters = JSON.stringify(await Promise.all(sketches), null, 2);
-  await writeFile(join(FOLDER, "sketches.json"), `${letters}\n`);
   console.log(
-    `${sketches.length} sketches with ${Math.round(letters.length / 1000)} kB in all`,
+    `The blurred ones have ${await blur(FOLDER, BLURRED, TOPS)} bytes`,
   );
   const shared = await sharp(
     bytes(

@@ -1,6 +1,6 @@
 /** The shader of the lake, with its waves, what they mirror, the sun's path, shallows and foam, and of the evening sky, with the disc from which everything shiny mirrors it. */
 import { GAP, STEEPEST } from "./codes";
-import { AIR, FARTHER, GRAIN, HEAD, KEPT, SKYAT } from "./light";
+import { AIR, CLIP, FARTHER, GRAIN, HEAD, KEPT, SKYAT, WORLD } from "./light";
 import { WIND } from "./sun";
 import { RUFFLED } from "./surface";
 
@@ -9,10 +9,10 @@ const wind = Math.atan2(WIND[1], WIND[0]),
     `vec2(${[Math.cos(wind + turn), Math.sin(wind + turn)].map((n) => n.toFixed(5)).join(", ")})`;
 
 export const vertex = /* glsl */ `${HEAD}
-  uniform vec4 uClip[4], uFarBox; uniform vec3 uAhead, uSide, uUp; uniform float uPass; out vec3 vWorld;
+  ${CLIP} ${WORLD} uniform vec3 uAhead, uSide, uUp; uniform float uPass; out vec3 vWorld;
   void main() {
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-    if (uPass < .5) { vWorld = vec3(uFarBox.x + corner.x * uFarBox.z, 0.0, uFarBox.y + corner.y * uFarBox.w); vec4 w = vec4(vWorld, 1.0); gl_Position = vec4(dot(uClip[0], w), dot(uClip[1], w), dot(uClip[2], w), dot(uClip[3], w)); }
+    if (uPass < .5) { vWorld = vec3(WORLD.xy + corner * WORLD.zw, 0.0).xzy; gl_Position = clip(vWorld - uEye); }
     else { corner = corner * 2.0 - 1.0; gl_Position = vec4(corner, 1.0, 1.0); vWorld = uPass > 1.5 ? vec3(corner / .992, 0.0) : uAhead + uSide * corner.x + uUp * corner.y; } // the way each corner looks, or its place on the disc
   }`;
 

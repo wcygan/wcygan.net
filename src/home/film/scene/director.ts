@@ -3,7 +3,8 @@
  * or slowing down to let it run past, always with something worth seeing beyond the boat. There are no cuts. Every shot is a smooth
  * function of time, and one shot eases into the next slowly enough to follow, so nothing jumps, shakes or lags behind the boat.
  */
-import { openingHeight, type Opening } from "../openings";
+import { SUN } from "../draw/sun";
+import { SKY, openingHeight, type Opening } from "../openings";
 import { clamp, lerp, mulberry, smooth } from "./kit";
 import { Camera, Vector3 } from "./math";
 import { AHEAD, type Voyage } from "./voyage";
@@ -81,6 +82,7 @@ interface Blend {
   lasts: number;
   turn: number;
   travel: number;
+  /** Whether a flight that leaves out its middle is on the far side of it. */ over: boolean;
 }
 /** Looking for the shot to change to at time `at`: the ones to choose from, how many have been judged, and the best so far. */
 interface Search {
@@ -191,6 +193,8 @@ const place = (o: Look, out: Vector3) =>
     o.z + Math.cos(o.turn) * o.away,
   );
 
+/** Looking this way, as `turn`, the sun is ahead. */
+const SUNNY = Math.atan2(-SUN[0], -SUN[2]);
 /** Seconds that the dive from the opening to the Baja takes. */
 const DIVE = 6.5;
 /** Turning speed that the picture may reach while one shot becomes the next, in degrees per second. */
@@ -203,6 +207,10 @@ const AROUND = 160 * DEG,
   GLIDE = 0.32;
 /** How steeply the camera may be made to look down. Any steeper, and the shore and the sky are gone. */
 const STEEPEST = 0.78;
+/** A flight over more metres than FAR leaves out its middle: it goes LEG metres toward the end, and comes in over the last LEG metres, which takes LEAP seconds in all. */
+const FAR = 1800,
+  LEG = 600,
+  LEAP = 8;
 /** What dragging does: go around what the picture shows and rise above it, or, from the shore, look sideways and down. */
 const AXES = ["turn", "tilt", "yaw", "pitch"] as const;
 const LIMITS = {
@@ -225,12 +233,17 @@ export class Director {
   /** The shot being left, the one being reached, and the change between them. */
   private from: Cue;
   private to: Cue;
-  private blend: Blend = { began: -99, lasts: 1, turn: 0, travel: 0 };
+  private blend: Blend = settled(-99);
+  /** The last change from one shot to another, even if it now goes on underneath a new one. */
+  private flight = this.blend;
   /** When the present shot is over, and the search for the next one. */
   private over: number;
   private search: Search | null = null;
   private readonly recent: Kind[] = [];
   private readonly seen = new Map<string, number>();
+  /** How nice it is to look each way from where the boat will be, all around in equal steps, and the best of them. */
+  private readonly views = new Float32Array(16);
+  private best = 0;
   /** Shots since the last time all the way around the boat. */
   private since = 0;
   /** Until the camera has left the opening. */
@@ -280,7 +293,7 @@ export class Director {
     a: blank(),
     b: blank(),
     ride: nowhere(),
-    blend: { began: 0, lasts: 1, turn: 0, travel: 0 },
+    blend: settled(0),
   };
   private readonly hit = new Vector3();
 
@@ -293,11 +306,13 @@ export class Director {
     private readonly sights: Sight[],
     private readonly top: (x: number, z: number, soon?: number) => number,
     private readonly room: (x: number, z: number) => number,
+    /** How far the lake goes on in a direction, which is told like `turn`. */
+    private readonly reach: (x: number, z: number, turn: number) => number,
     opening: Opening,
     seed: number,
   ) {
     this.random = mulberry(seed ^ 0x2f6e2b1);
-    const { eye, toward, sky } = opening,
+    const { eye, toward } = opening,
       r = (a: number, b: number) => a + (b - a) * this.random();
     this.over = r(5, 5.8);
     this.from = this.to = {
@@ -305,7 +320,7 @@ export class Director {
         eye,
         this.over,
         Math.atan2(eye[0] - toward[0], eye[2] - toward[1]),
-        sky,
+        SKY,
       ),
       began: 0,
     };
@@ -337,11 +352,28 @@ export class Director {
   arrived(t: number) {
     return t - this.blend.began >= this.blend.lasts;
   }
+  /** Whether the camera is about to choose its next shot, and looks where everything will be by then. */
+  get choosing() {
+    return this.search !== null;
+  }
+  /** Whether what the camera is lined up with is there: x, z and how wide the place is. The camera would jump if that turned up elsewhere now. */
+  holds(x: number, z: number, wide: number) {
+    const s = this.sights.find(({ id }) => id === this.sight),
+      at = s?.at(0);
+    return !!at && Math.hypot(at[0] - x, at[1] - z) < wide;
+  }
   /** Be there at once, for when time stands still. */
   cut(t: number) {
     this.blend.began = t - this.blend.lasts;
+    this.blend.over = true;
     this.over = t + this.to.shot.lasts;
     this.update(t, 0, true);
+  }
+  /** Goes on beyond the middle of a long flight, if it is time. Then the next picture shows another place. */
+  leap(t: number) {
+    const f = this.flight;
+    if (f.travel <= FAR || f.over || t - f.began < f.lasts / 2) return false;
+    return (f.over = true);
   }
   /** Half the width of a picture in radians, from its height in degrees. */
   private half(fov: number) {
@@ -458,13 +490,19 @@ export class Director {
   private settle(t: number) {
     const h = this.hand,
       { turn } = h.now;
+    // What lies beyond the steepest view doesn't show, so nothing would move until it is used up.
+    for (const tilt of [h.now, h.want])
+      tilt.tilt = clamp(tilt.tilt, ...this.tilts);
     Object.assign(h.speed, none());
     h.idle = 99;
     h.fade = 0;
     if (this.c.stand > 0 || !turn) return;
-    const { shot, began } = this.leaving(t);
-    if (began === t)
-      this.blend = { began: t - 1, lasts: 1, turn: 0, travel: 0 };
+    const under = { ...this.blend },
+      { shot, began } = this.leaving(t, under);
+    if (began === t) {
+      this.flight = under;
+      this.blend = settled(t - 1);
+    }
     this.from = this.to = {
       began,
       shot: {
@@ -511,7 +549,7 @@ export class Director {
         },
       },
     };
-    this.blend = { began: last - 1, lasts: 1, turn: 0, travel: 0 };
+    this.blend = this.flight = settled(last - 1);
     this.over = Infinity;
     this.search = null;
     this.frozen = true;
@@ -749,7 +787,7 @@ export class Director {
       orbit(
         "high",
         r(10, 14),
-        Math.PI + side * r(0, 60) * DEG,
+        this.best + side * r(0, 60) * DEG,
         side * r(1, 2.4) * DEG,
         [r(30, 40), r(23, 30)],
         [r(10, 15), r(7, 10)],
@@ -764,7 +802,7 @@ export class Director {
       orbit(
         "wide",
         r(9, 13),
-        Math.PI + r(-50, 60) * DEG,
+        this.best + r(-55, 55) * DEG,
         r(-1.4, 1.4) * DEG,
         [r(21, 29), r(18, 24)],
         [r(2.8, 5.4), r(2.6, 4.4)],
@@ -846,9 +884,8 @@ export class Director {
   }
 
   /** What is being left: the present shot or, in the middle of a change, that change going on underneath, so nothing jolts. */
-  private leaving(t: number): Cue {
-    const { from, to } = this,
-      blend = { ...this.blend };
+  private leaving(t: number, blend = { ...this.blend }): Cue {
+    const { from, to } = this;
     if (t - blend.began >= blend.lasts) return to;
     return {
       began: t,
@@ -884,6 +921,7 @@ export class Director {
     }
     this.soon = 0;
     const travel = Math.hypot(b.x - a.x, b.z - a.z);
+    if (travel > FAR) step = 2 * LEG;
     let lasts = clamp(
       Math.max((1.875 * swing) / (SWING * DEG), 0.95 * Math.sqrt(step)),
       5.5,
@@ -891,11 +929,15 @@ export class Director {
     );
     // After a long wait the boat may be far away. Then the dive takes longer instead of going faster.
     if (this.fresh) lasts = Math.max(DIVE, 0.28 * Math.sqrt(step));
+    else if (travel > FAR) lasts = LEAP;
     else if (shot.kind === "hover") lasts = 7;
     else if (this.visiting || (travel > 60 && from.shot.kind !== "stand"))
-      lasts = clamp(3 + step / 110, 3.5, 9);
+      // Over kilometres it takes longer, but not much, because it also flies higher.
+      lasts =
+        clamp(3 + step / 110, 3.5, 9) +
+        2.2 * Math.log(Math.max(1, travel / 660));
     shot.total = lasts + shot.lasts;
-    return { began: t, lasts, turn, travel };
+    return { began: t, lasts, turn, travel, over: false };
   }
 
   /** How good the picture will be over the next seconds, on the way to this shot and in it. */
@@ -927,6 +969,7 @@ export class Director {
       push = 0;
     for (let i = 0; i < future.length; i++) {
       this.soon = i;
+      way.over = i > way.lasts / 2;
       mix(from, to, way, t + i, future[i], o, a, b);
       place(o, p);
       v.copy(p).sub(last);
@@ -953,12 +996,12 @@ export class Director {
       const now = clamp((i - 2) / 4),
         half = this.half(o.fov) * 0.86;
       n += now;
-      // Southeast is where the bay opens up and the evening light falls on things. Toward the sun it glitters, which is lovely once in a while.
+      // Toward the sun it glitters, which is lovely once in a while.
       sum +=
         now *
-        (0.6 * Math.cos(gaze - 195 * DEG) +
+        (this.view(gaze) +
           0.4 *
-            Math.exp(-((wrap(gaze - 110 * DEG) / 0.5) ** 2)) *
+            Math.exp(-((wrap(gaze - SUNNY) / 0.5) ** 2)) *
             (1 - (seen.get("sun") ?? 0)));
       for (const s of this.sights) {
         const [sx, sz] = s.at(i),
@@ -1005,6 +1048,24 @@ export class Director {
     return score + this.random() * 0.5;
   }
 
+  /** Look around from a place: water that goes on for long is good, and so is light that falls on things from behind the camera. */
+  private survey({ x, z }: Ride) {
+    const { views } = this,
+      step = TURN / views.length;
+    for (let i = 0; i < views.length; i++)
+      views[i] =
+        0.65 * smooth(200, 2400, this.reach(x, z, i * step)) -
+        0.35 * Math.cos(i * step - SUNNY);
+    this.best = views.indexOf(Math.max(...views)) * step;
+  }
+  private view(turn: number) {
+    const { views } = this,
+      n = views.length,
+      u = (((turn / TURN) % 1) + 1) * n,
+      i = Math.floor(u);
+    return lerp(views[i % n], views[(i + 1) % n], u - i);
+  }
+
   /** Begin to look for what comes next, `time` seconds before it is needed. Judging it all takes longer than one picture may, so `weigh` spreads it over those before. */
   private seek(t: number, time: number) {
     const { way } = this.boat,
@@ -1018,6 +1079,7 @@ export class Director {
       s += way.pace(s) * 0.5;
       s += way.pace(s) * 0.5;
     }
+    this.survey(future[8]);
     // The dive ends in a turn all the way around the boat.
     const all = this.candidates(future[0], start),
       shots = this.fresh ? all.filter((s) => s.kind === "around") : all;
@@ -1067,7 +1129,7 @@ export class Director {
     this.over = blend.began + shot.total;
     this.from = from;
     this.to = { shot, began: blend.began };
-    this.blend = blend;
+    this.blend = this.flight = blend;
     if (shot.kind !== "stand") this.mark(shot);
   }
 
@@ -1080,7 +1142,7 @@ export class Director {
       z = o.z + Math.cos(o.turn) * o.away,
       half = this.half(o.fov);
     for (const [k, v] of seen) seen.set(k, v * 0.72);
-    if (Math.abs(wrap(o.turn - 110 * DEG)) < 0.5) seen.set("sun", 1);
+    if (Math.abs(wrap(o.turn - SUNNY)) < 0.5) seen.set("sun", 1);
     for (const s of this.sights) {
       const [sx, sz] = s.at(5);
       if (
@@ -1320,6 +1382,14 @@ export class Director {
   }
 }
 
+/** A change that was over long ago. */
+const settled = (began: number): Blend => ({
+  began,
+  lasts: 1,
+  turn: 0,
+  travel: 0,
+  over: true,
+});
 /** The picture at a moment of the change from one shot to another. The boat moves steadily from its place in the first picture to its place in the second. */
 function mix(
   from: Cue,
@@ -1332,8 +1402,12 @@ function mix(
   b: Look,
 ) {
   const w = ease((t - blend.began) / blend.lasts);
+  const { travel, over } = blend,
+    far = travel > FAR,
+    // Until it has left out the middle, a long flight never gets to its end.
+    along = far ? +over + ((w - +over) * 2 * LEG) / travel : w;
   to.shot.look(t - to.began, ride, b);
-  if (w >= 1) {
+  if (along >= 1) {
     Object.assign(out, b);
     return;
   }
@@ -1341,13 +1415,14 @@ function mix(
   // Keep going around the same side even if the other way becomes shorter meanwhile. On long flights, rise and look down from farther away.
   const turn = wrap(b.turn - a.turn - blend.turn) + blend.turn,
     middle = 4 * w * (1 - w),
-    rise = middle * smooth(60, 300, blend.travel);
+    rise = middle * smooth(60, 300, travel);
   blend.turn = turn;
-  out.x = lerp(a.x, b.x, w);
-  out.y = lerp(a.y, b.y, w);
-  out.z = lerp(a.z, b.z, w);
+  out.x = lerp(a.x, b.x, along);
+  out.y = lerp(a.y, b.y, along);
+  out.z = lerp(a.z, b.z, along);
   out.turn = a.turn + turn * w;
-  out.away = a.away * (b.away / a.away) ** w + rise * blend.travel * 0.22;
+  out.away =
+    a.away * (b.away / a.away) ** w + rise * (far ? 2 * LEG : travel) * 0.22;
   out.down = lerp(a.down, b.down, w) + rise * 0.2;
   out.fov = lerp(a.fov, b.fov, w);
   out.dip = lerp(a.dip, b.dip, w) + rise * 0.16;

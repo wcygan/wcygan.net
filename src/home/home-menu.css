@@ -1,0 +1,235 @@
+/*
+ * The menu, and what else happens on the home page after its first picture. This
+ * comes behind that picture in the HTML.
+ */
+
+/* Three lines. They cross when a click keeps the menu open. */
+.home-button {
+  z-index: 6;
+  right: var(--right);
+  top: var(--top);
+  width: 48px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  cursor: pointer;
+  transition:
+    opacity 0.5s 0.25s,
+    transform 0.5s 0.25s,
+    background-color 0.2s;
+}
+.home-button:hover,
+.home[data-open="true"] .home-button {
+  background-color: rgb(253 241 226 / 0.92);
+}
+.home-button i {
+  position: absolute;
+  left: 14px;
+  top: 21px;
+  width: 20px;
+  height: 2.2px;
+  border-radius: 2px;
+  background: currentColor;
+  color: var(--ink);
+  transition:
+    transform 0.28s cubic-bezier(0.3, 0.7, 0.3, 1),
+    opacity 0.2s;
+}
+.home-button i:first-child {
+  transform: translateY(-6.5px);
+}
+.home-button i:last-child {
+  transform: translateY(6.5px);
+}
+.home[data-pinned="true"] .home-button i:first-child {
+  transform: rotate(45deg);
+}
+.home[data-pinned="true"] .home-button i:nth-child(2) {
+  opacity: 0;
+}
+.home[data-pinned="true"] .home-button i:last-child {
+  transform: rotate(-45deg);
+}
+
+.home :is(a, .home-button):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .home-links li a:hover {
+    background-color: rgb(255 250 243 / 0.62);
+  }
+}
+
+/* The moving icons take the place of the still ones. */
+.home[data-live="true"] .home-icon::before {
+  visibility: hidden;
+}
+.home-live,
+.home-live canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.home-live {
+  z-index: 1;
+}
+
+/* As the camera dives, the row folds into the three lines. */
+.home[data-place="folding"] .home-links {
+  opacity: 0;
+  transform: scale(0.55) translateY(-6px);
+  pointer-events: none;
+  transition:
+    opacity 0.5s 0.05s,
+    transform 0.6s cubic-bezier(0.5, 0, 0.8, 0.5);
+}
+
+/* From then on it is a menu below them. */
+.home[data-place="menu"] .home-links {
+  top: calc(var(--top) + 52px);
+  right: var(--right);
+  width: 248px;
+  padding: 10px;
+  border-radius: 18px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  transform-origin: calc(100% - 24px) 0;
+  transition:
+    opacity 0.22s,
+    transform 0.3s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+/* Keeps it open while the pointer crosses the gap below the button. */
+.home[data-place="menu"] .home-links::before {
+  content: "";
+  position: absolute;
+  inset: -14px 0 100%;
+}
+.home[data-place="menu"] .home-links ul {
+  display: grid;
+  gap: 2px;
+}
+.home[data-place="menu"] .home-links li a {
+  gap: 20px;
+  padding: 9px 16px 9px 18px;
+  font-size: 17px;
+}
+.home[data-place="menu"] .home-icon {
+  width: 44px;
+  height: 44px;
+}
+.home[data-place="menu"] .home-links footer {
+  display: block;
+  margin: 8px 4px 0;
+  padding: 4px 0 2px;
+  border-top: 1px solid rgb(20 34 44 / 0.16);
+  font-size: 11px;
+  font-weight: 400;
+  text-align: center;
+  white-space: nowrap;
+}
+.home[data-place="menu"] .home-links footer p {
+  margin: 0;
+}
+.home[data-place="menu"] .home-links footer a {
+  display: inline-block;
+  padding: 6px 1px;
+  text-underline-offset: 2px;
+}
+.home[data-place="menu"][data-open="true"] .home-links li {
+  animation: home-link 0.34s calc(32ms * var(--n))
+    cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+}
+@keyframes home-link {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+.home[data-place="menu"][data-open="false"] .home-links {
+  opacity: 0;
+  visibility: hidden;
+  transform: scale(0.86) translateY(-8px);
+  transition:
+    opacity 0.18s,
+    transform 0.2s,
+    visibility 0s 0.2s;
+}
+
+/* From above there is nothing to pick yet, so the film's own buttons come with the dive. */
+.home
+  .bay[data-above="true"]:not(:has(button:focus-visible))
+  :is(.bay-tools, .bay-things) {
+  opacity: 0;
+  pointer-events: none;
+}
+.home .bay-loading,
+.home .bay-failed {
+  bottom: calc(48px + env(safe-area-inset-bottom) + var(--under));
+}
+.home:not([data-place="sky"]) .home-credit {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.6s,
+    visibility 0s 0.6s;
+}
+
+/* A phone on its side is too low for a list, so the menu is a row as well. */
+@media (max-height: 520px) {
+  .home[data-place="menu"] .home-links {
+    width: auto;
+  }
+  .home[data-place="menu"] .home-links ul {
+    display: flex;
+  }
+  .home[data-place="menu"] .home-links li {
+    flex: 1 1 0;
+  }
+  .home[data-place="menu"] .home-links li a {
+    flex-direction: column;
+    gap: 8px;
+    min-width: 78px;
+    padding: 8px 6px 6px;
+    font-size: 13px;
+  }
+  .home[data-place="menu"] .home-links footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 18px;
+  }
+}
+/* So is a small window, or a page that someone has zoomed into. */
+@media (max-height: 520px) and (max-width: 540px) {
+  .home[data-place="menu"] .home-links {
+    left: var(--left);
+  }
+  .home[data-place="menu"] .home-links li a {
+    min-width: 0;
+    padding: 8px 0 6px;
+    font-size: 12.5px;
+  }
+  .home[data-place="menu"] .home-links footer {
+    display: block;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home :is(h1, .home-button, .home-button i, .home-links, .home-credit, li) {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+@media (forced-colors: active) {
+  .home-button i {
+    background: ButtonText;
+  }
+}

@@ -204,7 +204,11 @@ async function waitForFile(path: string, timeoutMs: number): Promise<string> {
   throw new Error(`Timed out waiting for ${path}.`);
 }
 
-export async function startBrowser(chrome: string, profileDir: string) {
+export async function startBrowser(
+  chrome: string,
+  profileDir: string,
+  more: string[] = [],
+) {
   const browser = spawn(
     chrome,
     [
@@ -221,6 +225,7 @@ export async function startBrowser(chrome: string, profileDir: string) {
       "--force-device-scale-factor=1",
       "--remote-debugging-port=0",
       `--user-data-dir=${profileDir}`,
+      ...more,
       "about:blank",
     ],
     { stdio: "ignore" },

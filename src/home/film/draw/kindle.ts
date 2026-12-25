@@ -33,7 +33,8 @@ export interface Use {
 export type Recipe = readonly [vertex: string, fragment: string, use: Use];
 
 export interface Kindled {
-  gl: WebGL2RenderingContext;
+  /** The page's own canvas, or null where drawing isn't possible. */
+  open: () => WebGL2RenderingContext | null;
   /** Hands in a shader. Work on it begins at once. */
   add: (recipe: Recipe) => void;
   /** The shaders that were handed in since the last time. Once they are here, drawing with them makes nothing wait. */
@@ -46,8 +47,8 @@ declare global {
   interface Window {
     /** The shaders that the first picture needs. They are in the page's HTML. */
     bayShaders?: Recipe[];
-    /** What a script in there has begun with. Null where drawing isn't possible. */
-    bayKindled?: Kindled | null;
+    /** What a script in there has begun with. */
+    bayKindled?: Kindled;
   }
 }
 
@@ -153,13 +154,13 @@ export function tryOut(
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }
 
-/** Prepares each shader that it gets: compiles it and draws a dot with it. It works on three at a time, which is the quickest in Safari and in Chrome. */
+/** Prepares each shader that it gets: compiles it and draws a dot with it. Up to four at the same time are done sooner than one after the other. */
 export function workshop(
   gl: WebGL2RenderingContext,
   { link, tryOut }: Pick<Tools, "link" | "tryOut">,
 ) {
   const waiting: (() => void)[] = [];
-  let free = 3;
+  let free = 4;
   return async (recipe: Recipe) => {
     if (free) free--;
     else await new Promise<void>((go) => waiting.push(go));
@@ -176,62 +177,76 @@ export function workshop(
 const TOOLS = { openCard, link, tryOut, workshop };
 export type Tools = typeof TOOLS;
 
-/** Takes over a canvas that nothing has drawn on yet. */
-export function kindle(
-  gl: WebGL2RenderingContext | null,
-  tools: Tools,
-): Kindled | null {
-  if (!gl) return null;
-  const { openCard, link, tryOut, workshop } = tools,
-    make = workshop(gl, tools);
+/** Begins with the shaders in a worker, and gives them to the page's own canvas after that. */
+export function kindle(tools: Tools): Kindled {
+  const { openCard, link, tryOut, workshop } = tools;
   let worker: Worker | null = null,
-    given: Recipe[] = [],
+    gl: WebGL2RenderingContext | null | undefined,
+    shop: ReturnType<typeof workshop> | undefined,
     made: Promise<WebGLProgram>[] = [];
+  const open = () => {
+      if (gl === undefined) gl = openCard(document.createElement("canvas"));
+      return gl;
+    },
+    /** Does the worker's part here. */
+    make = async (recipe: Recipe) =>
+      (shop ??= workshop(open()!, tools))(recipe);
+  // Opening the canvas stops the page for a moment, so it is shown first.
+  requestAnimationFrame(() => setTimeout(open));
+  /** For each shader that the worker got, whether it could prepare it, and who hears of that. */
+  const said: Promise<boolean>[] = [],
+    heard: ((well: boolean) => void)[] = [],
+    /** While the worker keeps the card busy, that would answer the page only afterwards, and stop it meanwhile. */
+    quiet = async () => {
+      for (let n = -1; n < said.length; ) {
+        n = said.length;
+        await Promise.all(said);
+      }
+    };
   // Firefox, which leaves its vendor empty, doesn't remember shaders for other canvases.
   if (navigator.vendor && typeof OffscreenCanvas !== "undefined")
     try {
-      // It gets one shader after the other. A message without one asks whether all went well.
-      const code = `const make=(${workshop})((${openCard})(new OffscreenCanvas(8,8)),{link:${link},tryOut:${tryOut}});let all=[];onmessage=({data})=>{if(data)all.push(make(data));else{Promise.all(all).then(()=>postMessage(true),()=>postMessage(false));all=[]}}`;
+      const code = `const make=(${workshop})((${openCard})(new OffscreenCanvas(8,8)),{link:${link},tryOut:${tryOut}});let all=0;onmessage=({data})=>{const n=all++;make(data).then(()=>postMessage([n,true]),()=>postMessage([n,false]))}`;
       worker = new Worker(
         URL.createObjectURL(new Blob([code], { type: "text/javascript" })),
       );
+      worker.onmessage = ({ data: [n, well] }) => heard[n](well);
+      worker.onerror = () => heard.forEach((hear) => hear(false));
     } catch {
       /* then the page does it */
     }
   return {
-    gl,
+    open,
     add(recipe) {
+      let one: Promise<WebGLProgram>;
       if (worker) {
-        given.push(recipe);
-        worker.postMessage(recipe);
-      } else made.push(make(recipe));
+        const well = new Promise<boolean>((done) => {
+          heard.push(done);
+          worker!.postMessage(recipe);
+          setTimeout(done, 9_000, false);
+        });
+        said.push(well);
+        one = quiet().then(async () =>
+          (await well) ? link(open()!, recipe) : make(recipe),
+        );
+      } else one = make(recipe);
+      one.catch(() => {}); // whoever asks for them hears of it
+      made.push(one);
     },
-    async ready() {
-      const recipes = given,
-        well =
-          !worker ||
-          (await new Promise<boolean>((done) => {
-            worker!.onmessage = ({ data }) => done(data);
-            worker!.onerror = () => done(false);
-            worker!.postMessage(null);
-            setTimeout(done, 9_000, false);
-          }));
-      given = [];
-      for (const recipe of recipes)
-        made.push(well ? link(gl, recipe) : make(recipe));
-      return Promise.all(made.splice(0));
-    },
+    ready: () => Promise.all(made.splice(0)),
     snuff(all = true) {
       worker?.terminate();
       worker = null;
-      if (all) gl.getExtension("WEBGL_lose_context")?.loseContext();
+      if (!all) return;
+      gl?.getExtension("WEBGL_lose_context")?.loseContext();
+      gl ??= null;
     },
   };
 }
 
 /** All of the above, for whoever has loaded this file. */
 export function kindleHere(recipes: readonly Recipe[]) {
-  const all = kindle(openCard(document.createElement("canvas")), TOOLS);
-  for (const recipe of recipes) all?.add(recipe);
+  const all = kindle(TOOLS);
+  for (const recipe of recipes) all.add(recipe);
   return all;
 }
