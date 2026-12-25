@@ -1,6 +1,31 @@
 /** Shapes of the boats, piers' small craft and floats. Sizes are real; details are simplified. */
 import {
+  CHROME,
+  DARK,
+  RUBBER,
+  STEEL,
+  WHITE,
+  arched,
+  arches,
+  bimini,
+  chair,
+  cleat,
+  dash,
+  float,
+  lounge,
+  model,
+  outboard,
+  planingHull,
+  platform,
+  wheel,
+  windshield,
+  type Arch,
+  type Model,
+} from "./hull";
+import {
+  DETAIL,
   Shape,
+  bend,
   clamp,
   gloss,
   lerp,
@@ -10,282 +35,16 @@ import {
   type V3,
 } from "./kit";
 
-export interface Seat {
-  x: number;
-  z: number;
-  /** Height of the seat or floor above the water. */
-  y: number;
-  yaw?: number;
-  pose?: "sit" | "stand" | "helm" | "kneel" | "rail";
-  /** Where the driver's hands go: middle of the wheel or bars, and half the distance between the hands. */
-  wheel?: readonly [x: number, y: number, z: number, half: number];
-}
-export interface Model {
-  body: Shape;
-  glass: Shape;
-  seats: Seat[];
-  length: number;
-  beam: number;
-}
-
-const WHITE = 0xf4f3ee,
-  CHROME = gloss(0xc9d0d4, 1),
-  DARK = 0x23282c,
-  NAVY = 0x141c2c,
-  RED = 0xa8262b;
-
-// ---- Planing hulls: runabouts, ski boats and the mahogany launch
-
-interface Cockpit {
-  from: number;
-  to: number;
-  width: number;
-  floor: number;
-  inside: Paint;
-  sole: Paint;
-}
-interface HullPlan {
-  length: number;
-  beam: number;
-  bow: number;
-  stern: number;
-  draft: number;
-  /** Where the sides start to curve in, 0 stern to 1 bow. */
-  shoulder?: number;
-  crown?: number;
-  side: Paint;
-  bottom: Paint;
-  deck: Paint;
-  stripe?: Paint;
-  rail?: Paint;
-  /** Metres from the bow. */
-  cockpits: Cockpit[];
-  /** Fewer slices, for boats that come in hundreds. */
-  plain?: boolean;
-}
-
-function planingHull(s: Shape, h: HullPlan) {
-  const { length: L, beam, shoulder = 0.42, crown = 0.07 } = h,
-    half = beam / 2,
-    at = (fromBow: number) => clamp(1 - fromBow / L);
-  const stops = new Set<number>(
-    h.plain
-      ? [0, 0.4, 0.62, 0.78, 0.9, 1]
-      : [0, 0.12, 0.25, 0.4, 0.52, 0.64, 0.74, 0.82, 0.89, 0.94, 0.975, 1],
-  );
-  for (const c of h.cockpits) {
-    stops.add(at(c.from));
-    stops.add(at(c.to));
-  }
-  const T = [...stops].sort((a, b) => a - b);
-  const plan = (t: number) =>
-    (0.92 + 0.08 * smooth(0, 0.4, t)) *
-    (t <= shoulder
-      ? 1
-      : Math.pow(
-          Math.max(0, 1 - ((t - shoulder) / (1 - shoulder)) ** 2.15),
-          0.72,
-        ));
-  const sheer = (t: number) => h.stern + (h.bow - h.stern) * t ** 1.6;
-  const keel = (t: number) =>
-    Math.min(
-      sheer(t),
-      -h.draft + (h.draft + h.bow) * Math.max(0, (t - 0.5) / 0.5) ** 2.7,
-    );
-  const chineY = (t: number) =>
-    Math.min(sheer(t), lerp(-0.06, h.bow * 0.7, smooth(0.42, 1.04, t) ** 1.7));
-  const z = (t: number) => L / 2 - t * L;
-  const rows = T.map((t) => {
-    const hb = half * plan(t),
-      cb = hb * (0.93 - 0.2 * smooth(0.55, 1, t)),
-      ys = sheer(t),
-      yc = chineY(t),
-      yk = keel(t),
-      lean = 0.55 * t ** 7;
-    const p = (x: number, y: number): V3 => [
-      x,
-      y,
-      z(t) + lean * clamp((ys - y) / (ys + h.draft)),
-    ];
-    const waist = lerp(cb, hb, 0.5) - half * 0.05 * t * (1 - t) * 4 * t,
-      wy = lerp(yc, ys, 0.52),
-      line = lerp(yc, ys, 0.8),
-      lx = lerp(waist, hb, 0.62);
-    return [
-      p(hb, ys),
-      p(lx, line),
-      p(waist, wy),
-      p(cb, yc),
-      p(0, yk),
-      p(-cb, yc),
-      p(-waist, wy),
-      p(-lx, line),
-      p(-hb, ys),
-    ];
-  });
-  s.skin(rows, (_, j) =>
-    j === 3 || j === 4
-      ? h.bottom
-      : (j === 1 || j === 6) && h.stripe
-        ? h.stripe
-        : h.side,
-  );
-  s.fan([...rows[0]].reverse(), h.side);
-  // Deck, open where there is a cockpit.
-  const inside = (t: number, u: number) =>
-    h.cockpits.find((c) => t >= at(c.to) - 1e-6 && u <= at(c.from) + 1e-6);
-  const deck = T.map((t) => {
-    const hb = half * plan(t),
-      ys = sheer(t),
-      c = h.cockpits.find(
-        (k) => t >= at(k.to) - 1e-6 && t <= at(k.from) + 1e-6,
-      );
-    const w = c ? Math.min(c.width / 2, hb * 0.86) : hb * 0.6,
-      up = crown * clamp(hb / half);
-    return [
-      [-hb, ys, z(t)],
-      [-w, ys + up * 0.7, z(t)],
-      [0, ys + up, z(t)],
-      [w, ys + up * 0.7, z(t)],
-      [hb, ys, z(t)],
-    ] as V3[];
-  });
-  s.skin(deck, (i, j) =>
-    (j === 1 || j === 2) && inside(T[i], T[i + 1]) ? null : h.deck,
-  );
-  /** Half the hull's inside width at a height, so cockpits never come through the sides. */
-  const inner = (i: number, y: number) => {
-    const r = rows[i];
-    for (let k = 4; k > 0; k--)
-      if (y <= r[k - 1][1])
-        return lerp(
-          r[k][0],
-          r[k - 1][0],
-          clamp((y - r[k][1]) / (r[k - 1][1] - r[k][1] || 1)),
-        );
-    return r[0][0];
-  };
-  for (const c of h.cockpits) {
-    const on = T.map((_, i) => i).filter(
-      (i) => T[i] >= at(c.to) - 1e-6 && T[i] <= at(c.from) + 1e-6,
-    );
-    const top = on.map((i) => [deck[i][1], deck[i][3]]),
-      low = on.map((i) => {
-        const w = Math.min(deck[i][3][0] * 0.95, inner(i, c.floor) * 0.93),
-          z = deck[i][0][2];
-        return [
-          [-w, c.floor, z],
-          [w, c.floor, z],
-        ] as V3[];
-      }),
-      n = on.length - 1;
-    s.skin(
-      on.map((_, i) => [top[i][0], low[i][0]]),
-      c.inside,
-    )
-      .skin(
-        on.map((_, i) => [low[i][1], top[i][1]]),
-        c.inside,
-      )
-      .skin(low, c.sole);
-    s.quad(low[0][0], low[0][1], top[0][1], top[0][0], c.inside).quad(
-      low[n][1],
-      low[n][0],
-      top[n][0],
-      top[n][1],
-      c.inside,
-    );
-  }
-  /** The line down the front of the bow, from the keel up. */
-  const stem = T.filter((t) => t > 0.8).map((t) => rows[T.indexOf(t)][4]);
-  if (h.rail)
-    for (const k of [0, 8])
-      s.tube(
-        rows
-          .slice(0, -1)
-          .map((r) => [r[k][0] * 1.005, r[k][1] - 0.02, r[k][2]] as V3),
-        0.028,
-        h.rail,
-        4,
-        false,
-      );
-  return {
-    stem,
-    sheer: (fromBow: number) => sheer(at(fromBow)) + crown * 0.7,
-    half: (fromBow: number) => half * plan(at(fromBow)),
-    z: (fromBow: number) => z(at(fromBow)),
-  };
-}
-
-/** A wraparound windshield: glass panes in a thin frame. */
-function windshield(
-  m: Model,
-  z: number,
-  y: number,
-  half: number,
-  height: number,
-  frame: Paint,
-  back = 0.9,
-  rake = 0.45,
-) {
-  const foot: V3[] = [
-    [-half, y - 0.03, z + back],
-    [-half * 0.94, y, z + 0.16],
-    [-half * 0.45, y + 0.02, z - 0.06],
-    [half * 0.45, y + 0.02, z - 0.06],
-    [half * 0.94, y, z + 0.16],
-    [half, y - 0.03, z + back],
-  ];
-  const head = foot.map(
-    ([x, fy, fz], i) =>
-      [
-        x * 0.9,
-        fy + height * (i === 0 || i === 5 ? 0.28 : 1),
-        fz + (i === 0 || i === 5 ? 0.12 : rake * height),
-      ] as V3,
-  );
-  m.glass.skin([foot, head], gloss(0xffffff, 1));
-  m.body.tube(head, 0.016, frame, 4);
-  for (const i of [1, 2, 3, 4])
-    m.body.tube([foot[i], head[i]], 0.014, frame, 4, false);
-}
-
-const bench = (
-  s: Shape,
-  x: number,
-  y: number,
-  z: number,
-  width: number,
-  paint: Paint,
-  back: -1 | 0 | 1 = 1,
-  accent: Paint = paint,
-) => {
-  s.soft([x, y - 0.13, z], [width, 0.3, 0.52], paint);
-  if (back)
-    s.soft([x, y + 0.2, z + back * 0.29], [width, 0.52, 0.14], accent, 0.05);
-};
-
-function outboard(s: Shape, z: number, y: number, cowl: Paint, x = 0) {
-  s.soft([x, y + 0.42, z + 0.1], [0.42, 0.52, 0.56], cowl, 0.12)
-    .box([x, y + 0.02, z + 0.06], [0.2, 0.44, 0.26], DARK)
-    .box([x, y - 0.48, z + 0.1], [0.12, 0.7, 0.3], DARK);
-}
-
-const model = (length: number, beam: number): Model => ({
-  body: new Shape(),
-  glass: new Shape(),
-  seats: [],
-  length,
-  beam,
-});
-
 /** Wakeboard boat with a tower, the usual way to pull a tube here. */
-export function skiBoat(): Model {
-  const m = model(6.9, 2.55),
+export function skiBoat(detail: number): Model {
+  const m = model(6.9, 2.55, detail),
     s = m.body,
     trim = 0x1f2529,
-    seat = 0xe9e5da,
-    dark = 0x3b4246;
+    seat = 0xe4dfd3,
+    accent = 0x2f363a,
+    sole = 0x8b8374,
+    black = gloss(trim, 0.7),
+    near = detail === DETAIL.near;
   const h = planingHull(s, {
     length: 6.9,
     beam: 2.55,
@@ -293,73 +52,174 @@ export function skiBoat(): Model {
     stern: 0.82,
     draft: 0.42,
     shoulder: 0.5,
+    full: 0.6,
     side: tinted(0.85),
     stripe: gloss(WHITE, 0.85),
+    pin: gloss(0xc9d0d4, 0.9),
     bottom: gloss(0x20262a, 0.6),
     deck: gloss(WHITE, 0.7),
     rail: trim,
     cockpits: [
-      {
-        from: 0.95,
-        to: 2.35,
-        width: 1.7,
-        floor: 0.5,
-        inside: seat,
-        sole: 0x9b9486,
-      },
-      {
-        from: 2.75,
-        to: 6.05,
-        width: 2.05,
-        floor: 0.32,
-        inside: seat,
-        sole: 0x9b9486,
-      },
+      { from: 0.95, to: 2.35, width: 1.7, floor: 0.5, inside: seat, sole },
+      { from: 2.75, to: 6.05, width: 2.05, floor: 0.32, inside: seat, sole },
     ],
   });
-  windshield(m, h.z(2.62), h.sheer(2.7), 1.12, 0.5, trim, 1.0);
-  s.soft([0.62, 0.95, h.z(2.95)], [0.74, 0.34, 0.4], dark, 0.08); // dash
-  s.ball([0.62, 1.08, h.z(3.2)], [0.17, 0.17, 0.02], trim, 10, 4);
-  bench(s, 0.62, 0.82, h.z(3.75), 0.6, seat, 1, trim);
-  bench(s, -0.62, 0.8, h.z(3.4), 0.62, seat, -1, trim);
-  s.soft([-0.72, 0.66, h.z(4.6)], [0.5, 0.4, 1.7], seat);
-  bench(s, 0, 0.8, h.z(5.7), 1.9, seat, 1, trim);
-  s.mirrored((k) =>
-    s.soft([k * 0.42, 0.78, h.z(1.8)], [0.36, 0.26, 0.95], seat),
+  windshield(m, h.z(2.62), h.sheer(2.7), 1.12, 0.46, trim, 1.0, 0.45, true);
+  dash(s, [0.62, 0.95, h.z(2.95)], 0.72, accent);
+  s.soft([-0.66, 0.9, h.z(2.95)], [0.62, 0.34, 0.3], accent, 0.07);
+  wheel(s, [0.62, 1.1, h.z(3.24)]);
+  chair(s, [0.62, 0.82, h.z(3.75)], seat, accent, { floor: 0.32 });
+  // A lounge from the seat that looks back, along the port side, to the bench at the stern.
+  lounge(
+    s,
+    [
+      [-0.95, 0, h.z(3.12)],
+      [-0.98, 0, h.z(4.4)],
+      [-0.96, 0, h.z(5.5)],
+      [-0.7, 0, h.z(5.94)],
+      [0.7, 0, h.z(5.94)],
+      [0.96, 0, h.z(5.6)],
+      [0.97, 0, h.z(5.1)],
+    ],
+    { y: 0.8, floor: 0.32, deep: 0.5, back: 0.3, paint: seat, accent },
   );
-  s.soft([0, h.sheer(6.5) + 0.02, h.z(6.45)], [1.95, 0.16, 0.72], trim, 0.07); // sun pad over the engine
-  s.box([0, 0.24, 3.45 + 0.3], [2.2, 0.07, 0.66], 0x6f675a); // swim platform
+  s.soft([-0.62, 0.98, h.z(3.08)], [0.56, 0.44, 0.13], accent, 0.05);
+  // Cushions along both sides of the bow.
   s.mirrored((k) => {
-    const foot: V3 = [k * 1.18, 0.98, h.z(3.3)],
-      rear: V3 = [k * 1.16, 0.92, h.z(4.4)];
+    const way: V3[] = [
+      [k * 0.76, 0, h.z(2.3)],
+      [k * 0.68, 0, h.z(1.7)],
+      [k * 0.42, 0, h.z(1.12)],
+    ];
+    lounge(s, k > 0 ? [...way] : [...way].reverse(), {
+      y: 0.88,
+      floor: 0.5,
+      deep: 0.42,
+      back: 0.2,
+      paint: seat,
+      accent,
+    });
+  });
+  // The sun pad over the engine, in three parts.
+  for (const x of [-0.64, 0, 0.64])
+    s.soft(
+      [x, h.sheer(6.5) + 0.03, h.z(6.46)],
+      [0.62, 0.15, 0.72],
+      x ? accent : seat,
+      0.05,
+      0.02,
+    );
+  platform(s, 0.24, 3.75, 2.2, 0.66);
+  // The tower: two legs on each side, a bar across and a roof of cloth.
+  const n = s.pick(1, 1, 2, 5);
+  s.mirrored((k) => {
+    s.tube(
+      bend(
+        [
+          [k * 1.18, 0.98, h.z(3.2)],
+          [k * 1.13, 1.72, h.z(3.5)],
+          [k * 0.92, 2.2, h.z(3.76)],
+          [0, 2.3, h.z(3.82)],
+        ],
+        n,
+      ),
+      0.036,
+      black,
+      6,
+    );
+    s.tube(
+      bend(
+        [
+          [k * 1.17, 0.94, h.z(4.5)],
+          [k * 1.1, 1.7, h.z(4.12)],
+          [k * 0.92, 2.17, h.z(3.94)],
+          [0, 2.26, h.z(3.98)],
+        ],
+        n,
+      ),
+      0.032,
+      black,
+      6,
+    );
+    // Boards in the racks, a little bent up at both ends.
+    const board = k > 0 ? 0xf2b632 : 0x3b9c8f,
+      x = k * 1.27;
+    if (detail <= DETAIL.small)
+      s.box([x, 1.7, h.z(3.95)], [0.05, 0.36, 1.3], board);
+    else {
+      const long = s.pick(0, 0, 6, 14),
+        rows = Array.from({ length: long + 1 }, (_, i): V3[] => {
+          const u = (2 * i) / long - 1,
+            w = 0.21 * (1 - Math.abs(u) ** 5) ** 0.5 + 0.004,
+            out = x + k * 0.09 * u * u,
+            z = h.z(3.95) - u * 0.68;
+          return [
+            [out + 0.012, 1.7 + w, z],
+            [out + 0.012, 1.7 - w, z],
+            [out - 0.012, 1.7 - w, z],
+            [out - 0.012, 1.7 + w, z],
+          ];
+        });
+      s.skin(rows, (_, j) => gloss(j === 1 ? WHITE : board, 0.6), true);
+      for (const v of [-0.3, 0.3])
+        s.box([x + k * 0.05, 1.7, h.z(3.95) + v], [0.07, 0.15, 0.2], DARK).tube(
+          [
+            [k * 1.08, 1.5, h.z(3.95) + v],
+            [x + k * 0.06, 1.48, h.z(3.95) + v],
+          ],
+          0.014,
+          black,
+          4,
+        );
+    }
+    // Speakers under the bar.
+    if (detail >= DETAIL.usual)
+      s.tube(
+        [
+          [k * 0.62, 2.1, h.z(3.72)],
+          [k * 0.62, 2.1, h.z(4.02)],
+        ],
+        0.095,
+        black,
+        8,
+      );
+    cleat(s, k * 1.02, h.sheer(2.2) - 0.01, h.z(2.2));
+    cleat(s, k * 1.17, h.sheer(6.2) - 0.02, h.z(6.2));
+  });
+  bimini(s, {
+    half: 0.9,
+    foot: [0.9, 2.2, h.z(3.9)],
+    hoops: [
+      [2.42, h.z(3.2)],
+      [2.46, h.z(3.9)],
+      [2.4, h.z(4.75)],
+    ],
+    cloth: trim,
+    frame: black,
+    arch: 0.07,
+  });
+  if (near) {
+    // Where the rope hangs, a mirror, and what the driver reaches for.
     s.tube(
       [
-        foot,
-        [k * 1.1, 1.85, h.z(3.6)],
-        [k * 0.86, 2.24, h.z(3.8)],
-        [0, 2.3, h.z(3.85)],
+        [0, 2.28, h.z(3.98)],
+        [0, 2.4, h.z(4.06)],
       ],
-      0.034,
-      gloss(trim, 0.7),
-      6,
-    );
-    s.tube(
-      [rear, [k * 1.08, 1.75, h.z(4.05)], [k * 0.86, 2.2, h.z(3.95)]],
-      0.03,
-      gloss(trim, 0.7),
-      6,
-    );
-    s.at({ x: k * 1.2, y: 1.7, z: h.z(3.95), roll: k * 0.12 }, () =>
-      s.soft([0, 0, 0], [0.05, 0.34, 1.35], k > 0 ? 0xf2b632 : 0x3b9c8f, 0.02),
-    ); // boards in the racks
-  });
-  s.quad(
-    [-0.8, 2.3, h.z(4.6)],
-    [0.8, 2.3, h.z(4.6)],
-    [0.8, 2.34, h.z(3.6)],
-    [-0.8, 2.34, h.z(3.6)],
-    trim,
-  );
+      0.02,
+      CHROME,
+      8,
+    )
+      .soft([0, 1.62, h.z(2.62)], [0.34, 0.12, 0.05], black, 0.03)
+      .tube(
+        [
+          [0.95, 0.95, h.z(3.5)],
+          [0.95, 1.12, h.z(3.44)],
+        ],
+        0.012,
+        CHROME,
+      )
+      .ball([0.95, 1.14, h.z(3.43)], 0.026, DARK);
+  }
   m.seats = [
     {
       x: 0.62,
@@ -376,83 +236,113 @@ export function skiBoat(): Model {
 }
 
 /** Family bowrider with a folding shade. */
-export function bowrider(shade = true): Model {
-  const m = model(6.3, 2.45),
+export function bowrider(detail: number, shade = true): Model {
+  const m = model(6.3, 2.45, detail),
     s = m.body,
-    seat = 0xf0ece1;
+    seat = 0xece7db,
+    accent = tinted(0.2),
+    sole = 0xaaa290,
+    near = detail === DETAIL.near;
   const h = planingHull(s, {
     length: 6.3,
     beam: 2.45,
     bow: 0.98,
     stern: 0.78,
     draft: 0.4,
+    full: 0.62,
     side: gloss(WHITE, 0.85),
     stripe: tinted(0.85),
+    pin: tinted(0.85, 0x8a8a8a),
     bottom: gloss(0xe2e2dc, 0.6),
     deck: gloss(WHITE, 0.75),
     rail: 0x30373b,
     cockpits: [
-      {
-        from: 0.9,
-        to: 2.2,
-        width: 1.55,
-        floor: 0.5,
-        inside: seat,
-        sole: 0xb9b2a2,
-      },
-      {
-        from: 2.5,
-        to: 5.5,
-        width: 1.95,
-        floor: 0.32,
-        inside: seat,
-        sole: 0xb9b2a2,
-      },
+      { from: 0.9, to: 2.2, width: 1.55, floor: 0.5, inside: seat, sole },
+      { from: 2.5, to: 5.5, width: 1.95, floor: 0.32, inside: seat, sole },
     ],
   });
-  windshield(m, h.z(2.4), h.sheer(2.5), 1.08, 0.46, CHROME, 1.0);
-  s.soft([0.58, 0.92, h.z(2.75)], [0.72, 0.32, 0.36], 0x4a5257, 0.08).ball(
-    [0.58, 1.03, h.z(3.0)],
-    [0.17, 0.17, 0.02],
-    DARK,
-    10,
-    4,
+  windshield(m, h.z(2.4), h.sheer(2.5), 1.08, 0.44, CHROME, 1.0, 0.45, true);
+  dash(s, [0.58, 0.92, h.z(2.75)], 0.7, 0x4a5257);
+  s.soft([-0.6, 0.88, h.z(2.75)], [0.62, 0.34, 0.3], 0x4a5257, 0.07);
+  wheel(s, [0.58, 1.05, h.z(3.04)]);
+  chair(s, [0.58, 0.82, h.z(3.45)], seat, accent, { floor: 0.32 });
+  chair(s, [-0.58, 0.82, h.z(3.45)], seat, accent, { floor: 0.32 });
+  lounge(
+    s,
+    [
+      [-0.9, 0, h.z(4.6)],
+      [-0.88, 0, h.z(5.1)],
+      [-0.66, 0, h.z(5.4)],
+      [0.66, 0, h.z(5.4)],
+      [0.88, 0, h.z(5.1)],
+      [0.9, 0, h.z(4.6)],
+    ],
+    { y: 0.78, floor: 0.32, deep: 0.5, back: 0.36, paint: seat, accent },
   );
-  bench(s, 0.58, 0.82, h.z(3.45), 0.58, seat, 1, tinted(0.2));
-  bench(s, -0.58, 0.82, h.z(3.45), 0.58, seat, 1, tinted(0.2));
-  bench(s, 0, 0.78, h.z(5.15), 1.8, seat, 1, tinted(0.2));
+  s.mirrored((k) => {
+    const way: V3[] = [
+      [k * 0.7, 0, h.z(2.14)],
+      [k * 0.62, 0, h.z(1.6)],
+      [k * 0.38, 0, h.z(1.06)],
+    ];
+    lounge(s, k > 0 ? way : [...way].reverse(), {
+      y: 0.86,
+      floor: 0.5,
+      deep: 0.38,
+      back: 0.18,
+      paint: seat,
+      accent,
+    });
+    cleat(s, k * 0.96, h.sheer(2.1) - 0.01, h.z(2.1));
+    cleat(s, k * 1.12, h.sheer(5.8) - 0.02, h.z(5.8));
+    // Rails to hold on to at the bow.
+    s.tube(
+      bend(
+        [
+          [k * 0.95, h.sheer(1.95), h.z(1.95)],
+          [k * 0.9, h.sheer(1.8) + 0.1, h.z(1.75)],
+          [k * 0.55, h.sheer(0.9) + 0.12, h.z(0.8)],
+          [k * 0.4, h.sheer(0.5), h.z(0.5)],
+        ],
+        s.pick(1, 1, 2, 4),
+      ),
+      0.013,
+      CHROME,
+      4,
+      false,
+    );
+  });
+  s.soft(
+    [0, h.sheer(5.9) + 0.02, h.z(5.86)],
+    [1.7, 0.12, 0.5],
+    seat,
+    0.05,
+    0.02,
+  );
   s.mirrored((k) =>
-    s.soft([k * 0.38, 0.76, h.z(1.72)], [0.34, 0.26, 0.85], seat),
+    s.soft([k * 0.78, 0.3, 3.36], [0.72, 0.07, 0.42], gloss(WHITE, 0.6), 0.03),
   );
   outboard(s, 3.2, 0.45, DARK);
-  if (shade) {
-    const top = [
-      [-1.05, 1.98],
-      [-0.6, 2.1],
-      [0, 2.14],
-      [0.6, 2.1],
-      [1.05, 1.98],
-    ];
-    s.skin(
-      [h.z(2.9), h.z(3.8), h.z(4.8)].map((z, i) =>
-        top.map(([x, y]) => [x, y + (i === 1 ? 0.05 : 0), z] as V3).reverse(),
-      ),
-      tinted(0.05),
-    );
-    s.mirrored((k) =>
-      s.tube(
-        [
-          [k * 1.05, 1.98, h.z(2.9)],
-          [k * 1.1, 0.86, h.z(3.85)],
-          [k * 1.05, 1.98, h.z(4.8)],
-        ],
-        0.016,
-        CHROME,
-        4,
-        false,
-      ),
-    );
-  }
+  if (shade)
+    bimini(s, {
+      half: 1.05,
+      foot: [1.12, 0.86, h.z(3.85)],
+      hoops: [
+        [2.12, h.z(2.8)],
+        [2.18, h.z(3.8)],
+        [2.1, h.z(4.85)],
+      ],
+      cloth: tinted(0.05),
+    });
+  if (near)
+    s.tube(
+      [
+        [0.93, 0.9, h.z(3.2)],
+        [0.93, 1.06, h.z(3.14)],
+      ],
+      0.012,
+      CHROME,
+    ).ball([0.93, 1.08, h.z(3.13)], 0.026, DARK);
   m.seats = [
     {
       x: 0.58,
@@ -469,12 +359,14 @@ export function bowrider(shade = true): Model {
 }
 
 /** Varnished mahogany runabout, a familiar sight on this lake. */
-export function woodie(): Model {
-  const m = model(7.4, 2.2),
+export function woodie(detail: number): Model {
+  const m = model(7.4, 2.2, detail),
     s = m.body,
     wood = gloss(0x74300f, 1),
+    dark = gloss(0x5a230b, 1),
     plank = gloss(0x8d4118, 1),
-    leather = gloss(0xe6d6b4, 0.35);
+    leather = gloss(0xe0cfab, 0.35),
+    sole = 0x5c2a14;
   const h = planingHull(s, {
     length: 7.4,
     beam: 2.2,
@@ -484,73 +376,92 @@ export function woodie(): Model {
     shoulder: 0.36,
     crown: 0.13,
     side: wood,
-    stripe: wood,
     bottom: gloss(0x7c2a20, 0.5),
     deck: plank,
     rail: CHROME,
     cockpits: [
-      {
-        from: 2.75,
-        to: 4.05,
-        width: 1.62,
-        floor: 0.2,
-        inside: leather,
-        sole: 0x5c2a14,
-      },
-      {
-        from: 5.2,
-        to: 6.25,
-        width: 1.5,
-        floor: 0.2,
-        inside: leather,
-        sole: 0x5c2a14,
-      },
+      { from: 2.75, to: 4.05, width: 1.62, floor: 0.2, inside: leather, sole },
+      { from: 5.2, to: 6.25, width: 1.5, floor: 0.2, inside: leather, sole },
     ],
   });
-  for (const x of [-0.62, -0.46, -0.3, -0.14, 0, 0.14, 0.3, 0.46, 0.62])
-    for (const [a, b] of [
-      [0.75 + Math.abs(x) * 1.2, 2.72],
-      [4.1, 5.17],
-      [6.3, 7.3],
-    ]) {
-      const y = (f: number) =>
-        h.sheer(f) + 0.13 * 0.3 * (1 - (x / 0.9) ** 2) + 0.006;
-      if (b > a)
-        s.quad(
-          [x - 0.008, y(b), h.z(b)],
-          [x + 0.008, y(b), h.z(b)],
-          [x + 0.008, y(a), h.z(a)],
-          [x - 0.008, y(a), h.z(a)],
-          0xe8cf9f,
-        );
-    }
+  // Pale seams between the planks of the deck, and dark boards along the edges.
+  if (detail >= DETAIL.usual) {
+    const near = detail === DETAIL.near,
+      lines = near
+        ? [
+            -0.7, -0.6, -0.5, -0.4, -0.3, -0.2, -0.1, 0.1, 0.2, 0.3, 0.4, 0.5,
+            0.6, 0.7,
+          ]
+        : [-0.62, -0.46, -0.3, -0.14, 0.14, 0.3, 0.46, 0.62],
+      steps = near ? 8 : 2,
+      wide = near ? 0.004 : 0.008;
+    for (const x of lines)
+      for (const [from, to] of [
+        [0.75 + Math.abs(x) * 1.2, 2.72],
+        [4.1, 5.17],
+        [6.3, 7.36],
+      ]) {
+        const y = (f: number) =>
+            h.sheer(f) +
+            0.13 * 0.3 * (1 - (x / Math.max(0.5, h.half(f) * 0.6)) ** 2) +
+            0.005,
+          row = Array.from({ length: steps + 1 }, (_, i): V3[] => {
+            const f = lerp(to, from, i / steps);
+            return [
+              [x - wide, y(f), h.z(f)],
+              [x + wide, y(f), h.z(f)],
+            ];
+          });
+        if (to > from) s.skin(row, 0xe8cf9f);
+      }
+  }
   s.tube(
     h.stem.map(([x, y, z]) => [x, y, z - 0.012] as V3),
-    0.028,
+    0.026,
     CHROME,
     5,
   ); // cutwater
-  windshield(m, h.z(2.62), h.sheer(2.65) + 0.03, 0.86, 0.34, CHROME, 0.3, 0.6);
-  bench(s, 0, 0.62, h.z(3.72), 1.5, leather, 1);
-  bench(s, 0, 0.6, h.z(5.95), 1.4, leather, 1);
-  s.ball([0.42, 0.95, h.z(3.12)], [0.19, 0.19, 0.02], 0xf3efe4, 12, 4).tube(
-    [
-      [0.42, 0.95, h.z(3.12)],
-      [0.42, 0.85, h.z(2.85)],
-    ],
-    0.02,
-    CHROME,
-    5,
-  );
-  s.mirrored((k) =>
+  windshield(m, h.z(2.62), h.sheer(2.65) + 0.03, 0.86, 0.32, CHROME, 0.3, 0.6);
+  for (const [f, y, wide] of [
+    [3.98, 0.62, 0.74],
+    [6.2, 0.6, 0.69],
+  ])
+    lounge(
+      s,
+      [
+        [-wide, 0, h.z(f)],
+        [wide, 0, h.z(f)],
+      ],
+      {
+        y,
+        floor: 0.2,
+        deep: 0.5,
+        back: 0.36,
+        paint: leather,
+        base: dark,
+        every: 0.16,
+      },
+    );
+  dash(s, [0, 0.86, h.z(2.86)], 1.5, dark, 0x2a1a10);
+  wheel(s, [0.42, 0.98, h.z(3.15)], 0.19);
+  s.mirrored((k) => {
     s.ball(
-      [k * 0.45, h.sheer(1.4) + 0.03, h.z(1.4)],
+      [k * 0.45, h.sheer(1.4) + 0.035, h.z(1.4)],
       [0.05, 0.05, 0.12],
       CHROME,
       6,
       4,
-    ),
-  );
+    );
+    cleat(s, k * 0.5, h.sheer(6.9) + 0.02, h.z(7.05));
+    if (detail === DETAIL.near)
+      for (let i = 0; i < 5; i++)
+        s.box(
+          [k * 0.36, h.sheer(4.6) + 0.045, h.z(4.35 + i * 0.12)],
+          [0.3, 0.014, 0.045],
+          CHROME,
+        ); // vents over the engine
+  });
+  cleat(s, 0, h.sheer(0.9) + 0.03, h.z(0.95));
   m.seats = [
     {
       x: 0.42,
@@ -567,9 +478,11 @@ export function woodie(): Model {
 }
 
 /** Low aluminum fishing boat. */
-export function fishingBoat(): Model {
-  const m = model(5.1, 1.95),
-    s = m.body;
+export function fishingBoat(detail: number): Model {
+  const m = model(5.1, 1.95, detail),
+    s = m.body,
+    grip = 0x565f58,
+    cushion = 0x2c3a3f;
   const h = planingHull(s, {
     length: 5.1,
     beam: 1.95,
@@ -582,6 +495,7 @@ export function fishingBoat(): Model {
     stripe: gloss(0xc7ccc8, 0.7),
     bottom: 0x9ba3a2,
     deck: 0x7f8a80,
+    rail: STEEL,
     cockpits: [
       {
         from: 1.55,
@@ -589,30 +503,56 @@ export function fishingBoat(): Model {
         width: 1.55,
         floor: 0.12,
         inside: 0x6e7a70,
-        sole: 0x59635b,
+        sole: grip,
       },
     ],
   });
-  for (const f of [1.1, 2.7, 4.2])
-    s.post(0, h.z(f), 0.3, 0.86, 0.03, CHROME, 5)
-      .soft([0, 0.92, h.z(f)], [0.42, 0.1, 0.4], 0x2c3a3f)
-      .soft([0, 1.1, h.z(f) + 0.2], [0.42, 0.34, 0.06], 0x2c3a3f);
-  outboard(s, 2.6, 0.3, 0x1b1f22);
+  for (const [f, yaw] of [
+    [1.1, 0],
+    [2.7, 0.3],
+    [4.2, 2.2],
+  ]) {
+    chair(s, [0, 0.95, h.z(f)], cushion, 0x3d4d53, {
+      yaw,
+      wide: 0.46,
+      floor: f === 2.7 ? 0.12 : 0.55,
+      back: 0.4,
+    });
+  }
+  outboard(s, 2.6, 0.3, RUBBER);
+  // Boxes of tackle, a net, a motor at the bow for going slowly, and rods.
+  s.soft([0.5, 0.24, h.z(3.4)], [0.36, 0.22, 0.5], 0x8a2f27, 0.03)
+    .soft([-0.52, 0.22, h.z(1.95)], [0.32, 0.2, 0.42], 0xe5e2d8, 0.04)
+    .tube(
+      [
+        [0.18, 0.72, h.z(0.75)],
+        [0.22, 0.78, h.z(1.5)],
+      ],
+      0.028,
+      DARK,
+      5,
+    )
+    .soft([0.16, 0.76, h.z(0.62)], [0.14, 0.14, 0.26], DARK, 0.05);
+  s.mirrored((k) => cleat(s, k * 0.8, h.sheer(3.9) + 0.01, h.z(4.05)));
   for (const [x, z, y] of [
     [0.8, -0.5, 1.5],
     [0.85, 1.2, 1.35],
+    [-0.82, 1.35, 1.42],
   ])
     s.tube(
-      [
-        [x * 0.7, 0.5, z],
-        [x * 2.2, y, z - 0.3],
-        [x * 3.3, y + 0.12, z - 0.45],
-      ],
-      (t) => 0.014 - 0.009 * t,
-      0x3a2c22,
+      bend(
+        [
+          [x * 0.7, 0.5, z],
+          [x * 2.2, y, z - 0.3],
+          [x * 3.3, y + 0.12, z - 0.45],
+        ],
+        s.pick(1, 1, 4, 8),
+      ),
+      (t) => (0.012 - 0.0095 * t) * s.pick(1, 1, 1, 0.75),
+      0x54483c,
       3,
       false,
-    ); // rods
+    );
   m.seats = [
     { x: 0, y: 0.95, z: h.z(1.1), pose: "sit" },
     { x: 0, y: 0.95, z: h.z(4.2), yaw: 2.2, pose: "sit" },
@@ -620,79 +560,271 @@ export function fishingBoat(): Model {
   return m;
 }
 
-export function pontoon(): Model {
-  const m = model(7.6, 2.6),
+/** A floating living room, for a slow evening with everyone. */
+export function pontoon(detail: number): Model {
+  const m = model(7.6, 2.6, detail),
     s = m.body,
-    seat = 0xe7e0d0,
-    L = 7.6;
+    seat = 0xe3dccb,
+    accent = 0x8b7f6c,
+    L = 7.6,
+    near = detail === DETAIL.near,
+    panel = tinted(0.5);
+  if (detail === DETAIL.far) {
+    s.box([0, 0.2, 0.2], [2.3, 0.6, L - 0.5], STEEL)
+      .box([0, 0.56, 0], [2.6, 0.14, L], 0xcfd3d2, 0x9c917c)
+      .box([0, 0.96, 0.35], [2.5, 0.66, 5.5], panel, seat);
+  }
   s.mirrored((k) => {
-    s.tube(
-      [
-        [k * 0.92, 0.12, L / 2],
-        [k * 0.92, 0.12, -L / 2 + 0.9],
-        [k * 0.92, 0.3, -L / 2 + 0.05],
+    if (detail === DETAIL.far) return;
+    // A long float whose nose bends up.
+    const n = s.pick(2, 3, 4, 9),
+      nose = Array.from({ length: n }, (_, i) => (i + 1) / n),
+      around = [
+        0.32,
+        0.32,
+        ...nose.map((u) => 0.32 * Math.sqrt(1 - 0.98 * u ** 2.4)),
       ],
-      (t) => (t < 0.9 ? 0.32 : 0.05),
-      gloss(0xb9c0c4, 0.7),
-      10,
-    );
-    s.box([k * 1.27, 0.98, 0.35], [0.05, 0.62, 5.5], tinted(0.5), CHROME);
-    s.tube(
-      [
-        [k * 1.27, 1.32, -2.4],
-        [k * 1.27, 1.32, 3.1],
-      ],
-      0.025,
-      CHROME,
-      5,
-    );
+      way: V3[] = [
+        [k * 0.92, 0.12, L / 2 - 0.05],
+        [k * 0.92, 0.12, -L / 2 + 1.1],
+        ...nose.map(
+          (u): V3 => [k * 0.92, 0.12 + 0.22 * u * u, -L / 2 + 1.1 - 1.05 * u],
+        ),
+      ];
+    if (detail <= DETAIL.small)
+      s.box([k * 0.92, 0.16, 0.2], [0.6, 0.6, L - 0.6], STEEL);
+    else
+      s.tube(
+        way,
+        (t) => around[Math.round(t * (way.length - 1))],
+        gloss(0xb9c0c4, 0.7),
+        s.pick(5, 6, 10, 18),
+      );
+    // What holds the deck up.
+    if (near)
+      for (let z = -3; z <= 3.4; z += 0.8)
+        s.box([k * 0.92, 0.46, z], [0.34, 0.12, 0.06], STEEL);
   });
-  s.box([0, 0.56, 0], [2.6, 0.14, L], 0xcfd3d2, 0xa79d8a)
-    .box([0, 0.98, -2.42], [2.5, 0.62, 0.05], tinted(0.5), CHROME)
-    .box([-0.65, 0.98, 3.1], [1.25, 0.62, 0.05], tinted(0.5), CHROME);
-  s.mirrored((k) => {
-    s.soft([k * 0.93, 0.86, -1.3], [0.58, 0.44, 1.9], seat).soft(
-      [k * 1.18, 1.16, -1.3],
-      [0.12, 0.36, 1.9],
-      seat,
-      0.05,
+  // The deck, with a rim of metal.
+  const rim = (inset: number): V3[] => {
+    const a = 1.3 - inset,
+      b = L / 2 - inset,
+      r = 0.28;
+    return [
+      [a, 0.57, b],
+      [a, 0.57, -b + r],
+      [a - r * 0.3, 0.57, -b + r * 0.3],
+      [a - r, 0.57, -b],
+      [-a + r, 0.57, -b],
+      [-a + r * 0.3, 0.57, -b + r * 0.3],
+      [-a, 0.57, -b + r],
+      [-a, 0.57, b],
+    ];
+  };
+  if (detail === DETAIL.small)
+    s.box([0, 0.56, 0], [2.6, 0.14, L], 0xcfd3d2, 0x9c917c);
+  else if (detail > DETAIL.small) {
+    s.fan(
+      rim(0.03).map(([x, , z]) => [x, 0.63, z] as V3),
+      0x9c917c,
+    ).fan(
+      rim(0.03)
+        .map(([x, , z]) => [x, 0.5, z] as V3)
+        .reverse(),
+      0x7d8488,
     );
-  });
-  s.soft([-0.93, 0.86, 1.9], [0.58, 0.44, 1.8], seat).soft(
-    [0.6, 1.05, 0.6],
-    [0.7, 0.86, 0.5],
-    0xd9d4c8,
-    0.1,
-  );
-  bench(s, 0.6, 1.0, 1.35, 0.6, seat, 1);
-  s.ball([0.6, 1.5, 0.9], [0.17, 0.17, 0.02], DARK, 10, 4);
-  const top = [
-    [-1.2, 2.72],
-    [-0.7, 2.85],
-    [0, 2.9],
-    [0.7, 2.85],
-    [1.2, 2.72],
-  ];
-  s.skin(
-    [0.1, 1.5, 3.0].map((z, i) =>
-      top.map(([x, y]) => [x, y + (i === 1 ? 0.06 : 0), z] as V3).reverse(),
-    ),
-    tinted(0.05),
-  );
+    s.sweep(rim(0.02), s.outline(0.05, 0.14, 0.02), gloss(0xcfd3d2, 0.7), {
+      round: true,
+    });
+    if (near)
+      for (let x = -1.2; x <= 1.2; x += 0.12)
+        s.box([x, 0.6315, 0], [0.008, 0.002, L - 0.3], 0x5f5747);
+  }
+  // Fences with round corners: a gate at the front, and one beside the engine.
+  const corner = s.pick(1, 1, 3, 6),
+    fence = (points: V3[]) => {
+      if (detail === DETAIL.far) return;
+      const way = points.length > 2 ? bend(points, corner) : points,
+        band = (y: number, high: number, paint: Paint, thick = 0.035) =>
+          s.sweep(way, s.outline(thick, high, 0.01, 0, y), paint);
+      if (detail <= DETAIL.small) band(0.98, 0.62, panel);
+      else {
+        band(0.92, 0.46, panel);
+        band(1.2, 0.09, gloss(0xd9dcdc, 0.7), 0.03);
+      }
+      for (const [y, r] of [
+        [1.3, 0.024],
+        [0.67, 0.018],
+      ])
+        s.tube(
+          way.map(([x, , z]) => [x, y, z] as V3),
+          r,
+          CHROME,
+          5,
+        );
+      if (near)
+        way.forEach(([x, , z], i) => {
+          if (i % corner === 0 || way.length < 4)
+            s.tube(
+              [
+                [x, 0.63, z],
+                [x, 1.3, z],
+              ],
+              0.02,
+              CHROME,
+              6,
+              false,
+            );
+        });
+    };
   s.mirrored((k) => {
+    const way: V3[] = [
+      [k * 1.25, 0, 3.1],
+      [k * 1.25, 0, 1.6],
+      [k * 1.25, 0, 0.1],
+      [k * 1.25, 0, -1.2],
+      [k * 1.25, 0, -2.2],
+      [k * 1.12, 0, -2.42],
+      [k * 0.4, 0, -2.44],
+    ];
+    fence(k > 0 ? way : [...way].reverse());
+    // The two lounges at the front.
+    const sofa: V3[] = [
+      [k * 1.05, 0, -0.42],
+      [k * 1.05, 0, -1.2],
+      [k * 1.04, 0, -1.9],
+      [k * 0.88, 0, -2.16],
+      [k * 0.42, 0, -2.2],
+    ];
+    lounge(s, k > 0 ? sofa : [...sofa].reverse(), {
+      y: 1.08,
+      floor: 0.64,
+      deep: 0.55,
+      back: 0.34,
+      paint: seat,
+      accent,
+      base: 0xcfc8b8,
+    });
+    cleat(s, k * 1.12, 0.64, -3.5);
+    cleat(s, k * 1.12, 0.64, 3.5);
+  });
+  fence([
+    [-1.25, 0, 3.12],
+    [-0.62, 0, 3.12],
+    [-0.02, 0, 3.12],
+  ]);
+  lounge(
+    s,
+    [
+      [-1.05, 0, 0.95],
+      [-1.05, 0, 1.8],
+      [-1.04, 0, 2.6],
+      [-0.88, 0, 2.88],
+      [-0.1, 0, 2.92],
+    ],
+    {
+      y: 1.08,
+      floor: 0.64,
+      deep: 0.55,
+      back: 0.34,
+      paint: seat,
+      accent,
+      base: 0xcfc8b8,
+    },
+  );
+  // Where it is steered from.
+  if (detail === DETAIL.small)
+    s.box([0.6, 1.05, 0.6], [0.7, 0.86, 0.45], 0xd9d4c8);
+  else if (detail > DETAIL.small) {
+    s.loft(
+      [
+        s.round(0.62, 0.64, 0.6, 0.74, 0.46, 0.08),
+        s.round(0.62, 1.2, 0.58, 0.74, 0.46, 0.08),
+        s.round(0.62, 1.42, 0.52, 0.7, 0.34, 0.08),
+        s.round(0.62, 1.47, 0.5, 0.62, 0.26, 0.08),
+      ],
+      gloss(0xd9d4c8, 0.5),
+    );
+    dash(s, [0.62, 1.3, 0.66], 0.64, 0x4a4f50);
+    m.glass.skin(
+      [
+        [
+          [0.28, 1.46, 0.42],
+          [0.62, 1.46, 0.36],
+          [0.96, 1.46, 0.42],
+        ],
+        [
+          [0.32, 1.66, 0.5],
+          [0.62, 1.7, 0.45],
+          [0.92, 1.66, 0.5],
+        ],
+      ],
+      gloss(0xffffff, 1),
+    );
+  }
+  wheel(s, [0.6, 1.5, 0.95]);
+  chair(s, [0.6, 1.0, 1.35], seat, accent, { floor: 0.64, wide: 0.6 });
+  if (detail >= DETAIL.usual) {
+    // A table with something to drink.
     s.tube(
       [
-        [k * 1.2, 2.72, 0.1],
-        [k * 1.27, 1.3, 1.5],
-        [k * 1.2, 2.72, 3.0],
+        [-0.1, 0.63, -1.35],
+        [-0.1, 1.16, -1.35],
       ],
-      0.02,
+      0.035,
       CHROME,
-      5,
+      6,
       false,
+    ).loft(
+      [
+        s.round(-0.1, 1.16, -1.35, 0.62, 0.46, 0.12),
+        s.round(-0.1, 1.19, -1.35, 0.64, 0.48, 0.12),
+      ],
+      gloss(0x7a5b3c, 0.6),
     );
+    for (const [x, z, paint] of [
+      [-0.26, -1.42, 0xb23a2e],
+      [0.02, -1.24, 0xe8e6dd],
+      [0.06, -1.46, 0x2f6fb3],
+    ])
+      s.tube(
+        [
+          [x, 1.19, z],
+          [x, 1.3, z],
+        ],
+        0.032,
+        paint,
+        7,
+      );
+    s.soft([0.95, 0.8, 2.6], [0.4, 0.34, 0.62], gloss(0x3f6f8f, 0.4), 0.05) // cooler
+      .soft([0.95, 0.985, 2.6], [0.42, 0.05, 0.64], gloss(WHITE, 0.4), 0.02);
+  }
+  bimini(s, {
+    half: 1.22,
+    foot: [1.27, 1.3, 1.5],
+    hoops: [
+      [2.86, 0.05],
+      [2.94, 1.05],
+      [2.94, 2.0],
+      [2.84, 3.05],
+    ],
+    cloth: tinted(0.05),
+    arch: 0.16,
   });
-  outboard(s, L / 2, 0.42, 0xe8e8e4);
+  outboard(s, L / 2, 0.42, gloss(0xe8e8e4, 0.8), 0, 0x9aa2a6);
+  if (near)
+    // The ladder, folded up.
+    for (const x of [0.78, 1.12])
+      s.tube(
+        [
+          [x, 0.62, 3.78],
+          [x, 0.7, 3.9],
+          [x, 1.24, 3.86],
+        ],
+        0.016,
+        CHROME,
+        6,
+      );
   m.seats = [
     { x: 0.6, y: 1.0, z: 1.35, pose: "helm", wheel: [0.6, 1.53, 0.93, 0.15] },
     { x: -0.88, y: 1.08, z: -1.7, yaw: -Math.PI / 2, pose: "sit" },
@@ -704,9 +836,13 @@ export function pontoon(): Model {
   return m;
 }
 
-export function jetSki(): Model {
-  const m = model(3.2, 1.2),
-    s = m.body;
+/** A jet ski for two: a hood that swells up to the bars, and a long saddle between two footwells. */
+export function jetSki(detail: number): Model {
+  const m = model(3.2, 1.2, detail),
+    s = m.body,
+    n = s.pick(1, 1, 2, 4),
+    paint = tinted(0.9),
+    black = gloss(0x23282c, 0.35);
   planingHull(s, {
     length: 3.2,
     beam: 1.2,
@@ -714,51 +850,110 @@ export function jetSki(): Model {
     stern: 0.36,
     draft: 0.2,
     shoulder: 0.45,
+    full: 0.8,
     crown: 0.1,
     side: gloss(WHITE, 0.85),
     bottom: gloss(0x2b3034, 0.6),
-    deck: tinted(0.9),
-    stripe: tinted(0.9),
+    deck: paint,
+    stripe: paint,
+    pin: black,
+    rail: black,
     cockpits: [],
   });
-  // A hood that swells up to the bars, then a long saddle between two footwells.
-  const hump = (
-    [
-      [-1.35, 0.1, 0.62],
-      [-1.0, 0.26, 0.8],
-      [-0.6, 0.3, 1.02],
-      [-0.42, 0.24, 1.06],
-      [-0.2, 0.2, 0.86],
-    ] as const
-  ).map(
-    ([z, w, y]) =>
+  // The hood, from the bars forward.
+  arched(
+    s,
+    arches(
       [
-        [w * 1.25, 0.5, z],
-        [w, lerp(0.5, y, 0.7), z],
-        [0, y, z],
-        [-w, lerp(0.5, y, 0.7), z],
-        [-w * 1.25, 0.5, z],
-      ] as V3[],
+        [-0.28, 0.27, 0.46, 0.98, 2.6],
+        [-0.46, 0.33, 0.46, 1.03, 2.5],
+        [-0.72, 0.37, 0.46, 0.96, 2.3],
+        [-1.05, 0.31, 0.48, 0.8, 2.1],
+        [-1.36, 0.16, 0.52, 0.66, 2],
+      ],
+      n,
+    ),
+    (i, j) => {
+      const across = s.pick(2, 4, 6, 12);
+      return detail === DETAIL.near &&
+        i > 4 &&
+        i < 12 &&
+        (j === 3 || j === across - 4)
+        ? black
+        : paint;
+    },
   );
-  s.skin(hump.map((r) => [...r].reverse()).reverse(), tinted(0.9)).soft(
-    [0, 0.68, 0.5],
-    [0.36, 0.44, 1.5],
-    DARK,
-    0.12,
+  // The saddle: a little higher for the one behind.
+  arched(
+    s,
+    arches(
+      [
+        [1.34, 0.14, 0.5, 0.78, 2.6],
+        [1.18, 0.19, 0.48, 0.92, 2.7],
+        [0.72, 0.2, 0.48, 0.93, 2.7],
+        [0.52, 0.19, 0.48, 0.88, 2.7],
+        [0.12, 0.17, 0.48, 0.88, 2.7],
+        [-0.28, 0.16, 0.48, 0.93, 2.6],
+      ],
+      n,
+    ),
+    black,
   );
-  s.mirrored((k) =>
-    s.soft([k * 0.39, 0.47, 0.45], [0.26, 0.05, 1.5], 0x3b4246, 0.02),
-  );
-  s.tube(
+  arched(
+    s,
     [
-      [-0.36, 1.12, -0.36],
-      [0, 1.08, -0.45],
-      [0.36, 1.12, -0.36],
+      [1.36, 0.24, 0.42, 0.6, 3],
+      [-0.2, 0.27, 0.42, 0.64, 3],
     ],
-    0.025,
-    DARK,
-    5,
+    paint,
   );
+  s.mirrored((k) => {
+    s.soft([k * 0.4, 0.47, 0.45], [0.24, 0.05, 1.5], 0x3b4246, 0.02);
+    // Grips, a mirror and a rubbing edge.
+    s.tube(
+      bend(
+        [
+          [0, 1.07, -0.46],
+          [k * 0.18, 1.1, -0.42],
+          [k * 0.38, 1.13, -0.36],
+        ],
+        n,
+      ),
+      0.018,
+      black,
+      6,
+    ).tube(
+      [
+        [k * 0.25, 1.115, -0.4],
+        [k * 0.4, 1.135, -0.355],
+      ],
+      0.026,
+      RUBBER,
+      7,
+    );
+    if (detail >= DETAIL.usual)
+      s.soft([k * 0.34, 0.97, -0.72], [0.16, 0.1, 0.06], paint, 0.03).tube(
+        [
+          [k * 0.2, 0.86, -0.74],
+          [k * 0.32, 0.95, -0.73],
+        ],
+        0.02,
+        black,
+        5,
+      );
+  });
+  s.soft([0, 1.05, -0.47], [0.2, 0.09, 0.16], black, 0.04)
+    .soft([0, 0.36, 1.66], [0.82, 0.05, 0.3], 0x3b4246, 0.02)
+    .tube(
+      [
+        [-0.15, 0.95, 1.22],
+        [0, 1.02, 1.3],
+        [0.15, 0.95, 1.22],
+      ],
+      0.016,
+      black,
+      6,
+    );
   m.seats = [
     { x: 0, y: 0.92, z: 0.28, pose: "helm", wheel: [0, 1.13, -0.37, 0.31] },
     { x: 0, y: 0.92, z: 0.82, pose: "sit" },
@@ -769,73 +964,148 @@ export function jetSki(): Model {
 // ---- Paddled craft and floats
 
 /** Kayaks (sit-in) and canoes: pointed at both ends. */
-export function paddled(kind: "kayak" | "canoe"): Model {
+export function paddled(detail: number, kind: "kayak" | "canoe"): Model {
   const canoe = kind === "canoe",
     L = canoe ? 5.0 : 4.2,
     B = canoe ? 0.9 : 0.66,
-    m = model(L, B),
+    m = model(L, B, detail),
     s = m.body,
-    high = canoe ? 0.36 : 0.24;
-  const rows: V3[][] = [],
-    top: V3[][] = [];
-  for (let i = 0; i <= 12; i++) {
-    const t = (i / 12) * 2 - 1,
-      w = (B / 2) * Math.max(0.02, 1 - Math.abs(t) ** 2.2),
-      y = high + Math.abs(t) ** 3 * (canoe ? 0.3 : 0.14),
-      z = (-t * L) / 2,
-      k = -0.1 + Math.abs(t) ** 4 * (high + 0.05);
-    rows.push([
-      [w, y, z],
-      [w * 0.8, k * 0.3, z],
-      [0, k, z],
-      [-w * 0.8, k * 0.3, z],
-      [-w, y, z],
-    ]);
-    top.push([
-      [-w, y, z],
-      [0, y + (canoe ? 0 : 0.07), z],
-      [w, y, z],
-    ]);
-  }
-  s.skin(rows, tinted(0.7));
-  if (canoe) {
-    s.skin(
-      rows.map((r) =>
-        r.map((p) => [p[0] * 0.93, p[1] + 0.03, p[2]] as V3).reverse(),
+    high = canoe ? 0.36 : 0.24,
+    n = s.pick(4, 6, 12, 24),
+    k = s.pick(1, 2, 3, 6),
+    slices = Array.from({ length: n + 1 }, (_, i) => {
+      const t = (i / n) * 2 - 1,
+        u = Math.abs(t);
+      return {
+        z: (-t * L) / 2,
+        half: (B / 2) * Math.max(0.02, 1 - u ** 2.2),
+        edge: high + u ** 3 * (canoe ? 0.3 : 0.14),
+        keel: -0.1 + u ** 4 * (high + (canoe ? 0.18 : 0.08)),
+      };
+    }),
+    /** From the starboard edge under the boat to the other one. */
+    shell = (inset: number) =>
+      slices.map(({ z, half, edge, keel }) =>
+        Array.from({ length: 2 * k + 1 }, (_, j): V3 => {
+          const a = (Math.PI * j) / (2 * k),
+            low = keel + inset;
+          return [
+            half *
+              (1 - inset * 2) *
+              Math.sign(Math.cos(a)) *
+              Math.abs(Math.cos(a)) ** 0.62,
+            edge - (edge - low) * Math.sin(a) ** 0.85,
+            z,
+          ];
+        }),
       ),
-      0xb98a52,
+    paint = tinted(0.7);
+  s.skin(shell(0), paint);
+  if (canoe) {
+    const wood = 0xb98a52;
+    s.skin(
+      shell(0.02).map((r) => [...r].reverse()),
+      wood,
     );
-    for (const z of [-1.4, 0, 1.4])
-      s.box([0, 0.3, z], [0.78, 0.04, 0.22], 0x9b6a35);
+    for (const k of [-1, 1])
+      s.tube(
+        slices.map(({ z, half, edge }): V3 => [k * half, edge, z]),
+        0.018,
+        0x7b5230,
+        4,
+      );
+    for (const z of [-1.4, 1.4]) {
+      s.soft([0, 0.3, z], [0.54, 0.035, 0.26], 0xc9a871, 0.015);
+      if (detail === DETAIL.near)
+        for (const e of [-0.14, 0.14])
+          s.box([0, 0.3, z + e], [0.58, 0.04, 0.03], 0x7b5230);
+    }
+    s.box([0, 0.34, 0], [0.86, 0.03, 0.07], 0x7b5230);
+    if (detail === DETAIL.near)
+      // Ribs
+      for (let i = 3; i < n - 2; i++) {
+        const { z, half, edge, keel } = slices[i];
+        s.tube(
+          Array.from({ length: 9 }, (_, j): V3 => {
+            const a = (Math.PI * j) / 8;
+            return [
+              half *
+                0.93 *
+                Math.sign(Math.cos(a)) *
+                Math.abs(Math.cos(a)) ** 0.62,
+              edge - (edge - keel - 0.034) * Math.sin(a) ** 0.85,
+              z,
+            ];
+          }),
+          0.009,
+          0x9b6a35,
+          4,
+          false,
+        );
+      }
     m.seats = [
       { x: 0, y: 0.32, z: -1.4, pose: "sit" },
       { x: 0, y: 0.32, z: 1.4, pose: "sit" },
     ];
   } else {
-    s.skin(top, (i, _) => (i === 5 || i === 6 ? null : tinted(0.7)));
+    // The deck rises to a rim around the one who sits there.
+    const hole = (z: number) => Math.abs(z) < 0.42;
     s.skin(
-      [0, 1].map((k) =>
-        Array.from({ length: 9 }, (_, j) => {
-          const a = (j / 8) * Math.PI * 2;
-          return [
-            Math.cos(a) * 0.25,
-            0.3 + k * 0.05,
-            -Math.sin(a) * 0.42,
-          ] as V3;
+      slices.map(({ z, half, edge }) =>
+        Array.from({ length: 2 * k + 1 }, (_, j): V3 => {
+          const u = j / k - 1;
+          return [u * half, edge + 0.075 * (1 - u * u), z];
         }),
       ),
-      DARK,
+      (i, j) =>
+        detail > DETAIL.far &&
+        hole((slices[i].z + slices[i + 1].z) / 2) &&
+        Math.abs((j + 0.5) / k - 1) < 0.72
+          ? DARK
+          : paint,
     );
+    if (detail >= DETAIL.small)
+      s.sweep(
+        Array.from({ length: s.pick(4, 8, 10, 22) }, (_, i): V3 => {
+          const a = (i / s.pick(4, 8, 10, 22)) * Math.PI * 2;
+          return [0.24 * Math.cos(a), 0.31, 0.02 + 0.42 * Math.sin(a)];
+        }),
+        s.outline(0.035, 0.05, 0.015),
+        DARK,
+        { round: true },
+      );
+    if (detail >= DETAIL.usual) {
+      s.soft([0, 0.36, 0.42], [0.36, 0.3, 0.06], RUBBER, 0.025);
+      for (const [z, r] of [
+        [-1.25, 0.11],
+        [1.2, 0.13],
+      ])
+        s.ball([0, 0.335, z], [r, 0.02, r * 1.3], DARK, 10, 3);
+      for (const z of [-0.95, -0.75, 0.75])
+        for (const k of [-1, 1])
+          s.tube(
+            [
+              [k * 0.2, 0.31, z - 0.1],
+              [0, 0.335, z],
+              [-k * 0.2, 0.31, z + 0.1],
+            ],
+            0.005,
+            0x111416,
+            3,
+            false,
+          );
+    }
     m.seats = [{ x: 0, y: 0.16, z: 0.12, pose: "sit" }];
   }
   return m;
 }
 
-export function paddleboard(): Model {
-  const m = model(3.3, 0.8),
+export function paddleboard(detail: number): Model {
+  const m = model(3.3, 0.8, detail),
     s = m.body,
-    rim = Array.from({ length: 18 }, (_, i) => {
-      const a = (i / 18) * Math.PI * 2,
+    n = s.pick(8, 12, 18, 40),
+    rim = Array.from({ length: n }, (_, i) => {
+      const a = (i / n) * Math.PI * 2,
         c = Math.cos(a),
         k = Math.sin(a);
       return [
@@ -843,22 +1113,90 @@ export function paddleboard(): Model {
         0,
         -Math.sign(k) * Math.abs(k) ** 0.8 * 1.65,
       ] as V3;
-    });
-  const lift = (y: number, f: number) =>
-    rim.map(([x, , z]) => [x * f, y + Math.max(0, -z - 1) * 0.12, z * f] as V3);
+    }),
+    lift = (y: number, f: number) =>
+      rim.map(
+        ([x, , z]) => [x * f, y + Math.max(0, -z - 1) * 0.12, z * f] as V3,
+      );
   s.skin(
-    [lift(-0.03, 0.94), lift(0.06, 1), lift(0.1, 0.95)],
+    s.pick(
+      [lift(-0.03, 0.94), lift(0.1, 1)],
+      [lift(-0.03, 0.94), lift(0.1, 1)],
+      [lift(-0.03, 0.94), lift(0.06, 1), lift(0.1, 0.95)],
+      [
+        lift(-0.03, 0.92),
+        lift(-0.01, 0.98),
+        lift(0.035, 1),
+        lift(0.075, 0.99),
+        lift(0.1, 0.95),
+      ],
+    ),
     tinted(0.6),
     true,
-  ).fan(lift(0.1, 0.95), gloss(WHITE, 0.5));
+  ).fan(lift(0.1, detail >= DETAIL.usual ? 0.95 : 1), gloss(WHITE, 0.5));
   s.box([0, 0.104, 0.35], [0.56, 0.008, 1.7], tinted(0.1));
+  if (detail === DETAIL.near) {
+    for (let z = -0.44; z < 1.2; z += 0.1)
+      s.box([0, 0.109, z], [0.55, 0.002, 0.012], 0x6b6f70);
+    for (const k of [-1, 1])
+      s.tube(
+        [
+          [k * 0.17, 0.11, -1.05],
+          [0, 0.125, -0.9],
+          [-k * 0.17, 0.11, -0.72],
+        ],
+        0.005,
+        0x111416,
+        4,
+        false,
+      );
+    s.box([0, -0.12, 1.35], [0.014, 0.2, 0.2], DARK);
+  }
   m.seats = [{ x: 0, y: 0.11, z: 0.1, pose: "stand" }];
   return m;
 }
 
+/** One ski for both feet, with its front turned up. */
+export function waterSki(detail: number): Model {
+  const m = model(1.74, 0.17, detail),
+    s = m.body,
+    n = s.pick(6, 8, 14, 32),
+    rim = Array.from({ length: n }, (_, i): V3 => {
+      const a = (i / n) * Math.PI * 2,
+        k = -Math.sin(a);
+      return [
+        Math.cos(a) * 0.085 * (k > 0 ? 1 - 0.35 * k : 1),
+        0,
+        Math.sign(k) * Math.abs(k) ** 0.7 * 0.87,
+      ];
+    }),
+    lift = (y: number, f: number) =>
+      rim.map(
+        ([x, , z]): V3 => [x * f, y + 0.2 * clamp((-z - 0.4) / 0.47) ** 2, z],
+      );
+  s.skin(
+    s.pick(
+      [lift(0, 1), lift(0.03, 1)],
+      [lift(0, 1), lift(0.03, 1)],
+      [lift(0, 0.9), lift(0.012, 1), lift(0.03, 0.94)],
+      [lift(0, 0.88), lift(0.008, 1), lift(0.022, 1), lift(0.03, 0.92)],
+    ),
+    tinted(0.8),
+    true,
+  ).fan(lift(0.03, s.pick(1, 1, 0.94, 0.92)), gloss(WHITE, 0.7));
+  if (detail >= DETAIL.usual)
+    for (const z of [-0.14, 0.2])
+      s.soft([0, 0.06, z], [0.13, 0.07, 0.24], RUBBER, 0.03);
+  m.seats = [{ x: 0, y: 0.03, z: 0, pose: "stand" }];
+  return m;
+}
+
 /** Paddles. Kayak: two blades, held across. Canoe and board: one blade, hanging from the grip. */
-export function paddle(kind: "kayak" | "canoe" | "board"): { body: Shape } {
-  const s = new Shape(),
+export function paddle(
+  detail: number,
+  kind: "kayak" | "canoe" | "board",
+): { body: Shape } {
+  const s = new Shape(detail, 1),
     long = PADDLE[kind],
     shaft = kind === "canoe" ? 0xb07a3f : 0x2b3034,
     blade =
@@ -900,20 +1238,22 @@ export function paddle(kind: "kayak" | "canoe" | "board"): { body: Shape } {
 export const PADDLE = { kayak: 2.1, canoe: 1.42, board: 2.02 } as const;
 
 /** Round towable tube: riders lie on it and hold the handles. */
-export function tube(riders: 1 | 2 | 3 = 2): Model {
+export function tube(detail: number, riders: 1 | 2 | 3 = 2): Model {
   const w = riders === 1 ? 0.75 : riders === 2 ? 1.0 : 1.3,
-    m = model(1.9, w * 2),
+    m = model(1.9, w * 2, detail),
     s = m.body,
     rows: V3[][] = [];
-  for (let i = 0; i <= 26; i++) {
-    const a = (i / 26) * Math.PI * 2,
+  const n = s.pick(8, 12, 24, 40),
+    around = s.pick(4, 5, 7, 14);
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * Math.PI * 2,
       c = Math.cos(a),
       k = Math.sin(a),
       x = Math.sign(c) * Math.abs(c) ** 0.75,
       z = Math.sign(k) * Math.abs(k) ** 0.75;
     rows.push(
-      Array.from({ length: 9 }, (_, j) => {
-        const b = (-j / 8) * Math.PI * 2,
+      Array.from({ length: around + 1 }, (_, j) => {
+        const b = (j / around) * Math.PI * 2,
           r = 0.25;
         return [
           x * (w - r + Math.cos(b) * r),
@@ -924,7 +1264,7 @@ export function tube(riders: 1 | 2 | 3 = 2): Model {
     );
   }
   s.skin(rows, (i) =>
-    Math.floor(i / 3) % 2 ? tinted(0.45) : gloss(WHITE, 0.45),
+    Math.floor((i / n) * 8) % 2 ? tinted(0.45) : gloss(WHITE, 0.45),
   );
   for (let i = 0; i < riders; i++)
     for (const k of [-1, 1])
@@ -961,529 +1301,178 @@ export function tube(riders: 1 | 2 | 3 = 2): Model {
   return m;
 }
 
-export function swimRaft(): Model {
-  const m = model(3, 3),
-    s = m.body;
-  s.mirrored((k) =>
+export function swimRaft(detail: number): Model {
+  const m = model(3, 3, detail),
+    s = m.body,
+    near = detail === DETAIL.near,
+    blue = gloss(0x47708f, 0.4);
+  // Two plastic floats with ribs, under a frame and planks with gaps between them.
+  s.mirrored((k) => {
     s.tube(
       [
         [k * 1.05, 0.02, -1.4],
         [k * 1.05, 0.02, 1.4],
       ],
       0.26,
-      0x47708f,
-      8,
-    ),
-  );
-  s.box([0, 0.36, 0], [3, 0.14, 3], 0xe9e6dc, 0xded8c8);
+      blue,
+      s.pick(3, 3, 8, 14),
+    );
+    if (near)
+      for (const z of [-1.05, -0.35, 0.35, 1.05])
+        s.tube(
+          [
+            [k * 1.05, 0.02, z - 0.05],
+            [k * 1.05, 0.02, z + 0.05],
+          ],
+          0.275,
+          blue,
+          14,
+        );
+  });
+  s.box([0, 0.35, 0], [2.96, 0.12, 2.96], 0xe9e6dc, 0x9b978a);
   for (let i = 0; i < 9; i++)
-    s.box([0, 0.435, -1.34 + i * 0.335], [2.9, 0.012, 0.29], 0xf3f0e6);
+    if (detail >= DETAIL.usual)
+      s.sweep(
+        [
+          [-1.5, 0.42, -1.34 + i * 0.335],
+          [1.5, 0.42, -1.34 + i * 0.335],
+        ],
+        s.outline(0.31, 0.04, 0.014),
+        i % 4 === 1 ? 0xeeeae0 : 0xf3f0e6,
+      );
   s.mirrored((k) =>
     s.tube(
-      [
-        [k * 0.24, -0.3, 1.52],
-        [k * 0.24, 1.15, 1.52],
-        [k * 0.24, 1.2, 1.25],
-        [k * 0.24, 0.42, 1.2],
-      ],
+      bend(
+        [
+          [k * 0.24, -0.5, 1.56],
+          [k * 0.24, 0.9, 1.56],
+          [k * 0.24, 1.2, 1.44],
+          [k * 0.24, 1.14, 1.22],
+          [k * 0.24, 0.42, 1.18],
+        ],
+        s.pick(1, 1, 2, 5),
+      ),
       0.024,
       CHROME,
-      5,
+      6,
     ),
   );
-  for (const y of [-0.1, 0.18])
-    s.tube(
-      [
-        [-0.24, y, 1.52],
-        [0.24, y, 1.52],
-      ],
-      0.02,
-      CHROME,
-      5,
-    );
+  for (const y of [-0.35, -0.1, 0.18])
+    s.box([0, y, 1.56], [0.48, 0.03, 0.07], STEEL);
+  if (near)
+    for (const x of [-1.38, 1.38])
+      for (const z of [-1.3, 1.3]) cleat(s, x, 0.44, z, Math.PI / 2);
   return m;
 }
 
-export function buoy(kind: "mark" | "nowake" | "mooring"): Shape {
-  const s = new Shape();
-  if (kind === "mark")
-    s.tube(
-      [
-        [0, -0.3, 0],
-        [0, 0.1, 0],
-        [0, 1.5, 0],
-        [0, 1.62, 0],
-      ],
-      (t) => (t < 0.2 ? 0.4 : t < 0.9 ? 0.62 - t * 0.12 : 0.3),
-      gloss(0xf26a1b, 0.4),
-      12,
-    );
-  else if (kind === "nowake")
-    s.tube(
-      [
-        [0, -0.4, 0],
-        [0, 1.25, 0],
-        [0, 1.32, 0],
-      ],
-      (t) => (t < 0.95 ? 0.14 : 0.06),
-      WHITE,
-      10,
-    )
-      .tube(
-        [
-          [0, 0.95, 0],
-          [0, 1.05, 0],
-        ],
-        0.146,
-        0xf26a1b,
-        10,
-        false,
-      )
-      .tube(
-        [
-          [0, 0.3, 0],
-          [0, 0.4, 0],
-        ],
-        0.146,
-        0xf26a1b,
-        10,
-        false,
-      );
-  else
-    s.ball([0, 0.12, 0], 0.27, WHITE, 10, 6).tube(
-      [
-        [0, 0.06, 0],
-        [0, 0.16, 0],
-      ],
-      0.276,
-      0x2f6fb3,
-      10,
-      false,
-    );
-  return s;
-}
-
-// ---- Scows: flat, wide-bowed racing sailboats
-
-export interface Rig {
-  mast: number;
-  foot: number;
-  boom: number;
-  z: number;
-  jib: number;
-  jibHigh: number;
-  kite: number;
-  bowsprit: number;
-  roach: number;
-}
-export type ScowClass = "A" | "E" | "C";
-export const SCOWS: Record<
-  ScowClass,
-  { length: number; beam: number; crew: number; rig: Rig }
-> = {
-  A: {
-    length: 11.58,
-    beam: 2.51,
-    crew: 6,
-    rig: {
-      mast: 13.6,
-      foot: 5.5,
-      boom: 1.05,
-      z: -1.3,
-      jib: 3.2,
-      jibHigh: 0.74,
-      kite: 0.96,
-      bowsprit: 1.9,
-      roach: 0.34,
-    },
-  },
-  E: {
-    length: 8.53,
-    beam: 2.06,
-    crew: 3,
-    rig: {
-      mast: 9.6,
-      foot: 4.25,
-      boom: 0.9,
-      z: -0.95,
-      jib: 2.45,
-      jibHigh: 0.76,
-      kite: 0.95,
-      bowsprit: 1.3,
-      roach: 0.3,
-    },
-  },
-  C: {
-    length: 6.1,
-    beam: 2.03,
-    crew: 2,
-    rig: {
-      mast: 7.5,
-      foot: 4.3,
-      boom: 0.72,
-      z: -1.9,
-      jib: 0,
-      jibHigh: 0,
-      kite: 0,
-      bowsprit: 0,
-      roach: 0.16,
-    },
-  },
-};
-
-export function scow(kind: ScowClass): Model {
-  const { length: L, beam: B, rig } = SCOWS[kind],
-    m = model(L, B),
-    s = m.body,
-    n = 16,
-    rows: V3[][] = [],
-    deck: V3[][] = [],
-    free = 0.05 * L ** 0.95;
-  const well = [0.3, 0.72]; // cockpit from stern, as a share of the length
-  const T = [
-    ...new Set([...Array.from({ length: n + 1 }, (_, i) => i / n), ...well]),
-  ].sort((a, b) => a - b);
-  for (const t of T) {
-    const w =
-        (B / 2) *
-        (0.8 + 0.2 * Math.sin(Math.min(1, t * 1.7) * Math.PI * 0.5)) *
-        (t < 0.55 ? 1 : 1 - 0.52 * ((t - 0.55) / 0.45) ** 2.3),
-      z = L / 2 - t * L;
-    const y = free * (0.86 + 0.18 * t * t),
-      low =
-        lerp(-0.1, y - 0.1, smooth(0.6, 1.02, t) ** 1.3) +
-        0.1 * smooth(0.25, 0, t);
-    rows.push([
-      [w, y, z],
-      [w * 0.97, low + (y - low) * 0.42, z],
-      [w * 0.78, low + 0.015, z],
-      [0, low - 0.03, z],
-      [-w * 0.78, low + 0.015, z],
-      [-w * 0.97, low + (y - low) * 0.42, z],
-      [-w, y, z],
-    ]);
-    const open = t >= well[0] - 1e-6 && t <= well[1] + 1e-6,
-      k = open ? B * 0.27 : w * 0.55;
-    deck.push([
-      [-w, y, z],
-      [-k, y + 0.06, z],
-      [0, y + 0.08, z],
-      [k, y + 0.06, z],
-      [w, y, z],
-    ]);
-  }
-  s.skin(rows, (_, j) =>
-    j === 0 || j === 5 ? tinted(0.9) : gloss(WHITE, 0.85),
-  )
-    .fan([...rows[0]].reverse(), gloss(WHITE, 0.8))
-    .fan(rows[rows.length - 1], tinted(0.9));
-  const inWell = (i: number) =>
-    T[i] >= well[0] - 1e-6 && T[i + 1] <= well[1] + 1e-6;
-  s.skin(deck, (i, j) =>
-    inWell(i) && (j === 1 || j === 2) ? null : gloss(0xe9ebe9, 0.45),
-  );
-  const open = deck.filter(
-      (_, i) => T[i] >= well[0] - 1e-6 && T[i] <= well[1] + 1e-6,
-    ),
-    down = (p: V3): V3 => [p[0], 0.06, p[2]];
-  s.skin(
-    open.map((q) => [q[1], down(q[1])]),
-    0xdfe2df,
-  )
-    .skin(
-      open.map((q) => [down(q[3]), q[3]]),
-      0xdfe2df,
-    )
-    .skin(
-      open.map((q) => [down(q[1]), down(q[3])]),
-      0xc4c9c6,
-    );
-  s.quad(down(open[0][1]), down(open[0][3]), open[0][3], open[0][1], 0xdfe2df);
-  // Mast, spreaders and stays. The boom moves with the sail, so it is drawn there.
-  const top = rig.mast,
-    black = gloss(0x3a4146, 0.6),
-    hound = top * (rig.jibHigh || 0.8);
-  s.tube(
-    [
-      [0, free, rig.z],
-      [0, top * 0.6, rig.z + 0.02],
-      [0, top, rig.z + top * 0.035],
-    ],
-    (t) => 0.055 * (L / 8.5) * (1 - t * 0.45),
-    black,
-    6,
-  );
-  s.tube(
-    [
-      [-0.42, hound * 0.55, rig.z + 0.12],
-      [0, hound * 0.55, rig.z + 0.02],
-      [0.42, hound * 0.55, rig.z + 0.12],
-    ],
-    0.018,
-    black,
-    4,
-  );
-  s.mirrored((k) => {
-    s.tube(
-      [
-        [k * B * 0.42, free, rig.z + 0.3],
-        [k * 0.42, hound * 0.55, rig.z + 0.12],
-        [0, hound, rig.z + hound * 0.035],
-      ],
-      0.007,
-      0x5c666b,
-      3,
-      false,
-    );
-  });
-  if (rig.jib)
-    s.tube(
-      [
-        [0, free * 1.05, rig.z - rig.jib],
-        [0, hound, rig.z + hound * 0.035],
-      ],
-      0.008,
-      0x5c666b,
-      3,
-      false,
-    );
-  // Crew sit along the high side.
-  const { crew } = SCOWS[kind];
-  m.seats = Array.from({ length: crew }, (_, i) => ({
-    x: B * 0.44,
-    y: free + 0.08,
-    z: L * (0.24 - (i * 0.34) / Math.max(1, crew - 1)),
-    pose: "rail" as const,
-  }));
-  return m;
-}
-
-/** A small cruising sailboat on its mooring: bare mast, covered mainsail, and the buoy it is tied to. */
-export function sloop(): Model {
-  const L = 7.6,
-    B = 2.5,
-    m = model(L, B),
-    s = m.body,
-    rows: V3[][] = [],
-    deck: V3[][] = [],
-    white = gloss(WHITE, 0.7),
-    metal = gloss(0xb9bfc2, 0.6),
-    T = [0, 0.08, 0.2, 0.36, 0.52, 0.68, 0.82, 0.93, 1],
-    well = 0.36;
-  for (const t of T) {
-    const w =
-        (B / 2) *
-        (t < 0.42
-          ? 0.74 + 0.26 * Math.sin((t / 0.42) * Math.PI * 0.5)
-          : Math.max(0.015, 1 - ((t - 0.42) / 0.58) ** 2.1) ** 0.86),
-      y = 0.8 + 0.3 * (t - 0.25) ** 2 * 1.6,
-      z = L / 2 - t * L,
-      low = lerp(-0.08, y - 0.12, smooth(0.8, 1.02, t) ** 1.5),
-      over = 0.5 * smooth(0.7, 1, t) * 0.8;
-    const at = (x: number, h: number): V3 => [
-      x,
-      h,
-      z + over * clamp((y - h) / 1.1),
-    ];
-    rows.push([
-      at(w, y),
-      at(w * 0.985, y - 0.13),
-      at(w * 0.9, lerp(low, y, 0.42)),
-      at(w * 0.62, low),
-      at(0, low - 0.3),
-      at(-w * 0.62, low),
-      at(-w * 0.9, lerp(low, y, 0.42)),
-      at(-w * 0.985, y - 0.13),
-      at(-w, y),
-    ]);
-    const k = t <= well ? Math.min(0.62, w * 0.62) : w * 0.6;
-    deck.push([
-      [-w, y, z],
-      [-k, y + 0.05, z],
-      [0, y + 0.07, z],
-      [k, y + 0.05, z],
-      [w, y, z],
-    ]);
-  }
-  s.skin(rows, (_, j) =>
-    j === 0 || j === 7 ? gloss(0x2c3a52, 0.6) : tinted(0.8),
-  ).fan([...rows[0]].reverse(), tinted(0.8));
-  s.skin(deck, (i, j) =>
-    T[i + 1] <= well + 1e-6 && i > 0 && (j === 1 || j === 2)
-      ? null
-      : gloss(0xe6e4dc, 0.35),
-  );
-  // Cockpit with two benches, then the cabin.
-  const back = deck[1],
-    front = deck[3],
-    floor = 0.36,
-    down = (p: V3): V3 => [p[0], floor, p[2]];
-  for (const j of [1, 3])
-    s.quad(back[j], front[j], down(front[j]), down(back[j]), 0xdcd8cc);
-  s.quad(back[1], back[3], down(back[3]), down(back[1]), 0xdcd8cc)
-    .quad(front[1], front[3], down(front[3]), down(front[1]), 0x7a5230)
-    .quad(
-      down(back[1]),
-      down(back[3]),
-      down(front[3]),
-      down(front[1]),
-      0x8d6a43,
-    );
-  s.mirrored((k) =>
-    s.box(
-      [k * 0.5, 0.62, lerp(back[2][2], front[2][2], 0.5)],
-      [0.3, 0.06, 1.9],
-      0x9b7448,
-    ),
-  );
-  s.skin(
-    [
-      [1.05, 0.7, 1.24],
-      [0.2, 0.74, 1.3],
-      [-0.9, 0.62, 1.24],
-      [-1.55, 0.34, 1.02],
-    ].map(
-      ([z, w, y]) =>
-        [
-          [-w, 0.86, z],
-          [-w * 0.86, y, z],
-          [w * 0.86, y, z],
-          [w, 0.86, z],
-        ] as V3[],
-    ),
-    white,
-  ).quad(
-    [-0.7, 0.86, 1.05],
-    [0.7, 0.86, 1.05],
-    [0.6, 1.24, 1.05],
-    [-0.6, 1.24, 1.05],
-    white,
-  );
-  s.mirrored((k) =>
-    s.box([k * 0.69, 1.07, 0.15], [0.02, 0.13, 1.2], gloss(0x26333c, 0.9)),
-  );
-  // Mast, stays, and the boom with its cover.
-  const mast = -0.55,
-    top = 10.1;
-  s.tube(
-    [
-      [0, 1.2, mast],
-      [0, top, mast + 0.12],
-    ],
-    (t) => 0.062 - 0.02 * t,
-    metal,
-    6,
-  ).tube(
-    [
-      [-0.62, 5.8, mast + 0.12],
-      [0, 5.8, mast + 0.05],
-      [0.62, 5.8, mast + 0.12],
-    ],
-    0.022,
-    metal,
-    4,
-  );
-  s.tube(
-    [
-      [0, 1.0, -L / 2 + 0.1],
-      [0, top - 0.6, mast + 0.1],
-    ],
-    0.009,
-    0x6b7478,
-    3,
-    false,
-  )
-    .tube(
-      [
-        [0, 0.86, L / 2 - 0.05],
-        [0, top, mast + 0.12],
-      ],
-      0.009,
-      0x6b7478,
-      3,
-      false,
-    )
-    .mirrored((k) =>
-      s.tube(
-        [
-          [k * 1.1, 0.84, mast + 0.25],
-          [k * 0.62, 5.8, mast + 0.12],
-          [0, top - 0.3, mast + 0.1],
-        ],
-        0.009,
-        0x6b7478,
-        3,
-        false,
+export function buoy(
+  detail: number,
+  kind: "mark" | "nowake" | "mooring",
+): Shape {
+  const s = new Shape(detail, kind === "mark" ? 1 : 0.4),
+    orange = 0xf26a1b;
+  /** Rounds stacked up: [height, radius]. */
+  const turned = (
+    rounds: [number, number][],
+    paint: Paint | ((row: number) => Paint),
+    around: number,
+  ) =>
+    s.skin(
+      rounds.map(([y, r]) =>
+        Array.from({ length: around }, (_, i): V3 => {
+          const a = (-i / around) * 2 * Math.PI;
+          return [r * Math.cos(a), y, r * Math.sin(a)];
+        }),
       ),
+      paint,
+      true,
     );
-  s.tube(
-    [
-      [0, 1.9, mast + 0.05],
-      [0, 1.98, mast + 1.4],
-      [0, 1.9, mast + 3.3],
-    ],
-    (t) => 0.15 - 0.075 * t,
-    0x26456e,
-    7,
-  ).tube(
-    [
-      [0, 1.72, mast + 3.3],
-      [0, 1.72, mast + 0.05],
-    ],
-    0.05,
-    metal,
-    5,
-  );
-  s.tube(
-    [
-      [0, 1.1, -L / 2 + 0.35],
-      [0, 1.6, -L / 2 + 0.55],
-      [0, 8.9, mast - 0.25],
-    ],
-    (t) => 0.05 - 0.02 * t,
-    0xe6e2d6,
-    5,
-  ); // rolled-up jib
-  // The buoy, just ahead.
-  s.ball([0, 0.1, -L / 2 - 1.9], 0.27, WHITE, 8, 5)
-    .tube(
+  if (kind === "mark") {
+    // The kind that a race goes around: full of air, with a strap around its waist and a handle on top.
+    turned(
       [
-        [0, 0.05, -L / 2 - 1.9],
-        [0, 0.15, -L / 2 - 1.9],
+        [-0.3, 0.42],
+        [-0.12, 0.54],
+        [0.1, 0.59],
+        [0.7, 0.58],
+        [0.78, 0.58],
+        [1.3, 0.54],
+        [1.48, 0.48],
+        [1.58, 0.36],
+        [1.62, 0.18],
+        [1.63, 0.001],
       ],
-      0.276,
-      0x2f6fb3,
-      8,
-      false,
-    )
-    .tube(
-      [
-        [0, 0.32, -L / 2 - 1.85],
-        [0, 0.95, -L / 2 + 0.12],
-      ],
-      0.014,
-      0xcfc9b8,
-      3,
-      false,
+      (row) => gloss(row === 3 ? WHITE : orange, 0.45),
+      s.pick(5, 7, 12, 24),
     );
-  return m;
+    s.tube(
+      bend(
+        [
+          [-0.13, 1.6, 0],
+          [-0.08, 1.7, 0],
+          [0.08, 1.7, 0],
+          [0.13, 1.6, 0],
+        ],
+        3,
+      ),
+      0.018,
+      RUBBER,
+      5,
+    );
+  } else if (kind === "nowake") {
+    turned(
+      [
+        [-0.4, 0.14],
+        [0.3, 0.142],
+        [0.4, 0.142],
+        [0.95, 0.142],
+        [1.05, 0.142],
+        [1.24, 0.138],
+        [1.3, 0.1],
+        [1.32, 0.001],
+      ],
+      (row) => gloss(row === 1 || row === 3 ? orange : WHITE, 0.35),
+      s.pick(5, 6, 12, 20),
+    );
+    // The orange circle that means "slow down", on three sides.
+    const n = s.pick(0, 0, 10, 24);
+    for (const side of [0, 2.1, 4.2]) {
+      const on = (r: number, a: number): V3 => {
+        const turn = side - (r * Math.sin(a)) / 0.145;
+        return [
+          0.145 * Math.cos(turn),
+          0.675 + r * Math.cos(a),
+          0.145 * Math.sin(turn),
+        ];
+      };
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * 2 * Math.PI,
+          b = ((i + 1) / n) * 2 * Math.PI;
+        s.quad(on(0.115, a), on(0.09, a), on(0.09, b), on(0.115, b), orange);
+      }
+    }
+  } else float(s, [0, 0.12, 0]);
+  return s;
 }
 
 // ---- Things to float on
 
 /** An inflatable ring, big enough to sit in. */
 export function ring(
+  detail: number,
   width = 0.56,
   thick = 0.16,
   paint: Paint = tinted(0.5),
+  /** Of its 14 parts, how many follow each other in one color. */
   every = 3,
 ): Shape {
-  const s = new Shape(),
-    n = 14,
+  const s = new Shape(detail, width),
+    n = s.pick(8, 10, 14, 28),
+    around = s.pick(4, 5, 7, 14),
     rows = Array.from({ length: n + 1 }, (_, i) => {
       const a = (i / n) * Math.PI * 2;
-      return Array.from({ length: 8 }, (_, j) => {
-        const b = (-j / 7) * Math.PI * 2;
+      return Array.from({ length: around + 1 }, (_, j) => {
+        const b = (j / around) * Math.PI * 2;
         return [
           Math.cos(a) * (width + Math.cos(b) * thick),
           thick * 0.75 + Math.sin(b) * thick,
@@ -1492,609 +1481,240 @@ export function ring(
       });
     });
   return s.skin(rows, (i) =>
-    Math.floor(i / every) % 2 ? gloss(WHITE, 0.5) : paint,
+    Math.floor((14 * i) / n / every) % 2 ? gloss(WHITE, 0.5) : paint,
   );
 }
 
-export function flamingo(): Shape {
+export function flamingo(detail: number): Shape {
   const pink = gloss(0xf26d9a, 0.5),
-    s = ring(0.62, 0.22, pink, 99);
+    pale = gloss(0xf9a9c4, 0.5),
+    s = ring(detail, 0.62, 0.22, pink, 99),
+    sides = s.pick(3, 4, 8, 14);
+  // Its neck, a round head with a hooked beak, wings along the ring and a tail.
   s.tube(
-    [
-      [0, 0.3, -0.72],
-      [0, 0.78, -0.98],
-      [0, 1.16, -0.86],
-      [0, 1.24, -0.66],
-      [0, 1.1, -0.58],
-    ],
-    (t) => 0.12 - 0.035 * t,
+    bend(
+      [
+        [0, 0.2, -0.7],
+        [0, 0.52, -0.93],
+        [0, 0.86, -0.98],
+        [0, 1.14, -0.88],
+        [0, 1.25, -0.7],
+        [0, 1.2, -0.58],
+      ],
+      s.pick(1, 1, 2, 5),
+    ),
+    (t) => 0.15 - 0.055 * smooth(0, 0.6, t),
     pink,
-    7,
+    sides,
   )
-    .ball([0, 1.2, -0.66], [0.13, 0.13, 0.17], pink, 8, 5)
+    .ball([0, 1.2, -0.64], [0.125, 0.125, 0.16], pink, 10, 7)
     .tube(
       [
-        [0, 1.18, -0.8],
-        [0, 1.1, -0.97],
+        [0, 1.19, -0.76],
+        [0, 1.15, -0.87],
+        [0, 1.08, -0.94],
       ],
-      (t) => 0.055 - 0.04 * t,
+      (t) => 0.072 - 0.022 * t,
+      gloss(0xfbe3d6, 0.5),
+      sides,
+    )
+    .tube(
+      [
+        [0, 1.09, -0.93],
+        [0, 1.02, -0.96],
+        [0, 0.95, -0.94],
+      ],
+      (t) => 0.052 - 0.04 * t,
       0x2b2320,
-      5,
+      sides,
     );
-  s.tube(
-    [
-      [0, 0.36, 0.74],
-      [0, 0.62, 0.98],
-    ],
-    (t) => 0.15 - 0.1 * t,
-    pink,
-    6,
+  s.mirrored((k) => {
+    s.ball([k * 0.105, 1.24, -0.7], 0.024, 0x1c1a1a, 6, 4);
+    for (const [z, y, long, paint] of [
+      [0.02, 0.32, 0.4, pink],
+      [0.2, 0.36, 0.3, pale],
+    ] as const)
+      s.at({ x: k * 0.78, y, z, roll: k * -0.35, pitch: -0.2 }, () =>
+        s.ball([0, 0, 0], [0.075, 0.17, long], paint, 10, 6),
+      );
+  });
+  for (const [x, y, paint] of [
+    [-0.09, 0.42, pale],
+    [0.09, 0.42, pale],
+    [0, 0.5, pink],
+  ] as const)
+    s.at({ x, y, z: 0.86, pitch: -0.75 }, () =>
+      s.ball([0, 0, 0], [0.09, 0.22, 0.07], paint, 8, 6),
+    );
+  return s;
+}
+
+/** An air mattress: tubes side by side, with a pillow and two arms to lean on. */
+export function lounger(detail: number): Shape {
+  const s = new Shape(detail, 0.9),
+    c = tinted(0.5),
+    white = gloss(WHITE, 0.5);
+  if (detail <= DETAIL.small)
+    return s
+      .box([0, 0.08, 0.1], [0.76, 0.17, 1.74], c)
+      .box([0, 0.17, -0.88], [0.72, 0.2, 0.26], c);
+  /** A tube across, with ends like a sausage. */
+  const tube = (
+    y: number,
+    z: number,
+    long: number,
+    r: number,
+    paint: Paint,
+  ) => {
+    const n = s.pick(1, 1, 2, 4),
+      path = Array.from({ length: 2 * n + 2 }, (_, i): [number, number] => {
+        const k = i <= n ? n - i : i - n - 1,
+          a = ((k / n) * Math.PI) / 2,
+          x = long / 2 - r + r * Math.sin(a);
+        return [i <= n ? -x : x, Math.max(0.05, Math.cos(a))];
+      });
+    s.tube(
+      path.map(([x]): V3 => [x, y, z]),
+      (t) => r * path[Math.round(t * (path.length - 1))][1],
+      paint,
+      s.pick(3, 3, 7, 12),
+    );
+  };
+  for (let i = 0; i < 9; i++)
+    tube(0.075, -0.66 + i * 0.185, 0.8, 0.102, i % 2 ? white : c);
+  tube(0.17, -0.87, 0.76, 0.14, c);
+  s.mirrored((k) =>
+    s.at({ x: k * 0.42, y: 0.16, z: -0.12, yaw: Math.PI / 2 }, () =>
+      tube(0, 0, 0.92, 0.09, white),
+    ),
   );
   return s;
 }
 
-/** An air mattress with a pillow. */
-export function lounger(): Shape {
-  const s = new Shape(),
-    c = tinted(0.5);
-  for (let i = 0; i < 6; i++)
-    s.soft(
-      [0, 0.08, -0.62 + i * 0.29],
-      [0.76, 0.17, 0.28],
-      i % 2 ? gloss(WHITE, 0.5) : c,
-      0.07,
-    );
-  return s.soft([0, 0.17, -0.88], [0.72, 0.2, 0.26], c, 0.09);
-}
-
-/** A floating foam mat, long enough for a few people. */
-export function mat(): Shape {
-  const s = new Shape(),
-    rows = Array.from({ length: 9 }, (_, i) => {
-      const z = -2.7 + i * 0.675,
-        y = 0.05 + 0.018 * Math.sin(i * 1.9);
-      return [
-        [-0.92, y, z],
-        [0, y + 0.012, z],
-        [0.92, y, z],
-      ] as V3[];
-    });
-  return s
-    .skin([...rows].reverse(), gloss(0xf4b92e, 0.2))
-    .skin(
-      rows.map((r) => r.map(([x, y, z]) => [x, y - 0.05, z] as V3)),
-      0x2b7fb8,
-    )
-    .skin(
-      [
-        rows.map((r) => r[2]),
-        rows.map((r) => [r[2][0], r[2][1] - 0.05, r[2][2]] as V3),
-      ],
-      0x2b7fb8,
-    )
-    .skin(
-      [
-        rows.map((r) => [r[0][0], r[0][1] - 0.05, r[0][2]] as V3),
-        rows.map((r) => r[0]),
-      ],
-      0x2b7fb8,
-    );
-}
-
-// ---- The mail boat, laid out from a side-on photo of the Walworth and its published size (75 ft by 17 ft)
-
-export const MAILBOAT = { length: 22.86, beam: 5.18 };
-
-export function mailBoat(): Model {
-  const L = MAILBOAT.length,
-    half = MAILBOAT.beam / 2,
-    m = model(L, MAILBOAT.beam),
-    s = m.body,
-    z = (fromBow: number) => fromBow - L / 2;
-  const navy = gloss(NAVY, 0.8),
-    white = gloss(0xe9e8e2, 0.4),
-    wood = gloss(0x8b4219, 0.7),
-    cream = 0xe6e0d0,
-    floor = 0x8f8a7e,
-    trim = gloss(RED, 0.5);
-  // Hull: navy, red rail, white stripe, tan bottom at the waterline.
-  const width = (f: number) =>
-      half * (f < 7 ? 1 - (1 - f / 7) ** 2.1 : 1 - 0.1 * smooth(17, L, f)),
-    sheer = (f: number) => 1.24 + 0.4 * (1 - f / L) ** 2;
-  const F = [0, 0.35, 0.9, 1.7, 2.8, 4.2, 5.8, 7.5, 10, 13, 16, 19, 21.5, L],
-    rows = F.map((f) => {
-      const w = width(f),
-        y = sheer(f),
-        lean = 0.85 * Math.max(0, 1 - f / 3) ** 1.5,
-        line = lerp(0.76, 1.06, (1 - f / L) ** 1.2);
-      const p = (x: number, h: number): V3 => [
-        x,
-        h,
-        z(f) + lean * clamp((y - h) / 2),
-      ];
-      const low = w * lerp(0.72, 0.95, clamp(f / 7)),
-        right: V3[] = [
-          p(w * 1.02, y),
-          p(w * 1.02, y - 0.09),
-          p(w, line + 0.035),
-          p(w * 0.995, line - 0.035),
-          p(lerp(low, w, 0.5), 0.12),
-          p(low, 0.02),
-          p(low * 0.86, -0.7),
-        ];
-      return [
-        ...right,
-        p(0, -1),
-        ...right.map((q) => [-q[0], q[1], q[2]] as V3).reverse(),
-      ];
-    });
-  s.skin(rows, (i, j) => {
-    const k = Math.min(j, 13 - j);
-    return k === 0
-      ? trim
-      : k === 2
-        ? F[i] >= 1.7
-          ? gloss(0xf1f0ea, 0.6)
-          : navy
-        : k === 4
-          ? gloss(0xb4763f, 0.4)
-          : k >= 5
-            ? 0x7e4a2c
-            : navy;
-  });
-  s.fan([...rows[rows.length - 1]].reverse(), navy);
-  const deckRow = (f: number): V3[] => [
-    [-width(f), sheer(f), z(f)],
-    [width(f), sheer(f), z(f)],
-  ];
-  s.skin(
-    [L, 21.5, 19, 16, 13, 10, 7.5, 5.8, 4.2, 2.8, 1.7, 0.9, 0.35, 0].map(
-      deckRow,
-    ),
-    (i) => (i < 6 ? floor : gloss(0x5b6470, 0.4)),
-  );
-  // A band of wall between two heights, with a paint chosen by distance from the bow.
-  const wall = (
-    from: number,
-    to: number,
-    y0: (f: number) => number,
-    y1: (f: number) => number,
-    inset: number,
-    paint: Paint,
-    target = s,
-    step = 1.6,
-  ) => {
-    const n = Math.max(1, Math.round((to - from) / step)),
-      f = Array.from({ length: n + 1 }, (_, i) => lerp(from, to, i / n)),
-      x = (q: number) => Math.min(half - 0.05, width(q)) - inset;
-    target.skin(
-      f
-        .map(
-          (q) =>
-            [
-              [x(q), y1(q), z(q)],
-              [x(q), y0(q), z(q)],
-            ] as V3[],
-        )
-        .reverse(),
-      paint,
-    );
-    target.skin(
-      f
-        .map(
-          (q) =>
-            [
-              [-x(q), y0(q), z(q)],
-              [-x(q), y1(q), z(q)],
-            ] as V3[],
-        )
-        .reverse(),
-      paint,
-    );
+/** A floating foam mat, long enough for a few people, with round corners. */
+export function mat(detail: number): Shape {
+  const s = new Shape(detail, 2.7),
+    n = s.pick(1, 3, 10, 22),
+    half = 0.92,
+    long = 2.7,
+    corner = 0.28,
+    z = Array.from({ length: n + 1 }, (_, i) => {
+      const u = (2 * i) / n - 1;
+      return long * Math.sign(u) * Math.abs(u) ** 0.8;
+    }),
+    row = (z: number, inset: number, up: number): V3[] => {
+      const past = Math.max(0, Math.abs(z) - long + corner),
+        x =
+          half - corner + Math.sqrt(corner ** 2 - Math.min(corner, past) ** 2),
+        y = 0.05 + 0.018 * Math.sin(z * 2.8) + up;
+      return [-1, -0.5, 0, 0.5, 1].map((k) => [
+        k * (x - inset),
+        y + 0.012 * (1 - k * k),
+        clamp(z, -long + inset, long - inset),
+      ]);
+    },
+    top = z.map((v) => row(v, 0.012, 0)),
+    edge = z.map((v) => row(v, 0, -0.012)),
+    low = z.map((v) => row(v, 0, -0.05)),
+    yellow = gloss(0xf4b92e, 0.2),
+    blue = gloss(0x2b7fb8, 0.2);
+  s.skin([...top].reverse(), yellow);
+  /** All around, from one height to the next one below it. */
+  const side = (a: V3[][], b: V3[][], paint: Paint) => {
+    const around = (r: V3[][]) => [
+      ...r.map((p) => p[4]),
+      ...[...r[n]].reverse(),
+      ...[...r].reverse().map((p) => p[0]),
+      ...r[0],
+    ];
+    s.skin([around(a), around(b)], paint);
   };
-  const flat = (y: number) => () => y,
-    sill = (f: number) => sheer(f) + 0.02,
-    head = 2.42;
-  // Main cabin: varnished posts, long windows, double doors, white windshield posts forward.
-  wall(3.6, 18.35, sill, (f) => sheer(f) + 0.12, 0.12, gloss(0x7a3417, 0.7));
-  wall(
-    3.6,
-    18.35,
-    (f) => sheer(f) + 0.12,
-    flat(head),
-    0.14,
-    gloss(0xffffff, 1),
-    m.glass,
-  );
-  const posts = [
-    3.9, 4.8, 6.35, 7.9, 9.35, 10.9, 12.4, 13.95, 15.5, 16.9, 17.4, 18.3,
-  ];
-  for (const f of posts)
-    s.mirrored((k) =>
-      s.box(
-        [
-          k * (Math.min(half - 0.05, width(f)) - 0.11),
-          (sheer(f) + head) / 2,
-          z(f),
-        ],
-        [0.09, head - sheer(f), f > 16.8 && f < 17 ? 0.5 : 0.11],
-        f < 4.2 ? white : wood,
-      ),
-    );
-  s.mirrored((k) => {
-    const x = k * (half - 0.03);
-    s.box([x, 1.74, z(8.6)], [0.09, 1.58, 1.3], wood);
-    for (const d of [-0.32, 0.32])
-      s.box(
-        [x + k * 0.05, 1.95, z(8.6) + d],
-        [0.012, 0.72, 0.4],
-        gloss(0x30414a, 1),
-      );
-    s.box([x + k * 0.05, 1.74, z(8.6)], [0.012, 1.5, 0.025], 0x4b2410);
-    s.box([x, 1.95, z(17.85)], [0.06, 0.8, 0.82], white);
-    for (let i = 0; i < 4; i++)
-      s.box(
-        [x + k * 0.035, 1.68 + i * 0.18, z(17.85)],
-        [0.02, 0.05, 0.7],
-        0x9aa3a6,
-      );
-  });
-  const w3 = half - 0.17,
-    slope = (y: number) => z(lerp(2.9, 3.66, clamp((y - 1.6) / 0.85)));
-  m.glass.skin(
-    [
-      [
-        [-w3 * 0.72, 1.62, slope(1.6)],
-        [w3 * 0.72, 1.62, slope(1.6)],
-      ],
-      [
-        [-w3 * 0.82, head, slope(2.45)],
-        [w3 * 0.82, head, slope(2.45)],
-      ],
-    ],
-    gloss(0xffffff, 1),
-  );
-  for (const x of [-1, -0.33, 0.33, 1])
-    s.tube(
-      [
-        [x * w3 * 0.72, 1.6, slope(1.6)],
-        [x * w3 * 0.82, 2.46, slope(2.45)],
-      ],
-      0.045,
-      white,
-      5,
-    );
-  s.mirrored((k) =>
-    m.glass.quad(
-      [k * w3 * 0.72, 1.62, slope(1.6)],
-      [k * (width(3.6) - 0.12), 1.62, z(3.7)],
-      [k * (width(3.7) - 0.12), head, z(3.7)],
-      [k * w3 * 0.82, head, slope(2.45)],
-      gloss(0xffffff, 1),
-    ),
-  );
-  // Lower roof with its navy edge.
-  const roof = (
-    from: number,
-    to: number,
-    y: number,
-    thick: number,
-    over: number,
-    edge: Paint,
-    top: Paint,
-    round = 0,
-  ) => {
-    const f = Array.from({ length: 9 }, (_, i) => lerp(from, to, i / 8)),
-      x = (q: number, i: number) =>
-        Math.min(half, width(q) + 0.2) + over - (round && i === 0 ? round : 0);
-    s.skin(
-      f
-        .map(
-          (q, i) =>
-            [
-              [-x(q, i), y, z(q)],
-              [-x(q, i), y + thick, z(q)],
-              [0, y + thick + 0.07, z(q)],
-              [x(q, i), y + thick, z(q)],
-              [x(q, i), y, z(q)],
-            ] as V3[],
-        )
-        .reverse(),
-      (_, j) => (j === 0 || j === 3 ? edge : top),
-    );
-    s.skin(
-      f
-        .map(
-          (q, i) =>
-            [
-              [x(q, i), y, z(q)],
-              [-x(q, i), y, z(q)],
-            ] as V3[],
-        )
-        .reverse(),
-      0xd9d3c4,
-    );
-    for (const [q, i, k] of [
-      [from, 0, 1],
-      [to, 8, -1],
-    ] as const)
-      s.quad(
-        [k * x(q, i), y, z(q)],
-        [-k * x(q, i), y, z(q)],
-        [-k * x(q, i), y + thick, z(q)],
-        [k * x(q, i), y + thick, z(q)],
-        edge,
-      );
-  };
-  roof(3.45, 18.4, head, 0.2, 0.02, navy, 0xb9b6ab, 0.5);
-  s.ball([0.5, 2.92, z(4.3)], [0.16, 0.16, 0.13], CHROME, 10, 6).post(
-    0.5,
-    z(4.3),
-    2.66,
-    2.84,
-    0.04,
-    CHROME,
-  );
-  // Upper deck: cream panels, wood rails, white posts and the navy canopy.
-  const up = 2.72;
-  wall(5.55, 17.7, flat(up + 0.02), flat(3.36), 0.06, cream);
-  s.mirrored((k) => {
-    for (const y of [3.42, 3.58])
+  side(top, edge, yellow);
+  side(edge, low, blue);
+  if (detail === DETAIL.near)
+    for (const v of [-2.35, 2.35])
       s.tube(
-        [
-          [k * (half - 0.08), y, z(5.6)],
-          [k * (half - 0.08), y, z(17.7)],
-        ],
-        0.032,
-        wood,
+        [-0.6, -0.2, 0.2, 0.6].map((x): V3 => [x, row(v, 0, 0.012)[2][1], v]),
+        0.014,
+        RUBBER,
         5,
       );
-    for (let i = 0; i < 9; i++) {
-      const f = 6.35 + i * 1.41;
-      s.box(
-        [k * (half - 0.12), (3.36 + 4.46) / 2, z(f)],
-        [0.055, 1.1, 0.07],
-        white,
-      );
-    }
-    s.tube(
-      [
-        [k * (half - 0.15), 3.3, z(5.4)],
-        [k * (half - 0.1), 4.46, z(6.5)],
-      ],
-      0.028,
-      white,
-      5,
-    );
-  });
-  const front: V3[] = [
-    [-half + 0.06, up, z(4.75)],
-    [half - 0.06, up, z(4.75)],
-    [half - 0.06, 3.36, z(5.55)],
-    [-half + 0.06, 3.36, z(5.55)],
-  ];
-  s.quad(front[1], front[0], front[3], front[2], cream);
-  s.mirrored((k) =>
-    s.tri(
-      [k * (half - 0.06), up, z(4.75)],
-      [k * (half - 0.06), 3.36, z(5.55)],
-      [k * (half - 0.06), up, z(5.55)],
-      cream,
-    ),
-  );
-  s.tube(
-    [
-      [-half + 0.08, 3.42, z(5.6)],
-      [half - 0.08, 3.42, z(5.6)],
-    ],
-    0.032,
-    wood,
-    5,
-  );
-  s.quad(
-    [-half + 0.05, up, z(17.7)],
-    [half - 0.05, up, z(17.7)],
-    [half - 0.05, up, z(5.2)],
-    [-half + 0.05, up, z(5.2)],
-    floor,
-  );
-  s.at({ y: 3.62, z: z(5.42), pitch: -0.18 }, () =>
-    s.box([0, 0, 0.03], [3.5, 0.5, 0.05], wood),
-  ); // name board; the lettering is added with the boat
-  const canopy = (f: number) => 4.46 + 0.22 * (1 - f / L);
-  s.skin(
-    [6.0, 6.5, 9, 12, 15, 18.45]
-      .map(
-        (f, i) =>
-          [
-            [-half + (i ? 0 : 0.35), canopy(f) - 0.05, z(f)],
-            [-half + (i ? 0 : 0.35), canopy(f) + 0.12, z(f)],
-            [0, canopy(f) + 0.3, z(f)],
-            [half - (i ? 0 : 0.35), canopy(f) + 0.12, z(f)],
-            [half - (i ? 0 : 0.35), canopy(f) - 0.05, z(f)],
-          ] as V3[],
-      )
-      .reverse(),
-    (_, j) => (j === 0 || j === 3 ? navy : 0x2d3a52),
-  );
-  s.skin(
-    [6.0, 12, 18.45]
-      .map(
-        (f) =>
-          [
-            [half, canopy(f) - 0.04, z(f)],
-            [-half, canopy(f) - 0.04, z(f)],
-          ] as V3[],
-      )
-      .reverse(),
-    0xa39d90,
-  );
-  // Stair house, its sloped white fairing, and the enclosed stern.
-  s.mirrored((k) => {
-    s.box([k * (half - 0.1), 3.6, z(17.75)], [0.1, 1.72, 0.1], wood)
-      .box([k * (half - 0.1), 3.6, z(18.4)], [0.1, 1.72, 0.12], wood)
-      .box([k * (half - 0.1), 3.05, z(18.08)], [0.07, 0.6, 0.6], wood);
-    s.fan(
-      [
-        [k * (half - 0.12), 3.42, z(18.45)],
-        [k * (half - 0.12), 3.42, z(19.8)],
-        [k * (half - 0.12), 4.45, z(18.45)],
-      ],
-      white,
-    );
-    m.glass.quad(
-      [k * (half - 0.12), 3.36, z(17.8)],
-      [k * (half - 0.12), 3.36, z(18.36)],
-      [k * (half - 0.12), 4.4, z(18.36)],
-      [k * (half - 0.12), 4.4, z(17.8)],
-      gloss(0xffffff, 1),
-    );
-  });
-  s.quad(
-    [-half + 0.12, 3.44, z(19.8)],
-    [half - 0.12, 3.44, z(19.8)],
-    [half - 0.12, 4.45, z(18.45)],
-    [-half + 0.12, 4.45, z(18.45)],
-    white,
-  );
-  wall(18.45, 22.35, (f) => sheer(f), flat(2.17), 0.04, white);
-  wall(18.45, 22.35, flat(2.17), flat(3.22), 0.1, gloss(0xffffff, 1), m.glass);
-  for (const f of [18.5, 19.95, 20.75, 21.5, 22.3])
-    s.mirrored((k) =>
-      s.box([k * (width(f) - 0.08), 2.7, z(f)], [0.08, 1.06, 0.09], white),
-    );
-  s.quad(
-    [-width(22.3), 1.24, z(22.35)],
-    [width(22.3), 1.24, z(22.35)],
-    [width(22.3), 2.17, z(22.35)],
-    [-width(22.3), 2.17, z(22.35)],
-    white,
-  );
-  for (const x of [-0.9, -0.3, 0.3, 0.9])
-    s.box([x * width(22.3), 2.7, z(22.32)], [0.08, 1.06, 0.08], white);
-  roof(18.45, 22.5, 3.22, 0.18, 0.03, navy, 0xb9b6ab);
-  // Decks inside, benches upstairs and down.
-  s.quad(
-    [-half + 0.2, 1.3, z(22.3)],
-    [half - 0.2, 1.3, z(22.3)],
-    [half - 0.2, 1.3, z(3.8)],
-    [-half + 0.2, 1.3, z(3.8)],
-    floor,
-  );
-  for (let i = 0; i < 8; i++)
-    s.mirrored((k) => {
-      const f = 6.9 + i * 1.32;
-      s.box([k * 1.42, up + 0.42, z(f)], [1.8, 0.06, 0.42], 0x7b5637)
-        .box([k * 1.42, up + 0.72, z(f) + 0.22], [1.8, 0.42, 0.05], 0x7b5637)
-        .box([k * 1.42, up + 0.2, z(f)], [1.5, 0.4, 0.05], 0x4a4a48);
-    });
-  for (let i = 0; i < 6; i++)
-    s.mirrored((k) => {
-      const f = 10.2 + i * 1.2;
-      s.box([k * 1.6, 1.72, z(f)], [1.2, 0.06, 0.42], 0x3d4654).box(
-        [k * 1.6, 1.95, z(f) + 0.22],
-        [1.2, 0.4, 0.05],
-        0x3d4654,
-      );
-    });
-  s.box([0.7, 1.75, z(4.5)], [1.1, 0.9, 0.5], wood); // helm
-  // Rub rail, staffs, rails at the bow.
-  s.box([0, 1.12, z(L) + 0.18], [half * 1.7, 0.22, 0.36], 0x2a2320);
-  s.tube(
-    [
-      [0, 1.6, z(0.3)],
-      [0, 3.55, z(0.12)],
-    ],
-    0.022,
-    white,
-    5,
-  )
-    .tube(
-      [
-        [0, 1.25, z(L) + 0.1],
-        [0, 5.75, z(L) + 1.15],
-      ],
-      0.035,
-      white,
-      5,
-    )
-    .ball([0, 5.8, z(L) + 1.16], 0.07, 0xd6b04a, 6, 4);
-  s.mirrored((k) =>
-    s.tube(
-      [
-        [k * width(0.9) * 0.9, 1.6, z(0.95)],
-        [k * width(0.9) * 0.9, 2.1, z(1.0)],
-        [k * width(2.5) * 0.92, 2.1, z(2.6)],
-        [k * width(2.5) * 0.92, 1.55, z(2.6)],
-      ],
-      0.018,
-      CHROME,
-      5,
-    ),
-  );
-  for (let i = 0; i < 8; i++)
-    for (const x of [-1.95, -1.2, 1.2, 1.95])
-      m.seats.push({ x, y: up + 0.46, z: z(6.9 + i * 1.32), pose: "sit" });
-  for (let i = 0; i < 6; i++)
-    for (const x of [-1.7, 1.7])
-      m.seats.push({ x, y: 1.76, z: z(10.2 + i * 1.2), pose: "sit" });
-  m.seats.push({ x: 0.7, y: 1.3, z: z(5.15), pose: "stand" });
-  return m;
+  return s;
 }
 
-// ---- Boats in their slips. There are hundreds, so they are plainer; each takes its color from the aerial photo.
+// ---- Boats in their slips. There are hundreds. Each takes its color from the aerial photo. The pontoon boats among them are the same as those that sail.
 
 /** A runabout under its fitted cover. */
-export function coveredBoat(): Model {
-  const m = model(6.4, 2.45),
-    s = m.body;
+export function coveredBoat(detail: number): Model {
+  const m = model(6.4, 2.45, detail),
+    s = m.body,
+    near = detail === DETAIL.near;
   planingHull(s, {
     length: 6.4,
     beam: 2.45,
     bow: 0.98,
     stern: 0.78,
     draft: 0.3,
+    full: 0.62,
     side: gloss(WHITE, 0.7),
     stripe: tinted(0.7),
+    pin: tinted(0.7, 0x8a8a8a),
+    rail: 0x30373b,
     bottom: gloss(0xe2e2dc, 0.5),
     deck: gloss(WHITE, 0.6),
     cockpits: [],
-    plain: true,
   });
-  const rows = [
-    [3.1, 0.78, 1.04],
-    [2, 1.15, 1.2],
-    [0.4, 1.2, 1.62],
-    [-0.6, 1.16, 1.58],
-    [-1.8, 0.86, 1.2],
-    [-2.7, 0.35, 1.06],
-  ].map(
-    ([z, x, y]) =>
-      [
-        [-x, 0.84, z],
-        [-x * 0.7, lerp(0.9, y, 0.75), z],
-        [0, y, z],
-        [x * 0.7, lerp(0.9, y, 0.75), z],
-        [x, 0.84, z],
-      ] as V3[],
-  );
-  s.skin(rows, tinted(0.05));
+  // Two poles hold the cloth up, and between them it hangs a little.
+  const cover: Arch[] =
+    detail === DETAIL.far
+      ? [
+          [3.05, 0.95, 0.82, 1.02],
+          [0, 1.2, 0.84, 1.6],
+          [-2.7, 0.35, 0.92, 1.06],
+        ]
+      : [
+          [3.12, 1.02, 0.8, 0.98, 3],
+          [2.5, 1.18, 0.8, 1.12, 2.6],
+          [1.2, 1.24, 0.82, 1.32, 2.2],
+          [0.1, 1.25, 0.84, 1.66, 1.9],
+          [-0.6, 1.2, 0.86, 1.6, 2],
+          [-1.3, 1.04, 0.88, 1.3, 2.2],
+          [-2.0, 0.76, 0.92, 1.16, 2.2],
+          [-2.75, 0.3, 0.96, 1.06, 2],
+        ];
+  arched(s, near ? arches(cover, 3) : cover, tinted(0.05), {
+    ends: false,
+    across: s.pick(2, 4, 4, 16),
+  });
+  if (near) {
+    // Straps that keep it down.
+    for (const z of [2.1, 0.6, -0.9])
+      s.mirrored((k) =>
+        s.box([k * 1.225, 0.62, z], [0.012, 0.44, 0.035], RUBBER),
+      );
+    s.mirrored((k) => cleat(s, k * 0.78, 1.0, -2.1));
+  }
+  outboard(s, 3.24, 0.45, DARK);
   return m;
 }
 
 /** An open runabout. */
-export function openBoat(): Model {
-  const m = model(6.4, 2.45),
+export function openBoat(detail: number): Model {
+  const m = model(6.4, 2.45, detail),
     s = m.body,
-    seat = 0xe9e3d6;
+    seat = 0xe9e3d6,
+    accent = 0xb9ae98;
   const h = planingHull(s, {
     length: 6.4,
     beam: 2.45,
     bow: 0.98,
     stern: 0.78,
     draft: 0.3,
+    full: 0.62,
     side: gloss(WHITE, 0.7),
     stripe: tinted(0.7),
+    pin: tinted(0.7, 0x8a8a8a),
+    rail: 0x30373b,
     bottom: gloss(0xe2e2dc, 0.5),
     deck: gloss(WHITE, 0.6),
     cockpits: [
@@ -2107,84 +1727,50 @@ export function openBoat(): Model {
         sole: 0xa79d8b,
       },
     ],
-    plain: true,
   });
-  const y = h.sheer(2.4),
-    g = gloss(0x3b4c55, 0.9),
-    foot: V3[] = [
-      [-1.06, y, h.z(3.3)],
-      [-0.9, y, h.z(2.35)],
-      [0.9, y, h.z(2.35)],
-      [1.06, y, h.z(3.3)],
-    ];
-  s.skin(
-    [
-      foot,
-      foot.map(
-        ([x, , z], i) => [x * 0.92, y + (i % 3 ? 0.44 : 0.16), z + 0.2] as V3,
-      ),
-    ],
-    g,
-  );
-  s.box([0, 0.7, h.z(5.2)], [1.8, 0.62, 0.62], seat)
-    .box([0.55, 0.78, h.z(3.6)], [0.56, 0.78, 0.5], seat)
-    .box([-0.55, 0.78, h.z(3.6)], [0.56, 0.78, 0.5], seat)
-    .box([0, 0.86, h.z(2.62)], [1.8, 0.3, 0.34], 0x4a5257)
-    .box([0, 0.72, 3.4], [0.42, 0.7, 0.5], 0x2b3236);
-  return m;
-}
-
-/** A pontoon boat with its roof up. */
-export function plainPontoon(): Model {
-  const m = model(7.4, 2.55),
-    s = m.body,
-    rail = tinted(0.4);
-  s.mirrored((k) => {
-    s.tube(
+  if (detail >= DETAIL.usual) {
+    windshield(m, h.z(2.3), h.sheer(2.4), 1.06, 0.42, CHROME, 0.95);
+    dash(s, [0.55, 0.9, h.z(2.66)], 0.7, 0x4a5257);
+    s.soft([-0.55, 0.88, h.z(2.66)], [0.66, 0.3, 0.3], 0x4a5257, 0.06);
+    wheel(s, [0.55, 1.03, h.z(2.95)]);
+    for (const x of [-0.55, 0.55])
+      chair(s, [x, 0.82, h.z(3.45)], seat, accent, { floor: 0.34 });
+    lounge(
+      s,
       [
-        [k * 0.9, 0.12, 3.7],
-        [k * 0.9, 0.12, -2.9],
-        [k * 0.9, 0.3, -3.65],
+        [-0.9, 0, h.z(4.7)],
+        [-0.88, 0, h.z(5.2)],
+        [-0.66, 0, h.z(5.5)],
+        [0.66, 0, h.z(5.5)],
+        [0.88, 0, h.z(5.2)],
+        [0.9, 0, h.z(4.7)],
       ],
-      (t) => (t < 0.9 ? 0.32 : 0.05),
-      gloss(0xb9c0c4, 0.6),
-      6,
-    )
-      .box([k * 1.24, 0.95, 0.35], [0.05, 0.66, 5.5], rail)
-      .soft([k * 0.92, 0.86, -1.2], [0.56, 0.44, 2.1], 0xe7e0d0);
-  });
-  s.box([0, 0.55, 0], [2.55, 0.14, 7.4], 0xcfd3d2, 0xa79d8a)
-    .box([0, 0.95, -2.42], [2.45, 0.66, 0.05], rail)
-    .box([0, 0.95, 3.1], [2.45, 0.66, 0.05], rail)
-    .box([0.6, 1.0, 0.8], [0.7, 0.8, 0.5], 0xd9d4c8)
-    .box([0, 0.7, 3.8], [0.4, 0.8, 0.5], 0x2b3236);
-  s.skin(
-    [
-      [3.0, 2.7],
-      [1.5, 2.78],
-      [0, 2.7],
-    ].map(
-      ([z, y]) =>
+      { y: 0.8, floor: 0.34, deep: 0.5, back: 0.32, paint: seat, accent },
+    );
+    s.mirrored((k) => {
+      cleat(s, k * 0.8, h.sheer(1.6), h.z(1.6));
+      cleat(s, k * 1.1, h.sheer(6), h.z(6));
+    });
+  } else {
+    const y = h.sheer(2.4);
+    s.skin(
+      [
         [
-          [-1.2, y - 0.14, z],
-          [-0.6, y, z],
-          [0.6, y, z],
-          [1.2, y - 0.14, z],
-        ] as V3[],
-    ),
-    tinted(0.05),
-  ).mirrored((k) =>
-    s.tube(
-      [
-        [k * 1.2, 2.56, 0],
-        [k * 1.24, 1.28, 1.5],
-        [k * 1.2, 2.56, 3],
+          [-1.06, y, h.z(2.8)],
+          [0, y, h.z(2.35)],
+          [1.06, y, h.z(2.8)],
+        ],
+        [
+          [-0.95, y + 0.4, h.z(3)],
+          [0, y + 0.42, h.z(2.55)],
+          [0.95, y + 0.4, h.z(3)],
+        ],
       ],
-      0.025,
-      CHROME,
-      3,
-      false,
-    ),
-  );
+      gloss(0x3b4c55, 0.9),
+    )
+      .box([0, 0.7, h.z(5.2)], [1.8, 0.62, 0.62], seat)
+      .box([0, 0.78, h.z(3.6)], [1.6, 0.7, 0.4], seat);
+  }
+  outboard(s, 3.24, 0.45, DARK);
   return m;
 }

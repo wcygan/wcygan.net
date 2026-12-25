@@ -24,7 +24,9 @@ const WHOLE = 16,
   SPAN = TREE_BYTES / 4,
   GROUPS = 128,
   /** Trees are looked for in squares this many metres wide. */
-  CELL = 120;
+  CELL = 120,
+  /** Trees a little outside of the picture are chosen too, so the choice lasts until the camera has turned this far, in radians, or has come this share of the way to the nearest tree. */
+  SLACK = 0.045;
 
 export class Trees {
   readonly count: number;
@@ -40,6 +42,9 @@ export class Trees {
   private readonly many: Uint8Array;
   private readonly last = new Vector3(1e9, 0, 0);
   private readonly lastWay = new Vector3();
+  private lens = 0;
+  /** Metres from the camera to the nearest tree in sight. */
+  private nearest = 0;
   private age = 1;
   /** How much of each tree shows: 1, or 0 while it stands in the way. Trees change over quickly, so none lingers half there. */
   private readonly there: Float32Array;
@@ -147,7 +152,7 @@ export class Trees {
     }));
   }
 
-  /** Choose which trees to draw. Skipped while the camera has barely moved. */
+  /** Choose which trees to draw. Skipped while the last choice still serves. */
   sort(
     camera: Camera,
     view: View,
@@ -158,24 +163,23 @@ export class Trees {
     standing = 0,
   ) {
     this.age += dt;
-    const { ahead } = camera;
-    const eye = camera.position,
+    const { ahead } = camera,
+      eye = camera.position,
       reach = eye.distanceTo(focus),
-      moved =
-        this.last.distanceTo(eye) / Math.max(20, reach) +
-        ahead.distanceTo(this.lastWay);
-    if (
-      !force &&
-      !this.changing &&
-      (moved < 0.0004 || (moved < 0.03 && this.age < 0.05))
-    )
-      return;
+      moved = Math.max(
+        this.last.distanceTo(eye) / Math.max(12, this.nearest),
+        ahead.distanceTo(this.lastWay),
+        Math.abs(camera.lens / this.lens - 1),
+      );
+    if (!force && !this.changing && (moved < SLACK || this.age < 0.016)) return;
     const step = force ? 1 : this.age * 3.5,
       { there } = this;
     this.changing = false;
     this.age = 0;
     this.last.copy(eye);
     this.lastWay.copy(ahead);
+    this.lens = camera.lens;
+    let nearest = Infinity;
     const { place, shape, clear: sunny, cards, whole, many } = this,
       C = cards.places.floats,
       W = whole[0].places.floats;
@@ -207,7 +211,10 @@ export class Trees {
         around = squares[q + 3],
         tall = squares[q + 4] * 0.8 + margin,
         away = Math.hypot(sx - eye.x, sy - eye.y, sz - eye.z);
-      if (away - around > detail.reach || !view.sees(sx, sy, sz, around + tall))
+      if (
+        away - around > detail.reach ||
+        !view.sees(sx, sy, sz, around + tall + (away + around) * SLACK * 1.5)
+      )
         continue;
       const all = view.within(sx, sy, sz, around); // then there is no need to ask for every tree
       for (let o = squares[q + 5]; o < squares[q + 6]; o++) {
@@ -218,7 +225,15 @@ export class Trees {
           h = place[k + 3],
           y = place[k + 1] + h * 0.5,
           d = (x - eye.x) ** 2 + (y - eye.y) ** 2 + (z - eye.z) ** 2;
-        if (d > far || !(all || view.sees(x, y, z, h * 0.8 + margin))) continue;
+        if (
+          d > far ||
+          !(
+            all ||
+            view.sees(x, y, z, h * 0.8 + margin + Math.sqrt(d) * SLACK * 1.5)
+          )
+        )
+          continue;
+        if (d < nearest) nearest = d;
         // Trees standing between the camera and what it looks at fade out of the way.
         let fade = 1;
         const along = (x - eye.x) * ux + (z - eye.z) * uz;
@@ -284,6 +299,7 @@ export class Trees {
       if (close) put(W, (kind * WHOLE + many[kind]++) * SPAN, i, fade);
       put(C, starts[group[f]]++ * SPAN, i, close ? 2 : Math.min(0.99, fade));
     }
+    this.nearest = Math.sqrt(nearest);
     cards.solid.copies = this.shown = n;
     cards.places.send(0, n * TREE_BYTES);
     whole.forEach(({ solid, places }, kind) => {

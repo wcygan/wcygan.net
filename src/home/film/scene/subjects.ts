@@ -44,6 +44,12 @@ const FACTS: Record<string, [name: string, fact: string, distance: number]> = {
   kayak: ["Kayaks", "The quiet way along the shore.", 16],
   canoe: ["Canoe", "Two paddles, no hurry.", 16],
   paddleboard: ["Paddleboards", "Standing room only.", 16],
+  sail: [
+    "Sloop",
+    "Back and forth across the breeze, until the wind or the light is gone.",
+    30,
+  ],
+  skier: ["Water skier", "One ski, two hands, and a wake to jump.", 20],
   tube3: ["Tubers", "Three on the tube. Hold on tight.", 20],
   tube2: ["Tubers", "Two on the tube. Hold on tight.", 20],
   A: [
@@ -59,6 +65,21 @@ const FACTS: Record<string, [name: string, fact: string, distance: number]> = {
     26,
   ],
 };
+/** For those who do something else than others of their kind. */
+const OWN: typeof FACTS = {
+  "ski-2": ["Ski boat", "One on the ski, one on lookout.", 30],
+  runabout: ["Bowrider", "Once more around, just for the wind.", 24],
+  launch: [
+    "Mahogany launch",
+    "Varnished wood, and slow enough to look at the houses.",
+    20,
+  ],
+  committee: [
+    "Committee boat",
+    "It keeps the time and counts the scows around the marks.",
+    22,
+  ],
+};
 const BUTTONS: Record<string, string> = {
   baja: "Baja 236",
   mail: "Mail boat",
@@ -69,8 +90,10 @@ const TALL: Partial<Record<string, number>> = {
   A: 6.6,
   E: 5,
   C: 4.3,
+  sail: 5,
   sloop: 3.4,
   mail: 3,
+  skier: 1.2,
   tube2: 2,
   tube3: 2,
 };
@@ -103,7 +126,7 @@ export function subjects(
       });
   for (const c of fleet.all) {
     const [name, fact, distance] =
-        FACTS[c.id.startsWith("mooring-") ? "sloop" : c.kind],
+        OWN[c.id] ?? FACTS[c.id.startsWith("mooring-") ? "sloop" : c.kind],
       tall = TALL[c.kind] ?? 0.7,
       at = { x: 0, y: 0, z: 0 };
     if ((fleet.rafted as Craft[]).includes(c)) continue;
@@ -122,7 +145,10 @@ export function subjects(
       },
       button: BUTTONS[c.id],
       weight:
-        c.kind === "baja" || c.kind === "mail" || c.kind.startsWith("tube")
+        c.kind === "baja" ||
+        c.kind === "mail" ||
+        c.kind === "skier" ||
+        c.kind.startsWith("tube")
           ? 1.35
           : c.id.startsWith("mooring-")
             ? 0.6
@@ -269,8 +295,8 @@ export function sights(
         return [at.x, at.z];
       },
     },
-    moving("ski", 0.7),
-    moving("family", 0.7),
+    ...["ski", "family", "ski-2"].map((id) => moving(id, 0.7)),
+    ...["sail-1", "sail-2"].map((id) => moving(id, 0.6, 5)),
     ...courses.map((c, i) => ({
       id: `race-${i + 1}`,
       worth: 0.9,

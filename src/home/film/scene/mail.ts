@@ -12,14 +12,17 @@ import {
   type Crowd,
   type Person,
 } from "./people";
-import { DECK, MAIL_STOPS, type MailStop } from "./places";
+import { CABIN, DECK, MAIL_STOPS, type MailStop } from "./places";
 import type { Lapper } from "./traffic";
 
-/** Places on the boat: feet level, starboard rail, front door and stern step (z, ahead is negative). */
-const FLOOR = 1.42,
-  RAIL = 2.68,
+/** Places on the boat: the height of the step and how far to starboard it is, then the front door and the stern (z, ahead is negative). */
+const STEP = 1.41,
+  RAIL = 2.76,
   DOOR = -2.83,
-  STERN = 8.4;
+  STERN = 8.4,
+  /** And where nobody outside sees the jumper: how far from the middle, and the floor of the room at the stern. */
+  INSIDE = 1.5,
+  BACK = 1.3;
 /** How far the boat travels while the jumper is ashore, in metres. */
 const TRIP = STERN - DOOR + 0.2;
 
@@ -81,11 +84,13 @@ export class MailJumper {
         this.stop = MAIL_STOPS[next];
         this.left = boat.s;
       } else {
-        const ready = away < 30,
+        // Out through the door on the way to the next pier.
+        const out = smooth(36, 32, away),
+          ready = out > 0.5,
           at = a
-            .set(ready ? RAIL - 0.1 : 1.9, FLOOR, DOOR)
+            .set(lerp(INSIDE, RAIL, out), lerp(CABIN, STEP, out), DOOR)
             .applyMatrix4(node.matrixWorld);
-        this.place(p, at.x, at.y, at.z, boat.yaw - (ready ? 1.2 : 0.5));
+        this.place(p, at.x, at.y, at.z, boat.yaw - lerp(0.5, 1.2, out));
         stand(p, t, 1);
         if (ready) {
           p.joints[J.kneeL] = 0.35;
@@ -144,7 +149,7 @@ export class MailJumper {
       );
     };
     if (u < 0.1) {
-      const s = a.set(RAIL, FLOOR, DOOR).applyMatrix4(node.matrixWorld);
+      const s = a.set(RAIL, STEP, DOOR).applyMatrix4(node.matrixWorld);
       hop(s.x, s.y, s.z, ex, DECK, ez, u / 0.1, 0.35);
     } else if (u < 0.41) {
       const k = (u - 0.1) / 0.31;
@@ -174,15 +179,18 @@ export class MailJumper {
       );
       stride(p, step(k) + 1, 0.75);
     } else if (u < 1) {
-      const s = a.set(RAIL, FLOOR, STERN).applyMatrix4(node.matrixWorld);
+      const s = a.set(RAIL, STEP, STERN).applyMatrix4(node.matrixWorld);
       hop(ex, DECK, ez, s.x, s.y, s.z, (u - 0.9) / 0.1, 0.42);
     } else {
       const after = boat.s - this.left - TRIP,
-        s = a.set(RAIL - 0.12, FLOOR, STERN).applyMatrix4(node.matrixWorld);
+        back = smooth(9, 12, after),
+        s = a
+          .set(lerp(RAIL - 0.12, INSIDE, back), lerp(STEP, BACK, back), STERN)
+          .applyMatrix4(node.matrixWorld);
       this.place(p, s.x, s.y, s.z, boat.yaw - 1.4);
       stand(p, t, 1);
       if (after < 9) wave(p, t, after < 4);
-      else this.stop = null;
+      else if (after > 14) this.stop = null;
     }
     // Letters in hand on the way out, and a few to take back.
     if (u < 1 && (u < 0.44 || u > 0.52))

@@ -1,9 +1,9 @@
 /** Everyone in the picture: one jointed figure, drawn many times in one batch with its own pose and clothes. */
-import { MADE, ON } from "../draw/codes";
+import { ON, PART, WORN, ZONE } from "../draw/codes";
 import type { Live, Painter, Solid } from "../draw/painter";
 import { PLACED } from "../draw/uses";
 import type { View } from "../draw/view";
-import { Shape, clamp, join, type Mesh } from "./kit";
+import { DETAIL, DETAILS, clamp, mulberry, type Mesh } from "./kit";
 import * as THREE from "./math";
 
 /** Joint slots, in radians. Arms and legs swing forward for positive angles; `out` lifts an arm sideways. */
@@ -34,7 +34,11 @@ export interface Person {
   size: number;
   joints: Float32Array;
   look: Uint32Array;
+  /** From 0 to 1, chooses how somebody likes to stand and sit. */
+  habit: number;
   hidden: boolean;
+  /** Where it is on what it rides on, kept from the last time it moved. */
+  place?: THREE.Matrix4;
   /** Moves in every picture, even where nobody sees it. */
   always?: boolean;
   /** Seconds left of waving at the pointer, and whether it is still close. */
@@ -55,11 +59,12 @@ const BOTTOMS = [
   0x3f8f9b,
 ];
 const HAIR = [
-  0x3a2618, 0x191412, 0xb98a4b, 0x7a4a26, 0xd9b877, 0x8c8a86, 0x91431f,
+  0x3a2618, 0x191412, 0xb98a4b, 0x7a4a26, 0xd9b877, 0xa39a8c, 0x91431f,
 ];
 export const VEST = { none: 0, red: 1, blue: 2, lime: 3, orange: 4 } as const;
 export const HAT = { none: 0, white: 1, navy: 2, straw: 3, red: 4 } as const;
 
+/** What somebody looks like. Whatever is left out is chosen by chance. */
 export interface Look {
   skin?: number;
   top?: number;
@@ -67,30 +72,113 @@ export interface Look {
   hair?: number;
   vest?: number;
   hat?: number;
+  /** Has a woman's body, which children don't. */
+  woman?: boolean;
   dress?: boolean;
+  /** Dressed for swimming. */
   bare?: boolean;
   barefoot?: boolean;
+  glasses?: boolean;
+  stripes?: boolean;
 }
 
-/** Colors packed as bytes: red, green, blue, and a small flag. */
-const pack = (hex: number, flag: number) =>
-  ((hex >> 16) & 255) |
-  (((hex >> 8) & 255) << 8) |
-  ((hex & 255) << 16) |
-  (flag << 24);
+/** How far down a top goes: only around the chest, down to the hips, and from there over the shoulders, the upper arms and the forearms. */
+const TOP = { bikini: 1, suit: 2, tank: 3, shirt: 4, long: 5 } as const;
+/** The same for what is worn on the legs. */
+const LEGS = { none: 0, shorts: 1, trousers: 2 } as const;
+const bit = (n: number) => 1 << n,
+  worn = (part: number) => bit(part + WORN.part);
 
-export function dress(random: () => number, look: Look = {}): Uint32Array {
-  const pick = (list: number[]) => list[Math.floor(random() * list.length)];
-  const skin = look.skin ?? pick(SKIN),
-    top = look.bare ? skin : (look.top ?? pick(TOPS));
+/** Colors as bytes: red, green and blue of the skin, the top, the bottom and the hair. The fourth byte of each holds a quarter of all that the person has on. */
+export function dress(
+  random: () => number,
+  look: Look = {},
+  child = false,
+): Uint32Array {
+  // The rest is chosen by chances of its own, so more choices here don't move anything else on the shore.
+  let seed = 7;
+  const draw = () => {
+      const r = random();
+      seed = (Math.imul(seed, 31) + r * 2 ** 32) >>> 0;
+      return r;
+    },
+    pick = (list: number[]) => list[Math.floor(draw() * list.length)],
+    skin = look.skin ?? pick(SKIN),
+    top = look.bare ? -1 : (look.top ?? pick(TOPS)),
+    bottom = look.dress ? top : (look.bottom ?? pick(BOTTOMS)),
+    hair = look.hair ?? pick(HAIR),
+    hat = look.hat ?? (draw() < 0.28 ? 1 + Math.floor(draw() * 4) : HAT.none);
+  const own = mulberry(seed),
+    chance = (share: number) => own() < share,
+    {
+      woman = chance(0.5) || !!look.dress,
+      vest = VEST.none,
+      glasses = !look.barefoot && !child && chance(0.35),
+    } = look,
+    color = top < 0 ? TOPS[1 + Math.floor(own() * (TOPS.length - 1))] : top,
+    // Men swim without a top.
+    down = look.bare
+      ? woman
+        ? chance(0.6) && !child
+          ? TOP.bikini
+          : TOP.suit
+        : 0
+      : look.dress
+        ? TOP.tank
+        : chance(0.24)
+          ? TOP.tank
+          : chance(0.24)
+            ? TOP.long
+            : TOP.shirt,
+    skirt =
+      look.dress || (woman && !look.bare && !look.barefoot && chance(0.12)),
+    legs =
+      skirt || (woman && look.bare)
+        ? LEGS.none
+        : look.bare || look.barefoot || chance(0.68)
+          ? LEGS.shorts
+          : LEGS.trousers,
+    curls = chance(0.13),
+    cut = woman
+      ? chance(0.52)
+        ? PART.long
+        : chance(0.55) || hat
+          ? PART.pony
+          : chance(0.75)
+            ? PART.bun
+            : 0
+      : 0;
+  let on = bit(ZONE.hip);
+  for (let zone = ZONE.chest; zone < ZONE.chest + down; zone++) on |= bit(zone);
+  for (let zone = ZONE.thigh; zone < ZONE.thigh + legs; zone++) on |= bit(zone);
+  if (!look.barefoot) on |= bit(ZONE.foot);
+  if (skirt) on |= worn(PART.skirt);
+  else if (down >= TOP.shirt && chance(0.6)) on |= worn(PART.tail);
+  if (down >= TOP.shirt && (look.stripes ?? chance(0.2)))
+    on |= bit(WORN.stripes);
+  if (vest) on |= worn(PART.vest) | ((vest - 1) << WORN.vest);
+  // Some men have no hair to speak of.
+  if (woman || !chance(0.09)) on |= worn(PART.hair);
+  if (cut) on |= worn(cut);
+  if (hat)
+    on |=
+      bit(ZONE.crown) |
+      worn(PART.hat) |
+      worn(hat === HAT.straw ? PART.brim : PART.visor) |
+      ((hat - 1) << WORN.hat);
+  else if (curls && !cut) on |= bit(ZONE.hair);
+  if (glasses) on |= worn(PART.glasses);
+  if (woman && !child) on |= bit(WORN.woman);
+  const pack = (hex: number, quarter: number) =>
+    ((hex >> 16) & 255) |
+    (((hex >> 8) & 255) << 8) |
+    ((hex & 255) << 16) |
+    (((on >> (8 * quarter)) & 255) << 24);
   return new Uint32Array([
-    pack(skin, look.barefoot ? 1 : 0),
-    pack(top, look.vest ?? VEST.none),
-    pack(look.dress ? top : (look.bottom ?? pick(BOTTOMS)), look.dress ? 1 : 0),
-    pack(
-      look.hair ?? pick(HAIR),
-      look.hat ?? (random() < 0.28 ? 1 + Math.floor(random() * 4) : HAT.none),
-    ),
+    pack(skin, 0),
+    pack(color, 1),
+    pack(look.bare && woman ? color : bottom, 2),
+    pack(hair, 3),
   ]);
 }
 
@@ -98,7 +186,11 @@ export function person(
   random: () => number,
   more: Partial<Person> & { wear?: Look } = {},
 ): Person {
-  const { wear, ...rest } = more;
+  const { wear, ...rest } = more,
+    // One is always thrown, or a given size would change everybody after this one.
+    usual = 0.94 + random() * 0.12,
+    size = rest.size ?? usual,
+    look = dress(random, wear, size < GROWN);
   return {
     x: 0,
     y: 0,
@@ -106,13 +198,16 @@ export function person(
     yaw: 0,
     pitch: 0,
     roll: 0,
-    size: 0.94 + random() * 0.12,
+    size,
     joints: new Float32Array(12),
-    look: dress(random, wear),
+    look,
+    habit: mulberry(look[0] ^ look[1] ^ look[3])(),
     hidden: false,
     ...rest,
   };
 }
+/** Everyone smaller than this is a child. */
+const GROWN = 0.8;
 
 // ---- Poses
 
@@ -146,23 +241,69 @@ export function pose(
   j[11] = kneeR;
 }
 
+/** Where people like to keep their hands: how far forward or back somebody leans with it, the joints of both arms, and how many out of all do so. */
+interface Habit {
+  lean: number;
+  arms: Float32Array;
+  share: number;
+}
+type Spot = readonly [x: number, y: number, z: number];
+const habit = (share: number, lean: number, left: Spot, right: Spot): Habit => {
+  const p = {
+    ...{ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, size: 1 },
+    joints: new Float32Array(12),
+  };
+  p.joints[J.lean] = lean;
+  hold(p, -1, ...left);
+  hold(p, 1, ...right);
+  return { share, lean, arms: p.joints };
+};
+/** The habits are worked out when the first person needs one. */
+let habits: { standing: Habit[]; sitting: Habit[] } | null = null;
+const known = () =>
+  (habits ??= {
+    standing: [
+      habit(0.34, 0, [-0.25, 0.83, -0.08], [0.24, 0.83, -0.02]), // hanging
+      habit(0.16, 0.02, [-0.19, 0.95, -0.09], [0.19, 0.95, -0.09]), // in the pockets
+      habit(0.14, -0.03, [-0.175, 1.02, -0.05], [0.175, 1.02, -0.05]), // on the hips
+      habit(0.16, 0, [0.1, 1.17, -0.18], [-0.11, 1.21, -0.21]), // folded
+      habit(0.2, 0, [-0.24, 0.83, -0.05], [0.17, 1.13, -0.27]), // around a drink
+    ],
+    // Measured from the soles of someone standing, so the seat is at 0.82.
+    sitting: [
+      habit(0.38, -0.1, [-0.11, 1.0, -0.33], [0.11, 1.0, -0.3]), // on the thighs
+      habit(0.2, -0.12, [-0.05, 1.01, -0.22], [0.05, 1.03, -0.24]), // in the lap
+      habit(0.14, 0.42, [-0.07, 1.01, -0.43], [0.06, 1.03, -0.45]), // elbows on the knees
+      habit(0.16, -0.12, [-0.12, 1.0, -0.3], [0.17, 1.14, -0.32]), // around a drink
+      habit(0.12, -0.05, [-0.11, 1.0, -0.38], [0.04, 1.01, -0.26]), // one on a knee
+    ],
+  });
+function choose(list: Habit[], at: number) {
+  for (const h of list) if ((at -= h.share) < 0) return h;
+  return list[0];
+}
+
 export function stand(p: Person, t = 0, seed = 0) {
   const s = Math.sin(t * 0.9 + seed) * 0.03,
-    turn = Math.sin(t * 0.31 + seed * 3) * 0.5;
+    turn = Math.sin(t * 0.31 + seed * 3) * 0.5,
+    { lean, arms } = choose(known().standing, p.habit),
+    // Most people rest on one leg.
+    rest = 0.26 * Math.abs(((p.habit * 7) % 1) - 0.5),
+    left = (p.habit * 13) % 1 < 0.5;
   pose(
     p,
-    0.06 + s,
-    0.1,
-    0.18,
-    0,
-    0.06 - s,
-    0.1,
-    0.18,
+    arms[0] + s,
+    arms[1],
+    arms[2],
+    lean,
+    arms[4] - s,
+    arms[5],
+    arms[6],
     turn,
-    0.02,
-    0.04,
-    -0.02,
-    0.04,
+    0.02 + (left ? rest : 0),
+    0.04 + (left ? 2 * rest : 0),
+    -0.02 + (left ? 0 : rest),
+    0.04 + (left ? 0 : 2 * rest),
   );
 }
 /** `phase` advances by one full turn every two steps. `run` goes from a stroll (0) to a sprint (1). */
@@ -191,7 +332,27 @@ export function stride(p: Person, phase: number, run = 0) {
   );
 }
 export function sit(p: Person, knees = 1.45, back = 0.12) {
-  pose(p, 0.5, 0.12, 0.75, -back, 0.45, 0.12, 0.8, 0, 1.5, knees, 1.46, knees);
+  const { lean, arms } = choose(known().sitting, p.habit),
+    // Whoever leans on something doesn't bend forward.
+    bent = back > 0.2 ? Math.min(lean, 0) + 0.1 - back : lean,
+    // The hands stay where they were.
+    over = bent - lean,
+    out = 0.3 * (((p.habit * 11) % 1) - 0.5) * (1 - Math.abs(knees - 1.35));
+  pose(
+    p,
+    arms[0] - over * 0.8,
+    arms[1],
+    arms[2],
+    bent,
+    arms[4] - over * 0.8,
+    arms[5],
+    arms[6],
+    0,
+    1.5,
+    knees - Math.max(0, out),
+    1.46,
+    knees + Math.min(0, out),
+  );
 }
 export function wave({ joints: j }: Person, t: number, both = false) {
   j[J.armR] = 0.1;
@@ -226,7 +387,16 @@ const UPPER = 0.282,
   turned = new THREE.Euler();
 
 /** Put a hand (left -1, right 1) on a point given in the same frame as the person's own place. Call after the pose is set. */
-export function hold(p: Person, side: -1 | 1, x: number, y: number, z: number) {
+export function hold(
+  p: Pick<
+    Person,
+    "x" | "y" | "z" | "yaw" | "pitch" | "roll" | "size" | "joints"
+  >,
+  side: -1 | 1,
+  x: number,
+  y: number,
+  z: number,
+) {
   held
     .set(x - p.x, y - p.y, z - p.z)
     .applyQuaternion(
@@ -266,266 +436,32 @@ export function hold(p: Person, side: -1 | 1, x: number, y: number, z: number) {
 
 // ---- Drawing
 
-const SLOT = {
-  skin: 0,
-  top: 1,
-  bottom: 2,
-  hair: 3,
-  shoe: 4,
-  vest: 5,
-  hat: 6,
-} as const;
-const PART = {
-  torso: 0,
-  head: 1,
-  armL: 2,
-  foreL: 3,
-  armR: 4,
-  foreR: 5,
-  thighL: 6,
-  shinL: 7,
-  thighR: 8,
-  shinR: 9,
-  vest: 10,
-  hat: 11,
-  skirt: 12,
-} as const;
-
-/** One person, standing up. The paint's red byte holds the slot of clothes that colors a triangle, and its green byte the part of the body that carries it along. */
-export function figure(fine: boolean): Mesh {
-  const parts: Mesh[] = [],
-    n = fine ? 8 : 5,
-    limb = fine ? 6 : 3;
-  let now = 0;
-  const part = (id: number, draw: (s: Shape) => void) => {
-    const s = new Shape(0.2);
-    now = id;
-    draw(s);
-    parts.push(s.mesh(MADE.person));
-  };
-  const slot = (id: number) => (id << 16) | (now << 8);
-  const rings = (s: Shape, list: number[][], id: number) => {
-    s.skin(
-      list.map(([y, w, d]) =>
-        Array.from({ length: n }, (_, k) => {
-          const a = (-k / n) * Math.PI * 2;
-          return [Math.cos(a) * w, y, Math.sin(a) * d] as const;
-        }),
-      ),
-      slot(id),
-      true,
-    );
-  };
-  part(PART.torso, (s) => {
-    rings(
-      s,
-      fine
-        ? [
-            [0.84, 0.13, 0.09],
-            [0.9, 0.165, 0.115],
-            [1.02, 0.15, 0.1],
-          ]
-        : [
-            [0.84, 0.14, 0.1],
-            [1.02, 0.15, 0.1],
-          ],
-      SLOT.bottom,
-    );
-    rings(
-      s,
-      fine
-        ? [
-            [1.0, 0.15, 0.1],
-            [1.14, 0.152, 0.105],
-            [1.31, 0.185, 0.12],
-            [1.42, 0.18, 0.1],
-            [1.49, 0.06, 0.055],
-          ]
-        : [
-            [1.0, 0.15, 0.1],
-            [1.34, 0.185, 0.12],
-            [1.48, 0.07, 0.06],
-          ],
-      SLOT.top,
-    );
-    s.tube(
-      [
-        [0, 1.44, 0],
-        [0, 1.58, -0.01],
-      ],
-      0.045,
-      slot(SLOT.skin),
-      limb,
-      false,
-    );
-  });
-  part(PART.head, (s) => {
-    s.ball(
-      [0, 1.645, -0.012],
-      [0.082, 0.112, 0.098],
-      slot(SLOT.skin),
-      n,
-      fine ? 6 : 3,
-    );
-    s.ball(
-      [0, 1.668, 0.012],
-      [0.094, 0.108, 0.104],
-      slot(SLOT.hair),
-      n,
-      fine ? 4 : 2,
-      0,
-      1.72,
-    );
-  });
-  for (const [side, upper, lower] of [
-    [-1, PART.armL, PART.foreL],
-    [1, PART.armR, PART.foreR],
-  ] as const) {
-    part(upper, (s) => {
-      if (fine)
-        s.ball(
-          [side * 0.178, 1.415, 0],
-          [0.066, 0.062, 0.062],
-          slot(SLOT.top),
-          7,
-          5,
-        );
-      s.tube(
-        [
-          [side * 0.186, 1.42, 0],
-          [side * 0.212, 1.28, 0],
-        ],
-        (t) => 0.056 - t * 0.004,
-        slot(SLOT.top),
-        limb,
-        fine,
-      );
-      s.tube(
-        [
-          [side * 0.213, 1.29, 0],
-          [side * 0.225, 1.12, 0],
-        ],
-        0.037,
-        slot(SLOT.skin),
-        limb,
-        false,
-      );
-    });
-    part(lower, (s) => {
-      s.tube(
-        [
-          [side * 0.225, 1.15, 0],
-          [side * 0.23, 0.87, -0.01],
-        ],
-        (t) => 0.037 - t * 0.011,
-        slot(SLOT.skin),
-        limb,
-        false,
-      );
-      if (fine)
-        s.ball(
-          [side * 0.23, 0.83, -0.015],
-          [0.026, 0.05, 0.038],
-          slot(SLOT.skin),
-          5,
-          3,
-        );
-    });
-  }
-  for (const [side, upper, lower] of [
-    [-1, PART.thighL, PART.shinL],
-    [1, PART.thighR, PART.shinR],
-  ] as const) {
-    part(upper, (s) => {
-      s.tube(
-        [
-          [side * 0.085, 0.93, 0],
-          [side * 0.09, 0.64, 0],
-        ],
-        (t) => 0.098 - t * 0.008,
-        slot(SLOT.bottom),
-        limb,
-        fine,
-      );
-      s.tube(
-        [
-          [side * 0.09, 0.68, 0],
-          [side * 0.09, 0.45, 0],
-        ],
-        (t) => 0.068 - t * 0.014,
-        slot(SLOT.skin),
-        limb,
-        false,
-      );
-    });
-    part(lower, (s) => {
-      s.tube(
-        [
-          [side * 0.09, 0.5, 0],
-          [side * 0.09, 0.3, 0.008],
-          [side * 0.09, 0.06, 0],
-        ],
-        (t) => 0.054 - t * 0.02,
-        slot(SLOT.skin),
-        limb,
-        false,
-      );
-      s.box([side * 0.09, 0.035, -0.045], [0.078, 0.07, 0.23], slot(SLOT.shoe));
-    });
-  }
-  part(PART.vest, (s) =>
-    rings(
-      s,
-      [
-        [1.0, 0.18, 0.13],
-        [1.06, 0.19, 0.145],
-        [1.34, 0.205, 0.15],
-        [1.45, 0.15, 0.115],
-      ],
-      SLOT.vest,
-    ),
-  );
-  part(PART.hat, (s) => {
-    s.ball(
-      [0, 1.69, 0.004],
-      [0.1, 0.095, 0.11],
-      slot(SLOT.hat),
-      n,
-      fine ? 3 : 2,
-      0,
-      1.6,
-    );
-    if (fine)
-      s.ball([0, 1.69, -0.045], [0.125, 0.012, 0.165], slot(SLOT.hat), n, 2);
-  });
-  part(PART.skirt, (s) =>
-    rings(
-      s,
-      [
-        [0.5, 0.25, 0.22],
-        [0.98, 0.155, 0.11],
-      ],
-      SLOT.bottom,
-    ),
-  );
-  return join(...parts);
-}
-
 /** Numbers that place, pose and dress one person: three rows, the joints from JOINTS on, and the colors from LOOK on. */
 const SPAN = PLACED / 4,
   JOINTS = 12,
-  LOOK = 24,
-  NEAR = 0,
-  FAR = 1;
+  LOOK = 24;
+/** From how many pixels for each metre on people are drawn with the next amount of DETAIL, and how many of them at once. Below LEAST nobody could be seen. */
+const FROM = [0, 6, 26, 92],
+  ROOM = [900, 500, 160, 28],
+  LEAST = 1.3,
+  /** Whoever is smaller, in pixels for each metre, moves only in every third picture. */
+  SHARP = 7;
 
 /** Most people are out of sight, and move only in one of this many pictures. By the time they come into view they are where they should be. */
 const REST = 8;
 
+/** Everyone with the same amount of detail. */
+interface Batch {
+  places: Live;
+  solids: Solid[];
+  n: number;
+}
+
 export class Crowd {
   readonly people: Person[] = [];
-  /** Which of those who rest move now, or everyone. */
+  /** Counts the pictures, to tell who moves in this one: far away not everybody has to. Everyone moves in the first. */
   private turn = -1;
-  private readonly batches: { solid: Solid; places: Live; n: number }[];
+  private readonly batches: Batch[];
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
   private readonly e = new THREE.Euler();
@@ -533,29 +469,49 @@ export class Crowd {
   private readonly s = new THREE.Vector3();
   private readonly at = new THREE.Vector3();
 
-  /** `figures` are the same person twice: for close up, and with fewer triangles. */
+  /** `figures` are the same person with more and more detail. Whatever is missing can come later, with `fill`. */
   constructor(
-    painter: Painter,
-    figures: readonly [near: Mesh, far: Mesh],
-    private readonly capacity: number,
+    private readonly painter: Painter,
+    figures: readonly Mesh[],
   ) {
-    this.batches = figures.map((figure, i) => {
-      const places = painter.live(capacity * PLACED);
-      return {
-        solid: painter.add(
-          figure,
-          i === NEAR ? ON.screen | ON.shadow : ON.screen,
-          { places },
-        ),
-        places,
-        n: 0,
-      };
-    });
+    this.batches = Array.from({ length: DETAILS }, (_, i) => ({
+      places: painter.live(ROOM[i] * PLACED),
+      solids: [],
+      n: 0,
+    }));
+    figures.forEach((figure, detail) => this.fill(detail, figure));
+  }
+
+  /** From now on, people who are close enough are drawn with this figure. */
+  fill(detail: number, figure: Mesh) {
+    const { painter, batches } = this,
+      { places, solids } = batches[detail];
+    solids.push(
+      painter.add(
+        figure,
+        detail === DETAIL.usual ? ON.screen | ON.shadow : ON.screen,
+        { places },
+      ),
+    );
+    // Shadows need no faces.
+    if (detail === DETAIL.usual)
+      batches[DETAIL.near].solids.push(
+        painter.add(figure, ON.shadow, { places: batches[DETAIL.near].places }),
+      );
   }
 
   add(...people: Person[]) {
     this.people.push(...people);
     return people[0];
+  }
+
+  /** The place for one more person of this size, or null if there is no room for anyone else. */
+  private room(tall: number) {
+    for (let i = DETAILS - 1; i >= 0; i--) {
+      const b = this.batches[i];
+      if (tall > FROM[i] && b.solids.length && b.n < ROOM[i]) return b;
+    }
+    return null;
   }
 
   /** Move everyone, then draw only those in view and large enough to see. People close to the pointer (a place on screen from -1 to 1) wave at it. */
@@ -571,31 +527,37 @@ export class Crowd {
     for (const b of this.batches) b.n = 0;
     const { m, q, e, v, s, at, people, turn } = this,
       eye = camera.position;
-    this.turn = (turn + 1) % REST;
+    this.turn = (turn + 1) % (3 * REST);
     for (let i = 0; i < people.length; i++) {
       const p = people[i];
       v.set(p.x, p.y, p.z);
       if (p.on) v.applyMatrix4(p.on.matrixWorld);
-      const near =
-        pixelsPerMetreAtOne / v.distanceTo(eye) > 1.2 &&
-        view.sees(v.x, v.y + 0.8, v.z, 4);
-      if (near || p.always || turn < 0 || i % REST === turn) p.act?.(p, t, dt);
+      const big = pixelsPerMetreAtOne / v.distanceTo(eye),
+        near = big > LEAST - 0.1 && view.sees(v.x, v.y + 0.8, v.z, 4),
+        due =
+          p.always ||
+          turn < 0 ||
+          (near && (big > SHARP || p.hello)) ||
+          (i + turn) % (near ? 3 : REST) === 0;
+      if (due) p.act?.(p, t, dt);
       if (p.hidden || !near) continue;
       if (p.hello) {
         p.hello = Math.max(0, p.hello - dt);
         if (p.act) greet(p, t);
       }
-      m.compose(
-        v.set(p.x, p.y, p.z),
-        q.setFromEuler(e.set(p.pitch, p.yaw, p.roll, "YXZ")),
-        s.setScalar(p.size),
-      );
-      if (p.on) m.premultiply(p.on.matrixWorld);
+      if (due || !p.place)
+        (p.place ??= new THREE.Matrix4()).compose(
+          v.set(p.x, p.y, p.z),
+          q.setFromEuler(e.set(p.pitch, p.yaw, p.roll, "YXZ")),
+          s.setScalar(p.size),
+        );
+      if (p.on) m.multiplyMatrices(p.on.matrixWorld, p.place);
+      else m.copy(p.place);
       const a = m.elements;
       at.set(a[12], a[13] + 0.8, a[14]);
       const distance = at.distanceTo(eye),
         tall = pixelsPerMetreAtOne / distance;
-      if (tall < 1.3 || !view.sees(at.x, at.y, at.z, 1.3)) continue;
+      if (tall < LEAST || !view.sees(at.x, at.y, at.z, 1.3)) continue;
       if (pointer && tall > 5) {
         camera.see(v.copy(at));
         const reach = (2 * Math.max(24, tall)) / height,
@@ -605,19 +567,18 @@ export class Crowd {
         if (close && !p.met && !p.hello) p.hello = HELLO;
         p.met = close;
       } else p.met = false;
-      const b = this.batches[tall > 26 ? NEAR : FAR],
-        o = b.n * SPAN,
+      const b = this.room(tall);
+      if (!b) continue;
+      const o = b.n++ * SPAN,
         d = b.places.floats;
-      if (b.n >= this.capacity) continue;
       for (let r = 0; r < 3; r++)
         for (let c = 0; c < 4; c++) d[o + 4 * r + c] = a[4 * c + r];
       d.set(p.joints, o + JOINTS);
       b.places.words.set(p.look, o + LOOK);
-      b.n++;
     }
     for (const b of this.batches) {
-      b.solid.copies = b.n;
-      b.places.send(0, b.n * PLACED);
+      for (const x of b.solids) x.copies = b.n;
+      if (b.n) b.places.send(0, b.n * PLACED);
     }
   }
 

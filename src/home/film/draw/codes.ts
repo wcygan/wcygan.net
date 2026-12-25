@@ -15,6 +15,53 @@ export const MADE = {
   hills: 10,
   sign: 11,
 } as const;
+/** Which joints carry a corner of a person along. Not everyone has those from `skirt` on, and those from `hair` on turn with the head. */
+export const PART = {
+  body: 0,
+  head: 1,
+  armL: 2,
+  armR: 3,
+  legL: 4,
+  legR: 5,
+  skirt: 6,
+  tail: 7,
+  vest: 8,
+  hair: 9,
+  long: 10,
+  pony: 11,
+  bun: 12,
+  hat: 13,
+  visor: 14,
+  brim: 15,
+  glasses: 16,
+} as const;
+/** What may cover a corner of a person: a top from the chest on as far as the wrists, or something from the hips on as far as the shoes. The rest has colors of its own. */
+export const ZONE = {
+  skin: 0,
+  chest: 1,
+  belly: 2,
+  shoulder: 3,
+  sleeve: 4,
+  forearm: 5,
+  hip: 6,
+  thigh: 7,
+  shin: 8,
+  foot: 9,
+  hair: 10,
+  crown: 11,
+  hat: 12,
+  vest: 13,
+  dark: 14,
+  lips: 15,
+} as const;
+/** All that a person has on, in 32 bits: one for each ZONE that is covered (for hair, it stands off), one for a pattern of stripes, one for each PART from `skirt` on, the colors of the vest and the hat, and a woman's body. */
+export const WORN = {
+  stripes: ZONE.hat,
+  part: 16 - PART.skirt,
+  vest: 27,
+  hat: 29,
+  woman: 31,
+} as const;
 /** What the shader of the lake's surface draws: the wind and the shore, wakes, or the white water along hulls. */
 export const KIND = { breeze: 0, wake: 1, foam: 2 } as const;
 /** What the shader of the lake draws: the lake, the sky above it, or the disc that holds the whole sky. */
@@ -34,8 +81,8 @@ export const FRAME = { half: 0.62, low: -0.05, tall: 1.1, tilt: 0.13 } as const;
 export const GUSTS = 8;
 /** Where something shows. Add them up for several places. */
 export const ON = { screen: 1, mirror: 2, shadow: 4, all: 7 } as const;
-/** The shaders that the first picture needs, and those that come after it. Safari takes a quarter longer when the first ones are in another order. */
-export const FIRST = ["solid", "lake", "leaf", "finish"] as const,
+/** The shaders that the first picture needs, and those that come after it. The smallest goes first: the card can draw its dot while the larger ones are still being compiled. */
+export const FIRST = ["finish", "solid", "lake", "leaf"] as const,
   LATE = ["surface", "shadow", "glow", "glass", "spray"] as const;
 export type ShaderName = (typeof FIRST | typeof LATE)[number];
 /** The steps of the glow, in order: shrink the picture, and spread its light. */

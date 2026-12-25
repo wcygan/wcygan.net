@@ -200,13 +200,7 @@ export class Picture extends Drawing {
    * Call when everything is drawn. Puts the finished picture on the canvas, with the glow of an earlier one, or a new one if `glow` is given.
    * The first pictures have none, like the still that they follow. Then it comes up slowly.
    */
-  finish(
-    last: Shader,
-    wide: number,
-    high: number,
-    passed: number,
-    glow?: Shader,
-  ) {
+  finish(last: Shader, passed: number, glow?: Shader) {
     const { card: gl, flat, units } = this;
     if (!flat || !this.glow) return;
     this.flatten(flat.frame);
@@ -215,6 +209,6 @@ export class Picture extends Drawing {
     this.bind(units.glow, this.glow.texture);
     last.use();
     gl.uniform1f(last.at("uGlowing"), GLOW * this.risen);
-    this.step(last, flat, null, wide, high);
+    this.step(last, flat, null, flat.width, flat.height);
   }
 }

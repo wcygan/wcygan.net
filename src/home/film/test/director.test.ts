@@ -2,7 +2,13 @@
 import { expect, test } from "vitest";
 import { Director } from "../scene/director";
 import { Vector3 } from "../scene/math";
-import { BEGINNINGS, OPENINGS, SHAPES, openingHeight } from "../openings";
+import {
+  BEGINNINGS,
+  OPENINGS,
+  SHAPES,
+  SKETCH,
+  openingHeight,
+} from "../openings";
 import { sights } from "../scene/subjects";
 import { TALL, type Fleet } from "../scene/traffic";
 import { land, visit, visits, waters } from "./world";
@@ -249,7 +255,9 @@ test("the camera stays high above the shore for as long as it should, and still 
 
 test("no two visits go the same way", () => {
   const ways = new Set<string>();
-  const beginnings = visits(BEGINNINGS, 4);
+  // The share of those that are alike needs many visits, but only the start of each.
+  const beginnings = visits(BEGINNINGS, 16),
+    long = visits(BEGINNINGS, 4);
   let alike = 0,
     pairs = 0,
     off = 0;
@@ -259,7 +267,7 @@ test("no two visits go the same way", () => {
       const shots: string[] = [];
       film(
         first + 1000 * k,
-        100,
+        first < long ? 100 : 26,
         (d, t, { baja }) => {
           if (d.kind !== shots.at(-1)) shots.push(d.kind);
           if (t === 25)
@@ -274,7 +282,7 @@ test("no two visits go the same way", () => {
         900,
         first,
       );
-      ways.add(shots.join(" "));
+      if (first < long) ways.add(shots.join(" "));
     }
     // Of the visits that begin with the same picture, few find the boat in the same place on the same heading 25 seconds later.
     for (let i = 0; i < places.length; i++)
@@ -291,7 +299,7 @@ test("no two visits go the same way", () => {
     console.log(
       ways.size,
       "different ways through the first 100 seconds in",
-      5 * beginnings,
+      5 * long,
       "visits;",
       alike,
       "of",
@@ -301,10 +309,15 @@ test("no two visits go the same way", () => {
       "m apart on average",
     );
   expect(alike / pairs).toBeLessThan(0.15);
-  expect(ways.size).toBeGreaterThan(1.7 * beginnings);
+  expect(ways.size).toBeGreaterThan(3.4 * long);
 }, 30_000);
 
 test("the still pictures line up with the first live one in every window", () => {
+  // A sketch shows all that either of the stills does.
+  for (const { up, wide } of Object.values(SHAPES)) {
+    expect(SKETCH.up).toBeGreaterThanOrEqual(up);
+    expect(SKETCH.up * SKETCH.wide).toBeGreaterThan(up * wide - 1e-3);
+  }
   // The page's own script has these numbers in it, so it must agree with the camera.
   for (const [wide, height] of [
     [0.4, 57],

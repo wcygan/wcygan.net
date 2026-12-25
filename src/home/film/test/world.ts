@@ -6,7 +6,7 @@ import { ReadBook } from "../pack/book";
 import * as pack from "../pack/land";
 import { Lake } from "../scene/lake";
 import { Waters, survey } from "../scene/places";
-import { makeFleet } from "../scene/traffic";
+import { HEAD_START, makeFleet } from "../scene/traffic";
 
 /** Every commit runs these tests, so they usually follow only a few visits. FILM=all follows all of them. */
 export const visits = (all: number, few: number) =>
@@ -24,7 +24,8 @@ export const waters = new Waters(survey(lake, land));
 export function visit(seed: number, first = seed % BEGINNINGS) {
   const { opening, boats } = beginning(first),
     fleet = makeFleet(land, waters, opening, boats);
-  for (let i = 1; i <= 160; i++) fleet.step(-8 + i / 20, 1 / 20, () => 0);
+  let t = -HEAD_START.reduce((sum, dt) => sum + dt);
+  for (const dt of HEAD_START) fleet.step((t += dt), dt, () => 0);
   fleet.depart(0, seed);
   return { opening, fleet };
 }

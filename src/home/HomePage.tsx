@@ -31,6 +31,11 @@ const LEAVING = 280;
 
 /** Part of the page's HTML, so nothing has to arrive before the first picture. */
 const styles = filmStyles + homeStyles;
+/** The stills of the icons. They come after the picture of the bay, because a new connection brings only about 14 kB at once, and that should be enough to see it. */
+const iconStyles = HOME_LINKS.map(
+  ({ icon, still }) =>
+    `[data-icon=${icon}]::before{background-image:url(${still});animation:bay-appear .3s}`,
+).join("");
 /** Only the build writes these. When React arrives, they have already run. */
 const first = createIsomorphicFn()
     .server(firstScript)
@@ -190,18 +195,10 @@ export function HomePage() {
           >
             <div ref={stage} className="home-live" aria-hidden="true" />
             <ul>
-              {HOME_LINKS.map(({ icon, label, href, still, rel }, n) => (
+              {HOME_LINKS.map(({ icon, label, href, rel }, n) => (
                 <li key={icon} style={{ animationDelay: `${32 * n}ms` }}>
                   <a href={href} rel={rel} target={rel && "_blank"}>
-                    <span className="home-icon" data-icon={icon}>
-                      <img
-                        src={still}
-                        alt=""
-                        width="240"
-                        height="240"
-                        draggable={false}
-                      />
-                    </span>
+                    <span className="home-icon" data-icon={icon} />
                     {label}
                   </a>
                 </li>
@@ -240,6 +237,7 @@ export function HomePage() {
             <MapCredit />
           </p>
         </main>
+        <style dangerouslySetInnerHTML={{ __html: iconStyles }} />
       </div>
       {written && (
         <div

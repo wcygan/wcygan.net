@@ -22,17 +22,17 @@ Read these too, because this skill does not repeat them:
 
 ## What happens during a visit
 
-| Step | What the visitor sees                                  | What does it                                                                                                                               |
-| ---- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1    | Sky colors, the name, the links with still icons       | The HTML from the build, with `home.css` and `bay-view.css` inside                                                                         |
-| 2    | A still picture of the bay                             | `choose` in `film/still.ts` runs inside the HTML and picks one of 32 beginnings: 16 places all around the bay, each with two sets of boats |
-| 3    | The same still                                         | `film/first.ts` has already begun with the shaders, the workers and the data, and then runs `film/play.ts`. React is not there yet         |
-| 4    | The still begins to move, with no jump                 | `film/scene/index.ts` draws its first picture in exactly the same place. Shadows, wind, wakes and glow then fade in                        |
-| 5    | Nothing new, but the menu and the buttons now work     | React takes over the page. `film/BayView.tsx` finds the running film in `window.bayFilm`                                                   |
-| 6    | The icons begin to move                                | `useLiveIcons` in `HomePage.tsx` loads `icons/live.ts`, only after step 4                                                                  |
-| 7    | After 5 to 6 seconds the camera dives to the boat      | `film/scene/director.ts`. `HomePage.tsx` passes `waits`, so pointing at a link, or reaching it with the keyboard, holds the camera         |
-| 8    | The links fold into the menu button                    | The film calls `onAbove(false)`, and `place` in `HomePage.tsx` goes from `sky` to `folding` to `menu`                                      |
-| 9    | The camera circles the boat, then keeps choosing shots | `film/scene/director.ts`                                                                                                                   |
+| Step | What the visitor sees                                  | What does it                                                                                                                           |
+| ---- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | A soft sketch of the bay, the name and the links       | The HTML from the build. `choose` in `film/still.ts` picks one of 32 beginnings: 16 places around the bay, each with two sets of boats |
+| 2    | The sketch becomes sharp                               | `place` in `film/still.ts` lets the still of that beginning come up over the sketch, once it has arrived                               |
+| 3    | The same still                                         | `film/first.ts` has already begun with the shaders, the workers and the data, and then runs `film/play.ts`. React is not there yet     |
+| 4    | The still begins to move, with no jump                 | `film/scene/index.ts` draws its first picture in exactly the same place. Shadows, wind, wakes and glow then fade in                    |
+| 5    | Nothing new, but the menu and the buttons now work     | React takes over the page. `film/BayView.tsx` finds the running film in `window.bayFilm`                                               |
+| 6    | The icons begin to move                                | `useLiveIcons` in `HomePage.tsx` loads `icons/live.ts`, only after step 4                                                              |
+| 7    | After 5 to 6 seconds the camera dives to the boat      | `film/scene/director.ts`. `HomePage.tsx` passes `waits`, so pointing at a link, or reaching it with the keyboard, holds the camera     |
+| 8    | The links fold into the menu button                    | The film calls `onAbove(false)`, and `place` in `HomePage.tsx` goes from `sky` to `folding` to `menu`                                  |
+| 9    | The camera circles the boat, then keeps choosing shots | `film/scene/director.ts`                                                                                                               |
 
 People who prefer less motion, save data or have a very slow connection get only
 the still and a Play button (`calm` in `film/still.ts`).
@@ -56,9 +56,14 @@ People can move the picture with a finger, the mouse or the keyboard. `drag`,
   in `film/still.ts`, `early` in `film/load/early.ts`, and everything in
   `film/draw/kindle.ts` above `TOOLS`. They must not use anything from outside
   themselves. An import or a constant above them breaks only the built page.
-- **The first picture and the still are the same.** What the first shaders and the
-  first picture leave out on purpose, such as shadows, wakes and glow, has to come
-  up slowly afterwards. Make the stills again after any change to the rest.
+- **The sketch, the still and the first picture show the same view.** Each comes up
+  slowly over the one before, so that nobody ever sees a cut. What the first shaders
+  and the first picture leave out on purpose, such as shadows, wakes and glow, has to
+  come up slowly afterwards. Make the stills again after any change to the rest,
+  which makes the sketches too.
+- **The page shows in one piece, and early.** `home.css` hides it until the sketch is
+  there. All that comes before the sketch in the HTML has to stay below 14 kB when
+  packed, because a new connection brings no more at once.
 - **Every way of drawing with a shader is announced.** `film/draw/uses.ts` lists
   it, or Safari stops the film to prepare the shader again.
 - **Nothing may ask the graphics card and wait.** `getError`, `readPixels` into an
@@ -125,7 +130,10 @@ still fit in the row on a phone.
 | How dragging and pinching feel         | `drag`, `HOLD`, `AROUND` and `GLIDE` in `scene/director.ts`                                        |
 | Where a visit can begin                | `openings.ts`                                                                                      |
 | The route of the Baja                  | `scene/voyage.ts`                                                                                  |
-| Other boats                            | `scene/traffic.ts`                                                                                 |
+| Where the other boats go               | `scene/traffic.ts`                                                                                 |
+| How the other boats look               | `scene/boats.ts` with `hull.ts` for hulls, `sail.ts` for sailboats, and `mailboat.ts`              |
+| How people look, and what they do      | `scene/figure.ts` for their shape, `scene/people.ts` for clothes and movements                     |
+| Soft shade inside boats                | `scene/nooks.ts`                                                                                   |
 | Anchored boats, buoys and piers        | `scene/places.ts`                                                                                  |
 | Names, facts and buttons               | `scene/subjects.ts`                                                                                |
 | Sun and evening colors                 | `draw/sun.ts` and `draw/light.ts`. The long shadow of the shore is in the data and needs a rebuild |
@@ -147,7 +155,7 @@ picture jumps when the film begins.
 bun scripts/film/stills.ts   # half a minute, needs Google Chrome
 ```
 
-It draws them with the film itself, and `public/home/share.jpg` too.
+It draws them with the film itself, and the sketches and `public/home/share.jpg` too.
 
 The measurements of the bay, the photos and the models of the boat and the icons
 are in `bay-view/` of the separate `baja-boat-236` project. Without it, the data
@@ -192,7 +200,8 @@ Two addresses help:
 
 In a browser, look at:
 
-- The start: the still turns into the film without a jump.
+- The start: the sketch turns into the still and the still into the film, without a
+  jump, on a slow connection too.
 - The overview: point at a link, and the camera waits.
 - The dive: the links fold into the button.
 - The menu: hovering opens it, leaving closes it, a click keeps it open. Escape
@@ -211,6 +220,7 @@ Merging to `main` publishes the site.
 | The film stutters or looks soft               | The readings of `/?time`, then `bun run bench:film` and `film/scene/pace.ts`                          |
 | A slow start on a phone                       | `/?time`, then "Keeping the start quick" in the film's README. The cause is usually the shaders       |
 | The picture jumps when the film begins        | Old stills, or a change in the opening. Make the stills again                                         |
+| A blank or empty page at first                | What comes before the sketch in the HTML has grown, or a script there fails                           |
 | Something pops up a moment after the start    | It comes with a late shader and needs to fade in. See `DARKENS` and `STIRS` in `film/draw/painter.ts` |
 | A short stop in the middle of the film        | A shader is used in a way that `film/draw/uses.ts` doesn't list                                       |
 | Edges at the top or bottom of an iPhone       | `--under` and `.home-sky` in `home.css`, and `film/draw/edge.ts`                                      |

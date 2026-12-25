@@ -9,9 +9,11 @@ import { HeightMap, type Heights } from "../scene/heights";
 import { Lake } from "../scene/lake";
 import {
   makeBaja,
+  makeDetails,
   makeLite,
   makeModels,
   type Baja,
+  type Details,
   type Lite,
   type Models,
 } from "../scene/models";
@@ -33,6 +35,7 @@ export interface Parts {
   scenery: Scenery;
   lite: Lite;
   baja: Baja;
+  details: Details;
   near: Pixels;
   far: Pixels;
   clouds: Pixels;
@@ -83,6 +86,7 @@ const MAKERS: {
   },
   lite: (bytes) => makeLite(lite(new ReadBook(new Uint8Array(bytes)))),
   baja: (bytes) => makeBaja(boat(new ReadBook(new Uint8Array(bytes)))),
+  details: () => makeDetails(),
   near: open,
   far: open,
   async clouds(bytes) {

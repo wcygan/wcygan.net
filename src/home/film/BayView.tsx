@@ -8,6 +8,7 @@ import {
 } from "react";
 import { stillScript } from "./first";
 import type { Film, State } from "./play";
+import { DOTS } from "./sketch";
 
 export interface BayViewProps {
   /** While true, the camera stays high above the shore, where the film begins. */
@@ -111,9 +112,7 @@ export function BayView({
     // React writes the page anew if something else has changed it. The still is gone then.
     const picture = still.current!;
     if (!picture.src)
-      void import("./still").then(({ STILLS, choose, place }) =>
-        place(picture, (window.bayStill ??= choose(STILLS))),
-      );
+      void import("./still").then(({ placeHere }) => placeHere(picture));
     return () => clearTimeout(timer.current);
   }, []);
   useEffect(() => film?.wait(waits), [film, waits]);
@@ -149,6 +148,12 @@ export function BayView({
       }}
     >
       <div className="bay-film">
+        <canvas
+          className="bay-sketch"
+          {...DOTS}
+          aria-hidden="true"
+          suppressHydrationWarning
+        />
         <img
           ref={still}
           className="bay-still"

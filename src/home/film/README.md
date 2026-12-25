@@ -10,44 +10,53 @@ Add `?seed=7`, or any other number, to the address to see the same visit again.
 
 ## Where things are
 
-| Path                                      | What it holds                                                                                 |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `play.ts`                                 | Runs the film, from its first byte to its last picture. It needs nothing from React           |
-| `BayView.tsx`, `bay-view.css`             | The words and the buttons. `HomePage.tsx` puts the name, the links and the menu on top of it  |
-| `openings.ts`, `still.ts`, `stills/`      | The 32 ways a visit begins, and the still picture of each, shown until the film is there      |
-| `first.ts`                                | Scripts that the build writes into the page's HTML, to begin before any other code            |
-| `load/`                                   | Fetches the data and hands it to three workers. Tries again on a bad connection               |
-| `pack/`, `files/`                         | The format of the data, and the data                                                          |
-| `draw/`                                   | The shaders, the light, and everything else that talks to the graphics card                   |
-| `scene/index.ts`                          | Builds the scene, answers people, and draws every picture                                     |
-| `scene/director.ts`                       | The camera                                                                                    |
-| `scene/voyage.ts`, `traffic.ts`           | The ways of the Baja and of all other boats                                                   |
-| `scene/subjects.ts`, `places.ts`          | Names, facts and best views; anchored boats, buoys and piers                                  |
-| `scene/crowns.ts`, `trees.ts`, `woods.ts` | How each kind of tree grows, how trees are drawn, and where they stand                        |
-| `scene/math.ts`                           | Points, turns and a camera, named as in three.js. Only the small part of it that is used here |
-| `scene/pace.ts`                           | Even motion, and less detail on devices that can't keep up                                    |
+| Path                                                  | What it holds                                                                                        |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `play.ts`                                             | Runs the film, from its first byte to its last picture. It needs nothing from React                  |
+| `BayView.tsx`, `bay-view.css`                         | The words and the buttons. `HomePage.tsx` puts the name, the links and the menu on top of it         |
+| `openings.ts`, `still.ts`, `stills/`                  | The 32 ways a visit begins, and the still picture of each, shown until the film is there             |
+| `sketch.ts`                                           | A soft sketch of each of the 16 places, shown until the still is there                               |
+| `first.ts`                                            | Scripts that the build writes into the page's HTML, to begin before any other code                   |
+| `load/`                                               | Fetches the data and hands it to three workers. Tries again on a bad connection                      |
+| `pack/`, `files/`                                     | The format of the data, and the data                                                                 |
+| `draw/`                                               | The shaders, the light, and everything else that talks to the graphics card                          |
+| `scene/index.ts`                                      | Builds the scene, answers people, and draws every picture                                            |
+| `scene/director.ts`                                   | The camera                                                                                           |
+| `scene/voyage.ts`, `traffic.ts`                       | The ways of the Baja and of all other boats                                                          |
+| `scene/boats.ts`, `hull.ts`, `sail.ts`, `mailboat.ts` | How every boat but the Baja is built, with `kit.ts` for its shapes. `nooks.ts` darkens their insides |
+| `scene/figure.ts`, `people.ts`                        | How people are built, and what they wear and do                                                      |
+| `scene/models.ts`, `copies.ts`                        | The four models of every boat, and which copies are drawn with which                                 |
+| `scene/subjects.ts`, `places.ts`                      | Names, facts and best views; anchored boats, buoys and piers                                         |
+| `scene/crowns.ts`, `trees.ts`, `woods.ts`             | How each kind of tree grows, how trees are drawn, and where they stand                               |
+| `scene/math.ts`                                       | Points, turns and a camera, named as in three.js. Only the small part of it that is used here        |
+| `scene/pace.ts`                                       | Even motion, and less detail on devices that can't keep up                                           |
 
 ## How a visit starts
 
 Each step begins as early as it can, and nothing waits for React.
 
-1. The HTML brings the colors of the sky and the lake, the name, the links, the
-   scripts of `first.ts`, and the text of the four shaders in `FIRST`.
+1. The HTML brings the sketches, the name, the links, the scripts of `first.ts`,
+   and the text of the four shaders in `FIRST`. The first thing to see is the
+   sketch of this visit's place, together with the name and the links.
 2. The first script asks for the still, then for the film's code, the workers and
-   `bay.bin`.
+   `bay.bin`. The still comes up softly over the sketch, and makes it sharp.
 3. Each shader goes to a worker with a canvas of its own, as soon as its text is
    there. Browsers remember finished shaders, so the page's canvas then gets the
    same ones in no time. Firefox doesn't, so there the page prepares them itself.
 4. `early` cuts `bay.bin` apart while it arrives, and gives every part to its
    worker as soon as all of it is there.
 5. `play.ts` builds the scene, and draws its first picture exactly where the still
-   is.
+   is. The film then comes up softly over the still.
 6. The rest of the page, React included, is fetched once all of `bay.bin` is
    there, and runs once the scene is built.
-7. The five shaders in `LATE` and the details of the Baja come last. Shadows, wind,
-   wakes and the glow of the light fade in, so nobody sees them arrive.
+7. The five shaders in `LATE`, better versions of two of the first, and the details
+   of the boats and the people come last. Shadows, wind, wakes and the glow of the
+   light fade in, so nobody sees them arrive.
 
 The still and the first picture must therefore have none of what comes in step 7.
+
+Nobody should ever see one picture jump to another. So whatever stands in for the
+film has to show the same view, and has to give way slowly.
 
 ## Keeping the start quick
 
@@ -58,6 +67,8 @@ The first version took ten seconds on an iPhone, because the phone was preparing
 - Preparing shaders takes a phone longer than anything else at the start. Only the
   four in `FIRST` come before the first picture. `solid.ts` has a part between
   `#ifdef FINE` and `#endif`, which is prepared later.
+- The smallest of the four, `finish`, is prepared first. The graphics card can then
+  draw its dot while the larger ones are still being compiled.
 - Shaders have no matrices, because Safari takes much longer to prepare those.
 - Each shader has one layout for its corners and copies, one kind of picture to
   draw on, and buffers of copies have room for two or more. Safari prepares a
@@ -72,8 +83,14 @@ The first version took ten seconds on an iPhone, because the phone was preparing
 - Safari lets code go before pictures, whatever their priority. That is why the
   still comes with `fetch`, and why the film's code is only asked for with a
   preload at first.
+- Eight seconds of the film happen before the first picture, so that every boat
+  already has a wake. `HEAD_START` in `scene/traffic.ts` lists their steps. Boats at
+  anchor sit them out, and nobody throws spray yet.
 - Nothing else may come before the first picture: no `app.css`, no web fonts, no
   icons that move.
+- A new connection brings only about 14 kB in its first round trip. Everything up to
+  the sketch has to fit in there, so the pictures of the icons come after it in the
+  HTML, and the shaders last.
 - The build finds out which files hold the film's code, and writes their names
   into the page: `scripts/home-film-plugin.ts`. `scripts/home-film-html.ts` takes
   out the framework's own order to run the page first.
@@ -82,7 +99,8 @@ The first version took ten seconds on an iPhone, because the phone was preparing
 
 1. The shadows, as the sun sees the boats, into a picture of their own.
 2. What the lake mirrors, seen from below the lake and a good deal smaller. It also
-   holds how far away everything is, so each wave can mirror the right place.
+   holds how far away everything is, so each wave can mirror the right place. While
+   the camera hardly moves, it serves for two pictures.
 3. The wind, the wakes and the foam on the lake, at half size.
 4. The land, the boats and the trees; the sky behind them; the lake over them; then
    windows and spray.
@@ -92,16 +110,39 @@ The first version took ten seconds on an iPhone, because the phone was preparing
   shore is in the data, and only the shadows around the boat are drawn.
 - Trees far away are cards. Each kind is grown, lit and painted from eight sides at
   the start. Behind the shore, one card shows a whole stand of trees.
-- On screens with fine dots, the picture is drawn at three quarters of the canvas
-  in each direction, with four samples per pixel. The finish sharpens it, and nobody
-  can tell the difference. The canvas has up to three dots per CSS pixel on phones,
-  and up to two on computers.
+- On screens with fine dots, the picture has three quarters of their dots in each
+  direction, with four samples per pixel. The finish sharpens it, and the browser
+  stretches it to the screen. Nobody can tell the difference. Up to three dots per
+  CSS pixel count on phones, and up to two on computers.
 - Colors are kept as a root of the amount of light (`kept` and `opened` in
   `draw/light.ts`), so eight bits are enough, and a little grain hides the steps.
-- What moves is written into one buffer for each kind of thing. Copies that nobody
-  would see are left out, separately for the screen, the mirror and the shadows.
+- In the mirror, opacity says how far away a thing is. Graphics cards also use it to
+  decide how many samples a leaf covers, which left a grid of dots on the water. So
+  the trees there have a small shader of their own, the part of `leaf.ts` where
+  `MIRRORED` is defined.
 - In the shade of the trees, the eye gets used to the dark: `Glare` in
   `scene/views.ts`.
+
+## Boats and people
+
+There are 164 boats and about 900 people. What keeps that cheap:
+
+- **Four models each.** They run from about 50 to 20,000 triangles for a motorboat,
+  and from 120 to 4,800 for a person. `copies.ts` picks one by how many pixels a
+  metre covers, on the screen, in the mirror and among the shadows. The two simpler
+  ones are made before the first picture and the two finer ones after it.
+- **Small buffers.** Each kind of thing has its own, and only copies that moved are
+  written again. Copies that nobody would see are left out.
+- **Fewer steps.** Boats that are small or out of sight move about 20 times a second,
+  and small people every third picture. Sails and flags out of sight don't move.
+- **Spray flies by itself.** `Spray` only writes down where and how fast each drop
+  was thrown, and the shader works out where it is now.
+- **Shade that is worked out once.** `nooks.ts` looks at each boat from 14
+  directions, and tells every corner how much of the sky it sees. That is why
+  cockpits and cabins are darker inside.
+
+All of them have to keep clear of each other. `test/traffic.test.ts` watches them for
+half an hour, and sailboats in a race for ten minutes of each visit.
 
 ## The whole screen of an iPhone
 
@@ -167,11 +208,15 @@ in `FIRST`.
 bun scripts/film/stills.ts
 ```
 
-That draws all 64 stills and `public/home/share.jpg` with the film itself, in half
-a minute. It needs Google Chrome. A still shows a little more than the window, and
-`place` in `still.ts` turns and enlarges it to the view of the first picture. The
-numbers there are those of `SHAPES` and `openingHeight` in `openings.ts`. The first
-colors, in `bay-view.css`, are the average of the stills.
+That draws all 64 stills, the 16 sketches in `stills/sketches.json` and
+`public/home/share.jpg` with the film itself, in half a minute. It needs Google
+Chrome. A still shows a little more than the window, and `place` in `still.ts` turns
+and enlarges it to the view of the first picture. The numbers there are those of
+`SHAPES`, `SKETCH` and `openingHeight` in `openings.ts`. Browsers that can't draw a
+sketch show the colors in `bay-view.css`, which are the average of the stills.
+
+A sketch is a line of 262 letters. Each letter says how strong one broad wave of
+light or color is, and `draw` in `sketch.ts` adds them up. All 16 take 4 kB.
 
 To add an opening, choose `eye` and `toward`, and then two numbers for `starts` that
 put the Baja near the middle of the picture. `FILM=all bun run test src/home` says

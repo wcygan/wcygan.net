@@ -130,10 +130,16 @@ async function prepare(page: CdpConnection) {
 async function load(page: CdpConnection, url: string) {
   await navigate(page, `${url}?seed=7`);
   return page.evaluate<string>(`(async () => {
-    // The Baja's details come last.
-    for (const end = performance.now() + 20000; !window.bay || !performance.getEntriesByName("bay baja").length; await new Promise((r) => setTimeout(r, 20)))
-      if (performance.now() > end) throw new Error("The film didn't start.");
+    // Shaders and details still come after the first picture. Not every version has the same ones, so wait until nothing new has arrived for a while.
+    for (let end = performance.now() + 20000, many = 0, since = 0; ; await new Promise((r) => setTimeout(r, 20))) {
+      const now = performance.now(), marks = performance.getEntriesByType("mark").length;
+      if (marks !== many) { many = marks; since = now; }
+      if (window.bay && performance.getEntriesByName("bay baja").length && now - since > 300) break;
+      if (now > end) throw new Error("The film didn't start.");
+    }
     window.bay.inspect.hold(0);
+    // Every picture is followed by a little of the work on what has arrived.
+    await window.benchFilm(100);
     const gl = document.querySelector("canvas[role=img]").getContext("webgl2"),
       info = gl.getExtension("WEBGL_debug_renderer_info");
     return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : "unknown";

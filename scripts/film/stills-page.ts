@@ -2,10 +2,15 @@
 import { kindleHere, type Kindled } from "../../src/home/film/draw/kindle";
 import { SHADERS } from "../../src/home/film/draw/shaders";
 import { load } from "../../src/home/film/load/index";
-import { BEGINNINGS, OPENINGS, SHAPES } from "../../src/home/film/openings";
+import {
+  BEGINNINGS,
+  OPENINGS,
+  SHAPES,
+  SKETCH,
+} from "../../src/home/film/openings";
 import { start } from "../../src/home/film/scene/index";
 
-export type Shape = keyof typeof SHAPES;
+export type Shape = keyof typeof SHAPES | "sketch";
 /** One moment of the film: how it begins, the route, and the seconds since then. */
 export type Instant = readonly [
   beginning: number,
@@ -58,15 +63,16 @@ async function open(
     canvas,
     room,
     label,
-    parts: all ? parts : { ...parts, baja: never },
+    parts: all ? parts : { ...parts, baja: never, details: never },
     beginning,
     seed,
     playing: false,
   });
   if (all) {
     while (
-      !performance.getEntriesByName("bay all shaders").length ||
-      !performance.getEntriesByName("bay baja").length
+      !["all shaders", "baja", "details"].every(
+        (name) => performance.getEntriesByName(`bay ${name}`).length,
+      )
     )
       await next();
     for (let i = 0; i < 20; i++) await next();
@@ -83,7 +89,7 @@ async function open(
   };
 }
 
-/** The first live picture of a beginning in both shapes, with some room to spare around what a window shows of it. */
+/** The first live picture of a beginning in both shapes, and in that of the sketches, with some room to spare around what a window shows of it. */
 async function still(beginning: number, high: number) {
   const { inspect, picture, close } = await open(
       beginning,
@@ -94,7 +100,10 @@ async function still(beginning: number, high: number) {
     ),
     { director } = inspect,
     pictures = {} as Record<Shape, string>;
-  for (const [shape, { wide, up }] of Object.entries(SHAPES)) {
+  for (const [shape, { wide, up }] of Object.entries({
+    ...SHAPES,
+    sketch: SKETCH,
+  })) {
     await resize(Math.round(high * wide), high);
     director.cut(0);
     const { camera, distance } = director,

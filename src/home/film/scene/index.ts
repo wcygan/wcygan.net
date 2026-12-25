@@ -18,7 +18,7 @@ import { Director } from "./director";
 import { FleetView } from "./fleet";
 import { harbor } from "./harbor";
 import { HeightMap } from "./heights";
-import { mulberry, nothing } from "./kit";
+import { DETAIL, mulberry, nothing } from "./kit";
 import { Lake } from "./lake";
 import { Relief } from "./land";
 import { MailJumper } from "./mail";
@@ -30,7 +30,7 @@ import { Waters } from "./places";
 import { CELL } from "./prints";
 import { Shore } from "./shore";
 import { Finder, sights, subjects, type Subject } from "./subjects";
-import { makeFleet, type Fleet } from "./traffic";
+import { HEAD_START, TALL, makeFleet, type Craft, type Fleet } from "./traffic";
 import { Trees, type TreeDetail } from "./trees";
 import { Glare, Mirror, Sunlight } from "./views";
 import { HullFoam, Spray, Wakes } from "./wakes";
@@ -101,6 +101,7 @@ export interface Inspect {
   painter: Painter;
   director: Director;
   fleet: Fleet;
+  crowd: Crowd;
   things: Subject[];
   seed: number;
   stats: () => Detail & Record<string, number>;
@@ -125,9 +126,11 @@ const LEVELS: { mirror: number; shadow: number; trees: TreeDetail }[] = [
   { mirror: 0.33, shadow: 2, trees: { near: 28, reach: 2700 } },
   { mirror: 0, shadow: 3, trees: { near: 0, reach: 2200 } },
 ];
-/** On screens with fine dots, this many picture dots per dot of the canvas in each direction. With four samples in each of them and a sharper finish, nobody can tell. */
-const FINE = 0.75;
-/** The most dots of the canvas per CSS pixel. Phones have three and are held close, so with two everything looks soft there. */
+/** On screens with fine dots, this many picture dots per dot of the screen in each direction. With four samples in each of them and a sharper finish, nobody can tell. */
+const FINE = 0.75,
+  /** How much sharper a picture gets that the browser has to stretch. */
+  SHARPEN = 0.12;
+/** The most dots of the screen per CSS pixel that count. Phones have three and are held close, so with two everything looks soft there. */
 const DOTS = { phone: 3, computer: 2 };
 /** Metres to each side that the shadow picture may cover. */
 const SHADOWS = [64, 100, 160, 260];
@@ -279,10 +282,10 @@ async function build(
     wind = new Wind(); // the shade picture's first row is the south edge
   const trees = new Trees(painter, woods, crowns, lake),
     copies = new Copies(painter);
-  for (const [name, model] of Object.entries(made))
+  for (const [name, { models }] of Object.entries(made))
     copies.shape(
       name,
-      model,
+      models,
       name === "fish" || name === "gull" || name === "board"
         ? ON.screen
         : name === "spar"
@@ -290,9 +293,9 @@ async function build(
           : ON.all,
       name === "board" ? shapes.board : undefined,
     );
-  copies.shape("baja-lite", { body: baja.lite });
-  for (const name of ["baja", "baja-propeller", "baja-wheel"])
-    copies.shape(name, null);
+  copies.shape("baja", [null, null, { body: baja.lite }]);
+  for (const name of ["baja-propeller", "baja-wheel"])
+    copies.shape(name, [], ON.screen);
   await pause();
   note("world");
   const waters = new Waters(spare),
@@ -300,11 +303,11 @@ async function build(
     { mail } = fleet;
   await pause();
   note("fleet");
-  const wakes = new Wakes(painter, 24),
-    foam = new HullFoam(painter, 24),
+  const wakes = new Wakes(painter, 44),
+    foam = new HullFoam(painter, 44),
     spray = new Spray(painter),
     cloth = new Cloth(painter),
-    crowd = new Crowd(painter, shapes.people, 760);
+    crowd = new Crowd(painter, shapes.people);
   // The triangles of all that stands still were made in a worker by going through the same steps.
   harbor(
     land,
@@ -388,7 +391,6 @@ async function build(
   const gulls = new Gulls(copies, mail, shore.perches),
     fish = new Fish(copies, spray, ahead);
   cloth.seal();
-  copies.seal();
   note("boats and people");
   await pause();
 
@@ -399,14 +401,15 @@ async function build(
     height = 1,
     /** How much of the height lies behind the browser's own bar, at the bottom. */
     covered = 0,
-    /** How many dots of the canvas, and of the picture that is drawn for it, there are per CSS pixel. */
+    /** How many dots of the screen there are per CSS pixel, or fewer where they are too fine to see, and how many of the picture. */
     dots = 1,
     ratio = 1,
     level = 0,
     stay = 1,
     held: number | null = null,
     t = 40,
-    frame = 0;
+    frame = 0,
+    glowed = 0;
   let playing = o.playing ?? true,
     visible = true,
     awake = !document.hidden,
@@ -420,6 +423,8 @@ async function build(
     moved = 0,
     named = 0;
   const pointer = { x: 0, y: 0, inside: false, px: 0, py: 0 };
+  /** How many pixels high the picture is, and the one of what the lake mirrors. The painter makes room for them only when it paints, which is later. */
+  const pixels = { picture: 1, mirror: 1 };
 
   const size = () => {
     width = Math.max(1, o.room.clientWidth);
@@ -446,19 +451,19 @@ async function build(
       ladder[(pace.step = Math.min(pace.step, ladder.length - 1))];
     if (held !== null) [ratio, level] = [ladder[0][0], held];
     pace.aim(stay * screen.turn, stay < turnsFor60(screen.turn));
-    // The canvas keeps its size. Only what is drawn for it gets softer, and the finish makes up for some of that.
-    const pixels = (by: number) =>
-        [width, height].map((length) =>
-          Math.max(1, Math.floor(length * by)),
-        ) as [number, number],
-      size = pixels(ratio),
+    const [wide, high] = [width, height].map((length) =>
+        Math.max(1, Math.floor(length * ratio)),
+      ),
       { mirror: share } = LEVELS[level];
+    pixels.picture = high;
+    pixels.mirror = Math.round(Math.min(700, high * share));
     director.resize(width, height);
     dirty = true;
-    painter.resize(pixels(dots), size, [
-      Math.round(Math.min(1100, size[0] * share)),
-      Math.round(Math.min(700, size[1] * share)),
-    ]);
+    painter.resize(
+      [wide, high],
+      [Math.round(Math.min(1100, wide * share)), pixels.mirror],
+      ratio < dots * 0.95 ? SHARPEN : 0,
+    );
   };
   /** Height in pixels of something one metre tall, one metre away. */
   const scale = () => (height * camera.lens) / 2;
@@ -478,11 +483,22 @@ async function build(
     sun.look(v.x, 0, v.z, reach, coarse ? 1024 : 2048);
   };
 
+  /** Whether a boat is in the picture and moves so much there that every step shows. One at anchor only rocks, and its mast the most. */
+  const keen = (c: Craft) => {
+    const { x, z } = c,
+      { position: at, lens } = camera,
+      high = TALL[c.kind] ?? 3;
+    return (
+      view.sees(x, high / 2, z, high) &&
+      (pixels.picture * lens * (c.speed + 0.04 * high)) / 2 >
+        9 * Math.hypot(x - at.x, at.y, z - at.z)
+    );
+  };
   /** Move the world on by dt seconds, and the camera with it. */
   const advance = (dt: number) => {
     t += dt;
     wind.update(dt);
-    fleet.step(t, dt, (x, z) => wind.at(x, z));
+    fleet.step(t, dt, (x, z) => wind.at(x, z), keen);
     boats.trail(t, dt, camera.position);
     fish.update(dt);
   };
@@ -502,7 +518,7 @@ async function build(
   const settle = (dt: number) => {
     boats.update(t, dt, camera.position, view);
     anchored.update(t);
-    shore.update(t);
+    shore.update(t, view);
   };
   const side = [0, 0, 0],
     up = [0, 0, 0],
@@ -517,6 +533,8 @@ async function build(
       aspect: 1,
       lens: 1,
       mirrored: null,
+      reflect: true,
+      follow: mirror.follow,
       sun: sun.view,
       edge: 0,
       shadows: true,
@@ -537,7 +555,7 @@ async function build(
     crowd.update(t, dt, camera, view, scale(), aim, height);
     gulls.update(t, dt, camera, aim, height);
     cloth.update();
-    spray.update(dt);
+    spray.send(t);
     wakes.send();
     foam.send();
     trees.sort(
@@ -556,12 +574,49 @@ async function build(
       -lake.shore(at.x, at.z),
       dt || 1,
     );
+    // What only changes slowly takes turns, so no picture has to wait for all of it.
     const mirrored = l.mirror ? mirror.look(camera) : null,
-      shadows = dirty || frame % l.shadow === 0;
+      reflect =
+        !!mirrored &&
+        mirror.renew(
+          camera,
+          visit?.craft ?? fleet.baja,
+          fleet.all,
+          dt,
+          (pixels.mirror * lens) / 2,
+          dirty,
+        ),
+      shadows = dirty || frame % l.shadow === 0,
+      glow = dirty || frame - glowed >= (reflect ? 3 : 2);
+    if (glow) glowed = frame;
     copies.send([
-      [ON.screen, view],
-      ...(mirrored ? [[ON.mirror, mirrored] as const] : []),
-      ...(shadows ? [[ON.shadow, sun.view] as const] : []),
+      {
+        on: ON.screen,
+        view,
+        scale: (pixels.picture * lens) / 2,
+        most: DETAIL.near,
+      },
+      ...(reflect
+        ? [
+            {
+              on: ON.mirror,
+              view: mirrored!,
+              scale: (pixels.mirror * lens) / 2,
+              most: DETAIL.usual,
+            },
+          ]
+        : []),
+      ...(shadows
+        ? [
+            {
+              on: ON.shadow,
+              view: sun.view,
+              scale: (coarse ? 512 : 1024) / reach,
+              flat: true,
+              most: DETAIL.usual,
+            },
+          ]
+        : []),
     ]);
     camera.ahead.toArray(way);
     v.copy(camera.right)
@@ -575,13 +630,14 @@ async function build(
         aspect,
         lens,
         mirrored,
+        reflect,
         edge: sun.edge,
         shadows,
-        glow: dirty || frame % 2 === 0,
+        glow,
       }),
     );
     dirty = false;
-    const sky = covered && o.onSky ? edge.look(8 * dots) : null;
+    const sky = covered && o.onSky ? edge.look(8 * ratio) : null;
     if (sky) o.onSky!(`rgb(${sky})`);
   };
 
@@ -979,6 +1035,7 @@ async function build(
     painter,
     director,
     fleet,
+    crowd,
     seed,
     things: finder.all,
     watch: null,
@@ -1034,12 +1091,12 @@ async function build(
   };
 
   // ---- First picture
-  // Eight seconds happen before anyone looks, so every boat already has a wake behind it.
-  t = -8;
-  for (let i = 0; i < 160; i++) {
-    advance(1 / 20);
+  t = -HEAD_START.reduce((sum, dt) => sum + dt);
+  for (let i = 0; i < HEAD_START.length; i++) {
+    advance(HEAD_START[i]);
     if (i % 40 === 39) await pause();
   }
+  t = 0;
   // This moment is what the still picture shows. From here on every visit goes its own way.
   size();
   fleet.depart(t, seed);
@@ -1114,15 +1171,26 @@ async function build(
     note("all shaders");
     o.kindled.snuff(false);
   })().catch(() => {});
-  // Without its details, the Baja stays the simple copy that it is from afar.
+  // Until their details are here, all boats and people look as they do from afar.
+  use("details", ({ models, people }) => {
+    for (const [detail, figure] of people)
+      chores.push(() => crowd.fill(detail, figure));
+    for (const [name, all] of Object.entries(models))
+      chores.push(() =>
+        all.forEach(
+          (model, detail) => model && copies.fill(name, detail, model),
+        ),
+      );
+    wake();
+  }).catch(() => {});
   use("baja", ({ body, glass, propeller, wheel }) => {
     chores.push(
       () => painter.keep(body),
       () => painter.keep(glass, propeller, wheel),
       () => {
-        copies.fill("baja-propeller", { body: propeller });
-        copies.fill("baja-wheel", { body: wheel });
-        copies.fill("baja", { body, glass });
+        copies.fill("baja-propeller", DETAIL.usual, { body: propeller });
+        copies.fill("baja-wheel", DETAIL.usual, { body: wheel });
+        copies.fill("baja", DETAIL.near, { body, glass });
       },
     );
     wake();

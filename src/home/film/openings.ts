@@ -24,6 +24,8 @@ export const SHAPES = {
   tall: { until: 0.8, up: 0.543, wide: 0.75 },
   wide: { until: Infinity, up: 0.5085, wide: 1.83 },
 };
+/** The shape of the sketches. It shows all that either of the stills does. */
+export const SKETCH = { up: 0.543, wide: 1.714 };
 
 export const OPENINGS: Opening[] = [
   {
@@ -100,7 +102,7 @@ export const OPENINGS: Opening[] = [
     id: "below Yerkes",
     eye: [-422, 108, 430],
     toward: [35, 230],
-    starts: [50, 118],
+    starts: [31, 336],
     sky: 0.5,
   },
   {

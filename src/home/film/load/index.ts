@@ -15,15 +15,18 @@ const WORKERS: Record<JobName, number> = {
   lite: 1,
   baja: 1,
   shapes: 2,
+  details: 2,
   shade: 2,
   near: 2,
   far: 2,
   clouds: 2,
 };
+/** What only shows from close by. Nobody is there for some seconds, so it comes after everything else. */
+const LATER: PartName[] = ["baja", "details"];
 const JOBS = Object.keys(WORKERS) as JobName[],
   PARTS: PartName[] = [...JOBS, "scenery"],
   job = (name: JobName): Job => [name, WORKERS[name]];
-/** What `early` fetches and has done, behind the address of the workers' code: all that the first picture needs. Up close nobody sees the Baja for some seconds, so its details come later. */
+/** What `early` fetches and has done, behind the address of the workers' code: all that the first picture needs. */
 export const FIRST: [file: string, packed: Job[], others: Job[]] = [
   bay,
   PACKED.map(job),
@@ -114,7 +117,9 @@ export function load(
   });
 
   const first = Promise.all(
-    PARTS.filter((name) => name !== "baja").map((name) => parts.all[name]),
+    PARTS.filter((name) => !LATER.includes(name)).map(
+      (name) => parts.all[name],
+    ),
   );
   first.then(
     () => onProgress(1),
@@ -122,10 +127,10 @@ export function load(
   );
   const work = JOBS.map(async (name) => {
     let bytes = new ArrayBuffer(0);
-    if (name === "baja") {
+    if (LATER.includes(name)) {
       await first;
-      bytes = await insist(() => read(baja), signal);
-      workers[WORKERS.baja]?.postMessage([name, bytes]);
+      if (name === "baja") bytes = await insist(() => read(baja), signal);
+      workers[WORKERS[name]]?.postMessage([name, bytes]);
     }
     try {
       await told.all[name];
