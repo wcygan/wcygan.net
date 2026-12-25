@@ -20,6 +20,12 @@ export const tinted = (amount = 0.8, hex = 0xffffff): Paint => ({
   tint: true,
 });
 
+/** How much of a thing its model shows: for when it is only a few pixels wide, for when it is small, for most of the time, and for right in front of the camera. */
+export const DETAIL = { far: 0, small: 1, usual: 2, near: 3 } as const;
+export const DETAILS = 4;
+/** With each of them, parts are left out that are smaller than this share of the whole thing. */
+const LEAST = [0.13, 0.035, 0.007, 0];
+
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 export const smooth = (a: number, b: number, x: number) => {
@@ -27,6 +33,38 @@ export const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 export { clamp };
+
+/** A smooth curve through points, in `n` steps from each to the next. With `round`, it comes back to the first. */
+export function bend(points: readonly V3[], n: number, round = false): V3[] {
+  const many = points.length,
+    at = (i: number) =>
+      points[round ? (i + many) % many : clamp(i, 0, many - 1)],
+    curve: V3[] = [];
+  for (let i = 0; i < (round ? many : many - 1); i++)
+    for (let k = 0; k < n; k++) {
+      const t = k / n,
+        [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
+      curve.push(
+        [0, 1, 2].map(
+          (j) =>
+            b[j] +
+            (t / 2) *
+              (c[j] -
+                a[j] +
+                t *
+                  (2 * a[j] -
+                    5 * b[j] +
+                    4 * c[j] -
+                    d[j] +
+                    t * (3 * (b[j] - c[j]) + d[j] - a[j]))),
+        ) as unknown as V3,
+      );
+    }
+  if (!round) curve.push(points[many - 1]);
+  return curve;
+}
+/** What an edge looks like when it is cut across: steps to the right and up from a path, clockwise as seen along it. */
+export type Outline = readonly (readonly [right: number, up: number])[];
 
 /** Paint in 4 bytes: red, green and blue, then gloss in the low 7 bits of the last and "recolor me" in its high one. */
 function packed(paint: Paint) {
@@ -252,8 +290,33 @@ export class Shape {
   private readonly flat = new Corners();
   private frame: THREE.Matrix4 | null = null;
 
-  /** `crease`: how alike two faces must point for a smooth bend between them, as a cosine. 1 keeps every face flat. */
-  constructor(private readonly crease = 0.62) {}
+  /** Metres below which parts are left out. */
+  private readonly least: number;
+
+  /**
+   * `detail`, one of DETAIL: the same drawing gives a simpler shape with less of it. Small parts are missing then, and round ones have fewer sides.
+   * `size`: about how far the whole thing reaches from its middle, in metres.
+   * `crease`: how alike two faces must point for a smooth bend between them, as a cosine. 1 keeps every face flat.
+   */
+  constructor(
+    readonly detail: number = DETAIL.usual,
+    size = 3.5,
+    private readonly crease = 0.62,
+  ) {
+    this.least = LEAST[detail] * size;
+  }
+  /** For numbers that depend on the detail, from the least to the most. */
+  pick<T>(...choices: [far: T, small: T, usual: T, near: T]) {
+    return choices[this.detail];
+  }
+  /** Whether a part this long and this thick is worth drawing. */
+  private shows(long: number, thick: number) {
+    const { least } = this;
+    return (
+      (long >= 1.4 * least && thick >= 0.7 * least) ||
+      (long >= 12 * least && thick >= 0.25 * least)
+    );
+  }
 
   /** Moves a place to where the shape is being drawn now, and keeps it as the `n`th one in `at`. */
   private place(n: number, x: number, y: number, z: number) {
@@ -374,7 +437,16 @@ export class Shape {
       b = size[1] / 2,
       c = size[2] / 2,
       side = packed(paint),
-      above = top === paint ? side : packed(top);
+      above = top === paint ? side : packed(top),
+      simple = this.detail <= DETAIL.small,
+      // How long it is, how wide, and how thin a side may get before it doesn't count.
+      long = Math.max(...size),
+      thin = 0.35 * this.least;
+    if (
+      simple &&
+      !this.shows(long, size[0] + size[1] + size[2] - long - Math.min(...size))
+    )
+      return this;
     /** From the middle, `n` leads to the middle of a side, and from there `u` and `v` to two of its edges. */
     const wall = (
       nx: number,
@@ -397,37 +469,153 @@ export class Shape {
       this.place(3, X - ux + vx, Y - uy + vy, Z - uz + vz);
       this.face(4, color);
     };
-    wall(0, b, 0, a, 0, 0, 0, 0, -c, above);
-    wall(0, -b, 0, a, 0, 0, 0, 0, c, side);
-    wall(0, 0, c, a, 0, 0, 0, b, 0, side);
-    wall(0, 0, -c, -a, 0, 0, 0, b, 0, side);
-    wall(a, 0, 0, 0, 0, -c, 0, b, 0, side);
-    wall(-a, 0, 0, 0, 0, c, 0, b, 0, side);
+    const wide = size[0] > thin,
+      high = size[1] > thin,
+      deep = size[2] > thin;
+    if (!simple || (wide && deep)) {
+      wall(0, b, 0, a, 0, 0, 0, 0, -c, above);
+      if (!simple) wall(0, -b, 0, a, 0, 0, 0, 0, c, side);
+    }
+    if (!simple || (wide && high)) {
+      wall(0, 0, c, a, 0, 0, 0, b, 0, side);
+      wall(0, 0, -c, -a, 0, 0, 0, b, 0, side);
+    }
+    if (!simple || (high && deep)) {
+      wall(a, 0, 0, 0, 0, -c, 0, b, 0, side);
+      wall(-a, 0, 0, 0, 0, c, 0, b, 0, side);
+    }
     return this;
   }
 
-  /** A box with softened edges, for cushions, floats and coolers. */
-  soft(center: V3, size: V3, paint: Paint, r = 0.06) {
-    const [x, y, z] = center,
-      a = size[0] / 2,
-      b = size[1] / 2,
-      c = size[2] / 2;
-    r = Math.min(r, a * 0.9, b * 0.9, c * 0.9);
-    const ring = (h: number, i: number): V3[] =>
-      [
-        [a - i, c - i - r],
-        [a - i, -c + i + r],
-        [a - i - r, -c + i],
-        [-a + i + r, -c + i],
-        [-a + i, -c + i + r],
-        [-a + i, c - i - r],
-        [-a + i + r, c - i],
-        [a - i - r, c - i],
-      ].map(([u, v]) => [x + u, y + h, z + v] as V3);
-    const rows = [ring(-b, r), ring(-b + r, 0), ring(b - r, 0), ring(b, r)];
-    return this.skin(rows, paint, true)
-      .fan(rows[3], paint)
-      .fan([...rows[0]].reverse(), paint);
+  /** Once around a rectangle with round corners that lies flat, for `loft`. */
+  round(
+    x: number,
+    y: number,
+    z: number,
+    wide: number,
+    deep: number,
+    r: number,
+  ) {
+    const n = this.pick(0, 0, 0, 3),
+      a = wide / 2,
+      b = deep / 2,
+      q = n ? Math.min(r, a, b) : 0;
+    return Array.from({ length: 4 * (n + 1) }, (_, k) => {
+      const corner = Math.floor(k / (n + 1)),
+        turn = ((corner + (n ? (k % (n + 1)) / n : 0.5)) * Math.PI) / 2;
+      return [
+        x + (corner % 3 ? -1 : 1) * (a - q) + q * Math.cos(turn),
+        y,
+        z - (corner < 2 ? 1 : -1) * (b - q) - q * Math.sin(turn),
+      ] as V3;
+    });
+  }
+  /** A closed skin over rounds, from the lowest to the highest. */
+  loft(
+    rounds: V3[][],
+    paint: Paint | ((row: number, column: number) => Paint | null),
+    top: Paint = typeof paint === "function" ? 0 : paint,
+  ) {
+    return this.skin(rounds, paint, true)
+      .fan([...rounds[0]].reverse(), top)
+      .fan(rounds[rounds.length - 1], top);
+  }
+
+  /** A box with rounded edges, for cushions, floats and coolers. `puff`: how many metres its top swells, as upholstery does. */
+  soft([x, y, z]: V3, size: V3, paint: Paint, r = 0.06, puff = 0) {
+    if (this.detail <= DETAIL.small) return this.box([x, y, z], size, paint);
+    const [wide, high, deep] = size,
+      n = 3;
+    r = Math.min(r, wide * 0.45, high * 0.45, deep * 0.45);
+    if (this.detail === DETAIL.usual)
+      return this.skin(
+        [
+          this.round(x, y - high / 2, z, wide, deep, 0),
+          this.round(x, y + high / 2 - r, z, wide, deep, 0),
+          this.round(x, y + high / 2, z, wide - 2 * r, deep - 2 * r, 0),
+        ],
+        paint,
+        true,
+      ).fan(
+        this.round(x, y + high / 2, z, wide - 2 * r, deep - 2 * r, 0),
+        paint,
+      );
+    const rounds: V3[][] = [];
+    for (const side of [-1, 1])
+      for (let k = 0; k <= n; k++) {
+        const turn = ((side < 0 ? n - k : k) / n) * (Math.PI / 2),
+          i = 2 * (r - r * Math.cos(turn));
+        rounds.push(
+          this.round(
+            x,
+            y + side * (high / 2 - r + r * Math.sin(turn)),
+            z,
+            wide - i,
+            deep - i,
+            r - i / 2,
+          ),
+        );
+      }
+    const top = rounds[rounds.length - 1];
+    if (puff)
+      for (const [up, i] of [
+        [0.75, 0.45],
+        [0.95, 0.8],
+      ])
+        rounds.push(
+          top.map(([u, v, w]) => [lerp(u, x, i), v + puff * up, lerp(w, z, i)]),
+        );
+    return this.loft(rounds, paint);
+  }
+
+  /** The outline of a cushion or a plank, with round corners. */
+  outline(wide: number, high: number, r = 0.03, x = 0, y = 0): Outline {
+    const n = this.pick(0, 0, 0, 3),
+      a = wide / 2,
+      b = high / 2,
+      q = n ? Math.min(r, a, b) : 0;
+    return Array.from({ length: 4 * (n + 1) }, (_, k) => {
+      const corner = Math.floor(k / (n + 1)),
+        turn = (-(corner + (n ? (k % (n + 1)) / n : 0)) * Math.PI) / 2;
+      // Top right, bottom right, bottom left, top left.
+      return [
+        x + (corner < 2 ? 1 : -1) * (a - q) - q * Math.sin(turn),
+        y + (corner % 3 ? -1 : 1) * (b - q) + q * Math.cos(turn),
+      ] as const;
+    });
+  }
+
+  /** Pushes an outline along a path, as cushions, rails and gunwales are made. With `round`, the path has no ends. `size` makes it larger or smaller on the way. */
+  sweep(
+    path: readonly V3[],
+    outline: Outline,
+    paint: Paint | ((step: number, side: number) => Paint | null),
+    {
+      round = false,
+      size = () => 1,
+    }: { round?: boolean; size?: (t: number) => number } = {},
+  ) {
+    const n = path.length,
+      rows = path.map(([x, y, z], i) => {
+        const a = path[round ? (i + n - 1) % n : Math.max(0, i - 1)],
+          b = path[round ? (i + 1) % n : Math.min(n - 1, i + 1)],
+          long = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1,
+          rx = -(b[2] - a[2]) / long,
+          rz = (b[0] - a[0]) / long,
+          k = size(i / (n - 1));
+        return outline.map(
+          ([u, v]) => [x + rx * u * k, y + v * k, z + rz * u * k] as V3,
+        );
+      });
+    if (round) rows.push(rows[0]);
+    this.skin(rows, paint, true);
+    if (round) return this;
+    const end = (step: number) =>
+      typeof paint === "function" ? (paint(step, 0) ?? 0) : paint;
+    return this.fan([...rows[0]].reverse(), end(0)).fan(
+      rows[n - 1],
+      end(n - 2),
+    );
   }
 
   /** A pipe along points, for rails, masts, posts and ropes. */
@@ -438,6 +626,21 @@ export class Shape {
     sides = 6,
     caps = true,
   ) {
+    if (this.detail <= DETAIL.small) {
+      const thick = 2 * (typeof radius === "number" ? radius : radius(0.5));
+      let long = 0;
+      for (let i = 1; i < points.length; i++)
+        long += Math.hypot(...points[i].map((v, k) => v - points[i - 1][k]));
+      if (!this.shows(long, thick)) return this;
+      sides = 3;
+      caps &&= thick > this.least;
+      const most = this.pick(3, 5, 0, 0);
+      if (points.length > most)
+        points = Array.from(
+          { length: most },
+          (_, i) => points[Math.round((i / (most - 1)) * (points.length - 1))],
+        );
+    } else if (this.detail === DETAIL.near) sides = Math.max(sides, 8);
     if (
       points.length === 2 &&
       typeof radius === "number" &&
@@ -568,10 +771,11 @@ export class Shape {
     );
   }
 
+  /** `paint` can choose a color for each height, from 0 at the bottom to 1 at the top. */
   ball(
     center: V3,
     radius: number | V3,
-    paint: Paint,
+    paint: Paint | ((height: number) => Paint),
     around = 10,
     high = 6,
     from = 0,
@@ -579,6 +783,15 @@ export class Shape {
   ) {
     const [rx, ry, rz] =
       typeof radius === "number" ? [radius, radius, radius] : radius;
+    if (this.detail <= DETAIL.small) {
+      const [thick, long] = [rx, ry, rz].sort((a, b) => a - b).slice(1);
+      if (!this.shows(2 * long, 2 * thick)) return this;
+      around = Math.min(around, this.pick(4, 6, 0, 0));
+      high = Math.min(high, this.pick(2, 3, 0, 0));
+    } else if (this.detail === DETAIL.near) {
+      around = Math.round(around * 1.6);
+      high = Math.round(high * 1.6);
+    }
     const rows: V3[][] = [];
     for (let i = 0; i <= high; i++) {
       const a = lerp(to, from, i / high);
@@ -593,7 +806,11 @@ export class Shape {
         }),
       );
     }
-    return this.skin(rows, paint, true);
+    return this.skin(
+      rows,
+      typeof paint === "function" ? (row) => paint((row + 0.5) / high) : paint,
+      true,
+    );
   }
 
   /** Draw something moved, turned and scaled. Turns are in radians: yaw about y, pitch about x, roll about z. */

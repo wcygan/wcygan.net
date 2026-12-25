@@ -53,7 +53,7 @@ export const TREE: Layout = [
   36,
   true,
 ];
-/** A corner of what lies on the lake, or flies over it. `surface.ts` and `spray.ts` say what the numbers mean. */
+/** A corner of what lies on the lake. `surface.ts` says what the numbers mean. */
 export const AFLOAT: Layout = [
   [
     [0, 3, FLOAT, false, 0],
@@ -63,10 +63,13 @@ export const AFLOAT: Layout = [
   40,
   false,
 ];
-/** How many bytes a copy of something solid takes, a tree, and a corner of something afloat. */
+/** One drop of spray, as it was thrown. `spray.ts` says what the numbers mean. */
+export const DROP: Layout = [AFLOAT[0], AFLOAT[1], true];
+/** How many bytes a copy of something solid takes, a tree, a corner of something afloat, and a drop. */
 export const PLACED = PLACE[1],
   TREE_BYTES = TREE[1],
-  AFLOAT_BYTES = AFLOAT[1];
+  AFLOAT_BYTES = AFLOAT[1],
+  DROP_BYTES = DROP[1];
 
 /** Must match how `painter.ts` and `picture.ts` draw with them, or the browser has to prepare a shader again in the middle of the film. */
 export const USES: Record<ShaderName, Use> = {
@@ -77,6 +80,6 @@ export const USES: Record<ShaderName, Use> = {
   finish: { on: "canvas", layouts: [] },
   shadow: { on: "depth", layouts: [CORNER, PLACE] },
   glass: { on: "drawing", blend: true, layouts: [CORNER, PLACE] },
-  spray: { on: "drawing", blend: true, layouts: [AFLOAT] },
+  spray: { on: "drawing", blend: true, layouts: [DROP] },
   glow: { on: "flat", layouts: [] },
 };

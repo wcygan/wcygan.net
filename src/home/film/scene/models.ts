@@ -6,111 +6,156 @@ import {
   type lite as readLite,
   type Part,
 } from "../pack/boat";
-import * as shapes from "./boats";
-import type { Model, Seat } from "./boats";
-import { Shape, order, type Mesh, type V3 } from "./kit";
-import { figure } from "./people";
+import * as boats from "./boats";
+import { mailBoat } from "./mailboat";
+import type { Model as Drawn, Seat } from "./hull";
+import type { Model } from "./copies";
+import { DETAIL, DETAILS, Shape, order, type Mesh, type V3 } from "./kit";
+import { figure } from "./figure";
+import { shadeNooks } from "./nooks";
 import { dogShape } from "./shore";
+import * as sail from "./sail";
 import { fishShape, gullShape } from "./wild";
 
 /** A shape with places to sit. */
 export interface Made {
-  body: Mesh;
-  glass: Mesh | null;
+  /** One for each amount of DETAIL. Some may be missing. */
+  models: (Model | null)[];
   seats: Seat[];
   length: number;
 }
 
-const BOATS: Record<string, () => Model> = {
-  ski: shapes.skiBoat,
-  bowrider: () => shapes.bowrider(true),
-  open: () => shapes.bowrider(false),
-  woodie: shapes.woodie,
-  fishing: shapes.fishingBoat,
-  pontoon: shapes.pontoon,
-  jetski: shapes.jetSki,
-  kayak: () => shapes.paddled("kayak"),
-  canoe: () => shapes.paddled("canoe"),
-  paddleboard: shapes.paddleboard,
-  tube2: () => shapes.tube(2),
-  tube3: () => shapes.tube(3),
-  A: () => shapes.scow("A"),
-  E: () => shapes.scow("E"),
-  C: () => shapes.scow("C"),
-  sloop: shapes.sloop,
-  mail: shapes.mailBoat,
-  raft: shapes.swimRaft,
-  "harbor-0": shapes.coveredBoat,
-  "harbor-1": shapes.openBoat,
-  "harbor-2": shapes.plainPontoon,
+const BOATS: Record<string, (detail: number) => Drawn> = {
+  ski: boats.skiBoat,
+  bowrider: boats.bowrider,
+  open: (detail) => boats.bowrider(detail, false),
+  woodie: boats.woodie,
+  fishing: boats.fishingBoat,
+  pontoon: boats.pontoon,
+  jetski: boats.jetSki,
+  kayak: (detail) => boats.paddled(detail, "kayak"),
+  canoe: (detail) => boats.paddled(detail, "canoe"),
+  paddleboard: boats.paddleboard,
+  tube2: (detail) => boats.tube(detail, 2),
+  tube3: (detail) => boats.tube(detail, 3),
+  skier: boats.waterSki,
+  A: (detail) => sail.scow(detail, "A"),
+  E: (detail) => sail.scow(detail, "E"),
+  C: (detail) => sail.scow(detail, "C"),
+  sloop: sail.sloop,
+  sail: (detail) => sail.sloop(detail, true),
+  mail: mailBoat,
+  raft: boats.swimRaft,
+  "harbor-0": boats.coveredBoat,
+  "harbor-1": boats.openBoat,
 };
-const letters = () =>
-  new Shape()
-    .box([0, 0, 0], [0.26, 0.17, 0.05], 0xf5f1e4)
-    .box([0.03, 0.02, -0.03], [0.24, 0.16, 0.02], 0xc9b48c);
 /** The rest is varnish and paint too. */
-const THINGS: Record<string, () => Shape> = {
-  mark: () => shapes.buoy("mark"),
-  nowake: () => shapes.buoy("nowake"),
-  mooring: () => shapes.buoy("mooring"),
+const THINGS: Record<string, (detail: number) => Shape> = {
+  mark: (detail) => boats.buoy(detail, "mark"),
+  nowake: (detail) => boats.buoy(detail, "nowake"),
+  mooring: (detail) => boats.buoy(detail, "mooring"),
   dog: dogShape,
-  letters,
-  "oar-kayak": () => shapes.paddle("kayak").body,
-  "oar-canoe": () => shapes.paddle("canoe").body,
-  "oar-board": () => shapes.paddle("board").body,
-  ring: () => shapes.ring(),
-  flamingo: shapes.flamingo,
-  lounger: shapes.lounger,
-  mat: shapes.mat,
+  "oar-kayak": (detail) => boats.paddle(detail, "kayak").body,
+  "oar-canoe": (detail) => boats.paddle(detail, "canoe").body,
+  "oar-board": (detail) => boats.paddle(detail, "board").body,
+  ring: (detail) => boats.ring(detail),
+  flamingo: boats.flamingo,
+  lounger: boats.lounger,
+  mat: boats.mat,
 };
-/** A pole one metre long and one thick to each side, to be stretched to the size of a boom. */
-const spar = () =>
-  new Shape().tube(
-    [
-      [0, 0, -0.5],
-      [0, 0, 0.5],
-    ],
-    1,
-    0x4a5257,
-    6,
-  );
-const board = () =>
-  new Shape().quad(
-    [-1.7, -0.235, 0],
-    [1.7, -0.235, 0],
-    [1.7, 0.235, 0],
-    [-1.7, 0.235, 0],
-    0xffffff,
-    [0, 0, 1, 0, 1, 1, 0, 1],
-  );
+/** These are so simple that they look the same from everywhere. */
+const SIMPLE: Record<string, () => Mesh> = {
+  letters: () =>
+    new Shape()
+      .box([0, 0, 0], [0.26, 0.17, 0.05], 0xf5f1e4)
+      .box([0.03, 0.02, -0.03], [0.24, 0.16, 0.02], 0xc9b48c)
+      .mesh(MADE.gloss),
+  /** A pole one metre long and one thick to each side, to be stretched to the size of a boom. */
+  spar: () =>
+    new Shape()
+      .tube(
+        [
+          [0, 0, -0.5],
+          [0, 0, 0.5],
+        ],
+        1,
+        0x4a5257,
+        6,
+      )
+      .mesh(),
+  board: () =>
+    new Shape()
+      .quad(
+        [-1.7, -0.235, 0],
+        [1.7, -0.235, 0],
+        [1.7, 0.235, 0],
+        [-1.7, 0.235, 0],
+        0xffffff,
+        [0, 0, 1, 0, 1, 1, 0, 1],
+      )
+      .mesh(MADE.sign),
+  fish: () => fishShape().mesh(),
+  gull: () => gullShape().mesh(MADE.gull),
+};
 
 export interface Models {
   made: Record<string, Made>;
-  people: [near: Mesh, far: Mesh];
+  /** One for each amount of DETAIL. */
+  people: Mesh[];
+}
+/** The same shapes with more detail. */
+export interface Details {
+  models: Record<string, (Model | null)[]>;
+  /** The amount of DETAIL of each, and the figure itself. */
+  people: [detail: number, figure: Mesh][];
 }
 
-export function makeModels(): Models {
+/** Boats and things with some amounts of DETAIL. */
+function build(details: readonly number[]) {
   const made: Record<string, Made> = {},
-    plain = (name: string, body: Mesh) => {
-      made[name] = { body, glass: null, seats: [], length: 0 };
-    };
+    empty = () => Array.from({ length: DETAILS }, (): Model | null => null);
   for (const [name, make] of Object.entries(BOATS)) {
-    const { body, glass, seats, length } = make();
-    made[name] = {
-      body: body.mesh(MADE.gloss),
-      glass: glass.triangles ? glass.mesh(MADE.glass) : null,
-      seats,
-      length,
-    };
+    const models = empty();
+    for (const detail of details) {
+      const { body, glass, seats, length } = make(detail);
+      models[detail] = {
+        body: body.mesh(MADE.gloss),
+        glass:
+          detail >= DETAIL.usual && glass.triangles
+            ? glass.mesh(MADE.glass)
+            : null,
+      };
+      made[name] = { models, seats, length };
+    }
+    const { [DETAIL.usual]: usual, [DETAIL.near]: near } = models;
+    if (usual && near) shadeNooks([usual.body, near.body], usual.body);
   }
-  for (const [name, make] of Object.entries(THINGS))
-    plain(name, make().mesh(MADE.gloss));
-  plain("spar", spar().mesh());
-  plain("board", board().mesh(MADE.sign));
-  plain("fish", fishShape().mesh());
-  plain("gull", gullShape().mesh(MADE.gull));
-  return { made, people: [figure(true), figure(false)] };
+  made["harbor-2"] = made.pontoon;
+  for (const [name, make] of Object.entries(THINGS)) {
+    const models = empty();
+    for (const detail of details)
+      models[detail] = { body: make(detail).mesh(MADE.gloss) };
+    made[name] = { models, seats: [], length: 0 };
+  }
+  return made;
 }
+
+/** All that the first picture needs, where everything is far away. */
+export function makeModels(): Models {
+  const made = build([DETAIL.far, DETAIL.small]);
+  for (const [name, make] of Object.entries(SIMPLE))
+    made[name] = { models: [{ body: make() }], seats: [], length: 0 };
+  return { made, people: [figure(DETAIL.far), figure(DETAIL.small)] };
+}
+/** The same up close. */
+export const makeDetails = (): Details => ({
+  models: Object.fromEntries(
+    Object.entries(build([DETAIL.usual, DETAIL.near])).map(
+      ([name, { models }]) => [name, models],
+    ),
+  ),
+  people: [DETAIL.usual, DETAIL.near].map((detail) => [detail, figure(detail)]),
+});
 
 /** The photo-based Baja from afar: a much simpler copy of it all. It comes quickly, and with it where two parts turn. */
 export interface Lite {

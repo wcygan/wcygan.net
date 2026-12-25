@@ -3,10 +3,91 @@ import { SUN } from "../draw/sun";
 import { View } from "../draw/view";
 import { Camera, Vector3 } from "./math";
 
+/** Anything that moves on the lake. */
+interface Mover {
+  x: number;
+  z: number;
+  /** The way ahead, and how many metres it goes in a second. */
+  fx: number;
+  fz: number;
+  speed: number;
+  length: number;
+}
+/** The last picture of what the lake mirrors serves again while nothing in it has moved by more than this many of its pixels, and while the camera looks at nearly the same part of the world. */
+const NEWS = 2,
+  TURNED = Math.cos(0.006);
+
 /** Sees the scene from below the lake. */
 export class Mirror {
   readonly view = new View();
+  /** Where the boat is that the camera follows, and how far it has come since the last picture. */
+  readonly follow = [0, 0, 0, 0];
   private readonly eye = new Camera();
+  /** The camera and that boat when the last picture was taken, and how many times it has served again. */
+  private readonly from = new Vector3(1e9, 0, 0);
+  private readonly way = new Vector3();
+  private lead: Mover | null = null;
+  private x = 0;
+  private z = 0;
+  private again = 0;
+
+  /**
+   * Whether to take a new picture now. If not, the last one serves once more: the lake knows how the camera and the boat that it follows have moved since then.
+   * `seconds` of the film went by since the last call, and a metre takes `scale` pixels one metre away.
+   */
+  renew(
+    camera: Camera,
+    lead: Mover,
+    all: readonly Mover[],
+    seconds: number,
+    scale: number,
+    force: boolean,
+  ) {
+    const { from, way, follow } = this,
+      { position: at, ahead } = camera;
+    follow[0] = lead.x;
+    follow[1] = lead.z;
+    if (
+      force ||
+      this.again ||
+      lead !== this.lead ||
+      lead.length > 14 || // the lake only knows about the middle of it
+      ahead.dot(way) < TURNED ||
+      from.distanceTo(at) > Math.max(1, 0.04 * at.y) || // seen from high above, all that the lake mirrors is far away
+      this.stirs(at, lead, all, seconds * scale)
+    ) {
+      from.copy(at);
+      way.copy(ahead);
+      this.lead = lead;
+      this.x = lead.x;
+      this.z = lead.z;
+      this.again = follow[2] = follow[3] = 0;
+      return true;
+    }
+    this.again++;
+    follow[2] = lead.x - this.x;
+    follow[3] = lead.z - this.z;
+    return false;
+  }
+
+  /** Whether any other boat in sight has moved so much that it would show. */
+  private stirs(
+    at: Vector3,
+    lead: Mover,
+    all: readonly Mover[],
+    scale: number,
+  ) {
+    for (const c of all) {
+      if (c === lead || c.speed < 1) continue;
+      const far = (c.speed * scale) / NEWS;
+      if (
+        (c.x - at.x) ** 2 + (c.z - at.z) ** 2 + at.y ** 2 < far * far &&
+        this.view.sees(c.x, 1, c.z, c.length / 2 + 2)
+      )
+        return true;
+    }
+    return false;
+  }
 
   look({ position: at, yaw, pitch, fov, aspect, near }: Camera) {
     const { eye, view } = this;

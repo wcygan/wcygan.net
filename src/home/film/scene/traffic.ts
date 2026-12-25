@@ -6,9 +6,12 @@ import { clamp, lerp, mulberry, smooth } from "./kit";
 import type { Opening } from "../openings";
 import type { LandInfo } from "../pack/land";
 import {
+  DRIFTERS,
   MAIL_STOPS,
+  MOORINGS,
   PARTIES,
   type MailStop,
+  type P,
   type Party,
   type Waters,
 } from "./places";
@@ -29,9 +32,11 @@ export type Kind =
   | "paddleboard"
   | "tube2"
   | "tube3"
+  | "skier"
   | "A"
   | "E"
   | "C"
+  | "sail"
   | "sloop";
 type Gust = (x: number, z: number) => number;
 
@@ -45,49 +50,52 @@ export class Route {
 
   constructor(points: [number, number][]) {
     const n = points.length,
-      xs: number[] = [],
-      zs: number[] = [],
-      sum: number[] = [];
-    let total = 0;
+      many: number[] = [],
+      root = (i: number, j: number) =>
+        Math.sqrt(
+          Math.max(
+            1,
+            Math.hypot(
+              points[j % n][0] - points[i % n][0],
+              points[j % n][1] - points[i % n][1],
+            ),
+          ),
+        );
+    // Half a metre between two samples is as good as nothing between them.
+    for (let i = 0; i < n; i++)
+      many.push(clamp(Math.ceil(2 * root(i, i + 1) ** 2), 8, 200));
+    const all = many.reduce((a, b) => a + b),
+      xs = new Float64Array(all + 1),
+      zs = new Float64Array(all + 1),
+      sum = new Float64Array(all + 1);
+    let k = 0;
     for (let i = 0; i < n; i++) {
-      const [a, b, c, d] = [-1, 0, 1, 2].map((k) => points[(i + k + n) % n]);
-      const k = 0.5,
-        t01 = Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]) ** k),
-        t12 = Math.max(1, Math.hypot(c[0] - b[0], c[1] - b[1]) ** k),
-        t23 = Math.max(1, Math.hypot(d[0] - c[0], d[1] - c[1]) ** k);
-      for (let j = 0; j < 200; j++) {
-        const t = j / 200,
-          p = [0, 1].map((e) => {
-            const m1 =
-                c[e] -
-                b[e] +
-                t12 * ((b[e] - a[e]) / t01 - (c[e] - a[e]) / (t01 + t12)),
-              m2 =
-                c[e] -
-                b[e] +
-                t12 * ((d[e] - c[e]) / t23 - (d[e] - b[e]) / (t12 + t23));
-            return (
-              (2 * (b[e] - c[e]) + m1 + m2) * t ** 3 +
-              (-3 * (b[e] - c[e]) - 2 * m1 - m2) * t * t +
-              m1 * t +
-              b[e]
-            );
-          });
-        if (xs.length)
-          total += Math.hypot(
-            p[0] - xs[xs.length - 1],
-            p[1] - zs[zs.length - 1],
-          );
-        xs.push(p[0]);
-        zs.push(p[1]);
-        sum.push(total);
+      const [a, b, c, d] = [i + n - 1, i, i + 1, i + 2].map(
+          (j) => points[j % n],
+        ),
+        t01 = root(i + n - 1, i),
+        t12 = root(i, i + 1),
+        t23 = root(i + 1, i + 2);
+      for (const e of [0, 1]) {
+        const out = e ? zs : xs,
+          go = c[e] - b[e],
+          m1 = go + t12 * ((b[e] - a[e]) / t01 - (c[e] - a[e]) / (t01 + t12)),
+          m2 = go + t12 * ((d[e] - c[e]) / t23 - (d[e] - b[e]) / (t12 + t23));
+        for (let j = 0; j < many[i]; j++) {
+          const t = j / many[i];
+          out[k + j] =
+            (((m1 + m2 - 2 * go) * t + 3 * go - 2 * m1 - m2) * t + m1) * t +
+            b[e];
+        }
       }
+      k += many[i];
     }
     // Back to the start, then one place per metre, evenly spaced, so a boat at a steady speed really moves steadily.
-    total += Math.hypot(xs[0] - xs[xs.length - 1], zs[0] - zs[zs.length - 1]);
-    xs.push(xs[0]);
-    zs.push(zs[0]);
-    sum.push(total);
+    xs[all] = xs[0];
+    zs[all] = zs[0];
+    for (let i = 1; i <= all; i++)
+      sum[i] = sum[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+    const total = sum[all];
     this.length = Math.round(total);
     this.x = new Float32Array(this.length);
     this.z = new Float32Array(this.length);
@@ -140,7 +148,7 @@ export class Route {
   }
 }
 
-/** A lap with straight sides and round ends. `turn` is 1 for counterclockwise, seen from above. */
+/** A lap with straight sides and round ends. `turn` is 1 for counterclockwise, seen from above, and `tilt` turns the whole lap that way, in radians. */
 export function oval(
   x: number,
   z: number,
@@ -149,20 +157,22 @@ export function oval(
   turn: 1 | -1 = 1,
   wobble = 0,
   seed = 1,
+  tilt = 0,
 ): Route {
   const random = mulberry(seed),
     points: [number, number][] = [],
     n = 12,
-    r = Math.min(halfLength, halfWidth);
+    r = Math.min(halfLength, halfWidth),
+    ct = Math.cos(tilt),
+    st = Math.sin(tilt);
   for (let i = 0; i < n; i++) {
     const a = ((i + 0.5) / n) * Math.PI * 2,
       c = Math.cos(a),
       s = Math.sin(a),
-      w = 1 + (random() - 0.5) * wobble;
-    points.push([
-      x + (Math.sign(c) * (halfLength - r) + c * r) * w,
-      z - turn * (Math.sign(s) * (halfWidth - r) + s * r) * w,
-    ]);
+      w = 1 + (random() - 0.5) * wobble,
+      u = (Math.sign(c) * (halfLength - r) + c * r) * w,
+      v = -turn * (Math.sign(s) * (halfWidth - r) + s * r) * w;
+    points.push([x + u * ct + v * st, z - u * st + v * ct]);
   }
   return new Route(points);
 }
@@ -188,6 +198,10 @@ export abstract class Craft {
   }
   /** Extra shove from the person watching: a click sets it to 1 and it fades. */
   cheer = 0;
+  /** True from each step until it has been put on the screen. */
+  moved = true;
+  /** Seconds since its last step. */
+  owed = 0;
   protected readonly beat: number;
 
   constructor(
@@ -249,7 +263,7 @@ export class Lapper extends Craft {
   cruise(s: number, t: number) {
     return this.o.speed * (this.o.pace?.(s, t) ?? 1);
   }
-  step(t: number, dt: number) {
+  step(t: number, dt: number, _gust?: Gust) {
     const { o, route } = this,
       want = this.cruise(this.s, t) * (1 + 0.18 * this.cheer);
     this.speed += clamp(want - this.speed, -1.6 * dt, 2.2 * dt);
@@ -271,6 +285,9 @@ export class Lapper extends Craft {
     this.y += 0.12 * plane * clamp(this.length / 7, 0.4, 1);
   }
 }
+
+/** Straight across the breeze, for the laps of boats under sail. */
+const ABEAM = WIND_FROM - (140 * Math.PI) / 180;
 
 /** Seconds that boats can see into the future. */
 const SOON = 75;
@@ -342,8 +359,8 @@ export class Moored extends Craft {
     kind: Kind,
     length: number,
     beam: number,
-    private readonly at: [number, number],
-    private readonly heading: number | null = null,
+    private readonly at: P,
+    private readonly heading?: number,
     color?: number,
   ) {
     super(id, kind, length, beam, color);
@@ -351,7 +368,7 @@ export class Moored extends Craft {
   }
   step(t: number, _dt: number, gust: Gust) {
     const g = gust(this.x, this.z),
-      free = this.heading === null,
+      free = this.heading === undefined,
       swing =
         0.14 * Math.sin(t * 0.13 + this.beat) +
         0.05 * Math.sin(t * 0.41 + this.beat * 2);
@@ -414,7 +431,11 @@ export class Swing {
   }
 }
 
-/** A tube on a rope: it trails straight behind, swings wide in turns and skips over the wake. */
+/** How hard someone on a ski cuts to the sides, in m/s², and how often: radians per second. */
+const CUT = 3.7,
+  SWAY = 0.75;
+
+/** Whoever hangs on a rope behind a boat trails straight behind it, swings wide in turns and skips over the wake. Someone on a ski also cuts from side to side. */
 export class Towed extends Craft {
   /** Speed east and south. Kept as a speed, not a last place, so uneven frames can't fling the tube. */
   private vx: number;
@@ -426,6 +447,8 @@ export class Towed extends Craft {
   private up = 0;
   /** True while in the air. */
   flying = false;
+  /** How hard the ski is pulled to starboard now, from -1 to 1. */
+  cut = 0;
   constructor(
     id: string,
     kind: Kind,
@@ -433,7 +456,7 @@ export class Towed extends Craft {
     readonly rope: number,
     color?: number,
   ) {
-    super(id, kind, 1.9, 2, color);
+    super(id, kind, 1.9, kind === "skier" ? 0.6 : 2, color);
     this.x = boat.x - boat.fx * rope;
     this.z = boat.z - boat.fz * rope;
     this.vx = boat.fx * boat.speed;
@@ -445,17 +468,23 @@ export class Towed extends Craft {
     if (dt <= 0) return;
     // Many small steps of the same size, whatever the frame rate, so the tube swings the same way on every screen.
     const { boat: b, hx: ox, hz: oz, rope } = this,
+      ski = this.kind === "skier",
       hx = (this.hx = b.x - b.fx * b.length * 0.45),
       hz = (this.hz = b.z - b.fz * b.length * 0.45),
       n = Math.max(1, Math.round(dt * 240)),
       h = dt / n,
-      grip = Math.exp(-h * (this.up > 0.05 ? 0.15 : 0.55));
+      grip = Math.exp(-h * (this.up > 0.05 && !ski ? 0.15 : 0.55));
     let { x, z, vx, vz } = this;
     for (let i = 1; i <= n; i++) {
       const px = lerp(ox, hx, i / n),
         pz = lerp(oz, hz, i / n),
         x0 = x,
         z0 = z;
+      if (ski) {
+        const pull = CUT * h * Math.sin((t - dt + i * h) * SWAY + this.beat);
+        vx -= b.fz * pull;
+        vz += b.fx * pull;
+      }
       x += vx * grip * h;
       z += vz * grip * h;
       const dx = x - px,
@@ -479,6 +508,16 @@ export class Towed extends Craft {
     this.x = x;
     this.z = z;
     this.speed = Math.hypot(this.vx, this.vz);
+    if (ski) {
+      this.cut = Math.sin(t * SWAY + this.beat);
+      this.yaw +=
+        wrap(Math.atan2(-vx, -vz) - this.yaw) * (1 - Math.exp(-dt * 8));
+      this.y = 0.03 + 0.03 * Math.sin(t * 7.3 + x * 0.5);
+      this.pitch = 0.05 + 0.02 * Math.sin(t * 5.1);
+      this.roll = -0.6 * this.cut;
+      this.cheer *= Math.exp(-dt);
+      return;
+    }
     this.yaw +=
       wrap(Math.atan2(x - hx, z - hz) - this.yaw) * (1 - Math.exp(-dt * 6));
     // Sideways place behind the boat: the wake's two crests are where it jumps.
@@ -510,13 +549,14 @@ export class Towed extends Craft {
   }
 }
 
-/** A windward-leeward course, in metres along the wind from the leeward mark. */
+/** A windward-leeward course, in metres along the wind from the leeward mark. `wide` is how far to the sides its boats go, as a share of the usual. */
 export class Course {
   readonly ux = Math.sin(WIND_FROM);
   readonly uz = -Math.cos(WIND_FROM);
   constructor(
     readonly lee: [number, number],
     readonly length: number,
+    readonly wide = 1,
   ) {}
   place(along: number, across: number): [number, number] {
     return [
@@ -532,19 +572,74 @@ export class Course {
 const UP = (43 * Math.PI) / 180,
   DOWN = (36 * Math.PI) / 180;
 
+/** What a boat does with its sails and its crew. */
+export interface Sailing extends Craft {
+  /** Boom angle: positive is out to starboard. */
+  boom: number;
+  /** Spinnaker, 0 stowed to 1 flying. */
+  kite: number;
+  /** Side the crew sits on, -1 port to 1 starboard. */
+  crew: number;
+  /** Sails shake while the bow passes through the wind. */
+  shake: number;
+}
+/** How far the wind is from the bow on some heading, the side the sails lie on then, -1 for port and 1 for starboard, and where the boom belongs. */
+const open = (yaw: number) => Math.abs(wrap(WIND_FROM + yaw)),
+  leeward = (yaw: number) => (wrap(WIND_FROM + yaw) > 0 ? -1 : 1),
+  sheeted = (yaw: number) =>
+    (leeward(yaw) * clamp((open(yaw) * 57.3 - 34) * 0.66 + 5, 3, 76)) / 57.3;
+
+/** A small cruiser out for an evening sail: back and forth across the breeze, so it never has to beat against it. */
+export class Sailer extends Lapper implements Sailing {
+  boom = 0;
+  readonly kite = 0;
+  crew = 0;
+  shake = 0;
+  private heel = 0;
+  constructor(id: string, route: Route, start: number, color?: number) {
+    super(
+      id,
+      "sail",
+      ...SIZE.sail!,
+      route,
+      {
+        speed: 2.7,
+        start,
+        // It slows down while its bow passes through the wind.
+        pace: (s) => lerp(0.5, 1, smooth(0.4, 1.2, open(route.yaw(s)))),
+      },
+      color,
+    );
+    this.boom = sheeted(this.yaw);
+  }
+  step(t: number, dt: number, gust: Gust) {
+    super.step(t, dt);
+    const puff = gust(this.x, this.z),
+      chop = this.bob(t, 0.8),
+      away = open(this.yaw),
+      lee = leeward(this.yaw),
+      heel =
+        -lee *
+        ((0.15 + puff * 0.2) * smooth(0.45, 1.1, away) +
+          0.02 * Math.sin(t * 0.7 + this.beat));
+    this.boom += (sheeted(this.yaw) - this.boom) * (1 - Math.exp(-dt * 1.8));
+    this.shake +=
+      ((away < 0.52 ? 1 : 0) - this.shake) * (1 - Math.exp(-dt * 4));
+    this.heel += (heel - this.heel) * (1 - Math.exp(-dt * 1.2));
+    this.roll = this.heel + chop.roll * 0.4;
+    this.pitch = chop.pitch;
+  }
+}
+
 /** A scow racing up to one mark and back down to the other. */
-export class Racer extends Craft {
+export class Racer extends Craft implements Sailing {
   along: number;
   across: number;
   up: boolean;
   side: 1 | -1;
-  /** Boom angle: positive is out to starboard. */
   boom = 0;
-  /** Spinnaker, 0 stowed to 1 flying. */
   kite = 0;
-  /** Side the crew sits on, -1 port to 1 starboard. */
   crew = 1;
-  /** Sails shake while the bow passes through the wind. */
   shake = 0;
   private since = 9;
   private heel = 0;
@@ -566,22 +661,39 @@ export class Racer extends Craft {
     super(id, kind, length, beam);
     const random = mulberry(seed * 97 + 5);
     this.pace = 0.95 + random() * 0.1;
-    this.lane = 38 + random() * 34;
+    this.lane = (38 + random() * 34) * course.wide;
     this.up = random() < 0.55;
     this.side = random() < 0.5 ? 1 : -1;
     this.along = course.length * (0.12 + 0.76 * random());
-    this.across = (random() - 0.5) * 60;
+    this.across = (random() - 0.5) * 60 * course.wide;
     [this.x, this.z] = course.place(this.along, this.across);
     this.yaw = this.want();
     this.kite = this.up || !hasKite ? 0 : 1;
     this.crew = this.up ? -this.side : 0;
   }
 
-  /** Heading for this leg and tack. Azimuths grow clockwise and yaw grows the other way. */
-  private want() {
-    return -(this.up
-      ? WIND_FROM + this.side * UP
-      : WIND_FROM + Math.PI - this.side * DOWN);
+  /** Heading for a leg and tack. Azimuths grow clockwise and yaw grows the other way. */
+  private want(up = this.up, side = this.side) {
+    return -(up ? WIND_FROM + side * UP : WIND_FROM + Math.PI - side * DOWN);
+  }
+
+  /** Whether nobody would be in the way in the next seconds after turning to another leg or tack. */
+  private clear(others: Racer[], up: boolean, side: 1 | -1) {
+    const yaw = this.want(up, side),
+      vx = -Math.sin(yaw) * this.speed,
+      vz = -Math.cos(yaw) * this.speed;
+    return others.every((o) => {
+      if (o === this) return true;
+      const dx = this.x - o.x,
+        dz = this.z - o.z,
+        ux = vx - o.fx * o.speed,
+        uz = vz - o.fz * o.speed,
+        soon = clamp(-(dx * ux + dz * uz) / (ux * ux + uz * uz + 0.01), 0, 7);
+      return (
+        Math.hypot(dx + ux * soon, dz + uz * soon) >
+        (this.length + o.length) * 0.5 + 2.5
+      );
+    });
   }
 
   step(t: number, dt: number, gust: Gust, others: Racer[] = []) {
@@ -594,15 +706,18 @@ export class Racer extends Craft {
       reachable = left * Math.tan(this.up ? UP : DOWN),
       goal = this.up ? 5 : -5;
     if (this.since > 4) {
-      const out = (this.across - goal) * this.side;
-      if (left < 0) {
-        this.up = !this.up;
-        this.side = this.up ? 1 : -1;
-        this.since = 0;
-      } else if (out > Math.max(reachable, 3) || out > this.lane + 24) {
-        this.side = -this.side as 1 | -1;
-        this.since = 0;
-      }
+      const out =
+          (this.across - goal) * this.side -
+          Math.min(Math.max(reachable, 3), this.lane + 24 * c.wide),
+        /** Turn as soon as there is room for it, and in any case some metres later. */
+        turn = (over: number, up: boolean, side: 1 | -1) => {
+          if (over < 0 || (over < 22 && !this.clear(others, up, side))) return;
+          this.up = up;
+          this.side = side;
+          this.since = 0;
+        };
+      if (left < 0) turn(-left, !this.up, this.up ? -1 : 1);
+      else turn(out, this.up, -this.side as 1 | -1);
     }
     const off = wrap(this.want() - this.yaw);
     this.yaw +=
@@ -628,19 +743,28 @@ export class Racer extends Craft {
       const vx = this.fx * this.speed - o.fx * o.speed,
         vz = this.fz * this.speed - o.fz * o.speed,
         soon = clamp(-(dx * vx + dz * vz) / (vx * vx + vz * vz + 0.01), 0, 9);
+      const room = (this.length + o.length) * 0.5 + 5,
+        near = Math.hypot(dx, dz);
       let cx = dx + vx * soon,
         cz = dz + vz * soon,
-        d = Math.hypot(cx, cz);
-      const room = (this.length + o.length) * 0.5 + 5;
-      if (d > room) continue;
+        d = Math.hypot(cx, cz),
+        push = (1 - d / room) * (1.15 - soon / 9);
       if (d < 0.5) {
-        cx = -vz * (this.id < o.id ? 1 : -1);
-        cz = vx * (this.id < o.id ? 1 : -1);
+        // Straight at each other: the other one sees the opposite speed, so it goes to the other side by itself.
+        cx = -vz;
+        cz = vx;
         d = Math.hypot(cx, cz) || 1;
       }
-      const push = (1 - Math.min(d, room) / room) * (1.15 - soon / 9) * 4.2;
-      sx += (cx / d) * push;
-      sz += (cz / d) * push;
+      // Or they are too close already, as when one creeps up on the other from behind.
+      if (1 - near / room > push) {
+        push = 1 - near / room;
+        cx = dx;
+        cz = dz;
+        d = near || 1;
+      }
+      if (push <= 0) continue;
+      sx += (cx / d) * push * 4.2;
+      sz += (cz / d) * push * 4.2;
     }
     const size = Math.hypot(sx, sz),
       cap = Math.min(1, 2.6 / (size || 1));
@@ -652,19 +776,16 @@ export class Racer extends Craft {
       rz = z - c.lee[1];
     this.along = rx * c.ux + rz * c.uz;
     this.across = -rx * c.uz + rz * c.ux;
-    // Wind over the boat: positive when it comes over the starboard side.
-    const angle = wrap(WIND_FROM + this.yaw),
-      lee = angle > 0 ? -1 : 1,
-      open = Math.abs(angle);
-    const boom = (lee * clamp((open * 57.3 - 34) * 0.66 + 5, 3, 76)) / 57.3;
-    this.boom += (boom - this.boom) * (1 - Math.exp(-dt * 2.6));
+    const away = open(this.yaw),
+      lee = leeward(this.yaw);
+    this.boom += (sheeted(this.yaw) - this.boom) * (1 - Math.exp(-dt * 2.6));
     this.shake +=
-      ((open < 0.52 ? 1 : 0) - this.shake) * (1 - Math.exp(-dt * 5));
+      ((away < 0.52 ? 1 : 0) - this.shake) * (1 - Math.exp(-dt * 5));
     const fly =
       this.hasKite &&
       !this.up &&
       this.since > 1.2 &&
-      open > 1.9 &&
+      away > 1.9 &&
       this.along > 16;
     this.kite = clamp(this.kite + (fly ? 0.45 : -0.7) * dt);
     const chop = this.bob(t, 0.8),
@@ -754,6 +875,8 @@ export interface Fleet {
   laps: Lapper[];
   tubes: Towed[];
   racers: Racer[];
+  /** Everyone with sails up, the racers too. */
+  sails: Sailing[];
   moored: Moored[];
   parties: Swing[];
   rafted: Rafted[];
@@ -761,7 +884,8 @@ export interface Fleet {
   /** Where along its route the mail boat is beside each pier. */
   stops: number[];
   all: Craft[];
-  step(t: number, dt: number, gust: Gust): void;
+  /** With `keen`, every boat for which it is false moves only about twenty times a second. */
+  step(t: number, dt: number, gust: Gust, keen?: (c: Craft) => boolean): void;
   /** Send the Baja on a way of its own from here. Until then every fleet made with the same number does the same. */
   depart(t: number, seed: number): void;
   /** Height that clears every boat near a place, except the Baja, now or in some seconds. */
@@ -774,20 +898,30 @@ const SIZE: Partial<Record<Kind, [length: number, beam: number]>> = {
   woodie: [7.4, 2.2],
   pontoon: [7.6, 2.6],
   fishing: [5.1, 1.95],
+  kayak: [4.2, 0.66],
+  paddleboard: [3.3, 0.8],
+  canoe: [5, 0.9],
+  sail: [7.6, 2.5],
   sloop: [7.6, 2.5],
 };
 
-/** Metres from the water to the top, where that is more than a person sitting. */
 /** Heights in metres of the boats that stand tall. */
 export const TALL: Partial<Record<Kind, number>> = {
   mail: 8,
   A: 13.5,
   E: 10.5,
   C: 8.5,
+  sail: 10.5,
   sloop: 10.5,
   pontoon: 3.2,
   ski: 3,
 };
+
+/** Eight seconds happen before anyone looks, so that every boat already has a wake behind it. These are the steps, in seconds. The film begins at 0. */
+export const HEAD_START: readonly number[] = Array.from(
+  { length: 100 },
+  (_, i) => (i < 60 ? 1 / 10 : 1 / 20),
+);
 
 /** Seconds of the opening that are worked out ahead. */
 const ENTRY = 14;
@@ -884,6 +1018,12 @@ function enter(
   return { mail, starts: starts.sort((a, b) => a.near - b.near) };
 }
 
+const pairs = (list: ArrayLike<number>) =>
+  Array.from(
+    { length: list.length / 2 },
+    (_, i): P => [list[2 * i], list[2 * i + 1]],
+  );
+
 /** Sets out all the boats around the bay. The same number gives the same boats in the same places. */
 export function makeFleet(
   land: LandInfo,
@@ -935,128 +1075,224 @@ export function makeFleet(
       color,
     );
   };
+  /** Slow boats with a paddle keep the places that they are given. */
+  const paddler = (
+    id: string,
+    kind: "kayak" | "canoe" | "paddleboard",
+    route: Route,
+    start: number,
+    color: number,
+  ) =>
+    lap(
+      id,
+      kind,
+      route,
+      {
+        speed: { kayak: 1.25, canoe: 1.2, paddleboard: 0.9 }[kind],
+        start,
+        bank: 0,
+      },
+      color,
+    );
+  const tubing = { speed: 8.8, lift: 3.6, bank: 0.55 },
+    playing = { speed: 12.5, lift: 4, bank: 1 };
   const ski = lap(
       "ski",
       "ski",
       oval(415, 95, 92, 44, -1, 0, 2),
-      { speed: 8.6, lift: 3.6, bank: 0.55 },
+      { ...tubing, speed: 8.6 },
       0x1f5fa8,
     ),
     family = lap(
       "family",
       "bowrider",
       oval(60, 165, 90, 44, 1, 0, 6),
-      { speed: 8.8, lift: 3.6, bank: 0.55 },
+      tubing,
       0xc8343a,
     );
   const jets = oval(545, 215, 38, 62, 1, 0.2, 11),
     kayaks = oval(348, -508, 32, 8, 1, 0, 3),
-    boards = oval(334, -481, 13, 5, 1, 0, 3);
-  const rest = [
-    lap("woodie", "woodie", oval(-85, 322, 40, 118, -1, 0.02, 8), {
+    boards = oval(334, -481, 13, 5, 1, 0, 3),
+    woodie = lap("woodie", "woodie", oval(-85, 322, 40, 118, -1, 0.02, 8), {
       speed: 6.2,
       lift: 2.2,
       bank: 0.3,
     }),
-    lap(
+    pontoon = lap(
       "pontoon",
       "pontoon",
       oval(578, 40, 13, 98, 1, 0, 9),
       { speed: 3.2, lift: 0.6, bank: 0 },
       0x3b9c8f,
     ),
-    lap(
-      "jet-1",
-      "jetski",
-      jets,
-      { speed: 12.5, start: 0, lift: 4, bank: 1 },
+    jetSkis = [
+      lap("jet-1", "jetski", jets, { ...playing, start: 0 }, 0xf2b632),
+      lap("jet-2", "jetski", jets, { ...playing, start: 0.42 }, 0x24a3c9),
+    ],
+    paddlers = [
+      paddler("kayak-1", "kayak", kayaks, 0.2, 0xf26a1b),
+      paddler("kayak-2", "kayak", kayaks, 0.3, 0xffd23f),
+      paddler("paddle-1", "paddleboard", boards, 0.1, 0x23b5d3),
+      paddler("paddle-2", "paddleboard", boards, 0.55, 0xf08a7b),
+      paddler(
+        "canoe",
+        "canoe",
+        oval(-96, -474, 20, 6, -1, 0, 3),
+        0.5,
+        0x9c2f2a,
+      ),
+    ];
+  // More company for the Baja: a skier, a pontoon and two sloops cross the open water that it plays in, and the rest keep to its edges.
+  const jets2 = oval(414, 298, 44, 30, -1, 0.1, 5),
+    kayaks2 = oval(607, -118, 8, 24, 1, 0, 3),
+    boards2 = oval(506, -449, 16, 6, -1, 0, 3),
+    skier = lap(
+      "ski-2",
+      "ski",
+      oval(250, 285, 85, 27, 1, 0, 2),
+      { ...tubing, speed: 8.4 },
       0xf2b632,
     ),
-    lap(
-      "jet-2",
-      "jetski",
-      jets,
-      { speed: 12.5, start: 0.42, lift: 4, bank: 1 },
-      0x24a3c9,
+    cousins = lap(
+      "cousins",
+      "bowrider",
+      oval(545, 420, 38, 88, -1, 0, 6),
+      { ...tubing, speed: 8.4 },
+      0x23344f,
     ),
-    new Lapper(
-      "kayak-1",
-      "kayak",
-      4.2,
-      0.66,
-      kayaks,
-      { speed: 1.25, start: 0.2, bank: 0 },
-      0xf26a1b,
+    cruise = lap(
+      "cruise",
+      "pontoon",
+      oval(60, -150, 70, 34, 1, 0.15, 12),
+      { speed: 2.7, lift: 0.5, bank: 0 },
+      0xc8343a,
     ),
-    new Lapper(
-      "kayak-2",
-      "kayak",
-      4.2,
-      0.66,
-      kayaks,
-      { speed: 1.25, start: 0.3, bank: 0 },
-      0xffd23f,
+    launch = lap("launch", "woodie", oval(-80, 72, 9, 82, -1, 0, 8), {
+      speed: 3.6,
+      lift: 1.2,
+      bank: 0.2,
+    }),
+    runabout = lap(
+      "runabout",
+      "bowrider",
+      oval(-235, 640, 30, 100, 1, 0.1, 4),
+      { speed: 9, lift: 3.4, bank: 0.7 },
+      0xf7f4ea,
     ),
-    new Lapper(
-      "paddle-1",
+    sailers = (
+      [
+        [237, -150, 95, 15, 0xf7f4ea],
+        [214, 40, 52, 14, 0x23344f],
+        [-150, 582, 54, 15, 0x7a2a30],
+        [562, 596, 62, 15, 0x2f5f55],
+      ] as const
+    ).map(
+      ([x, z, half, wide, color], i) =>
+        new Sailer(
+          `sail-${i + 1}`,
+          oval(x, z, half, wide, i % 2 ? 1 : -1, 0, 3, ABEAM),
+          random(),
+          color,
+        ),
+    );
+  /** What the Baja has to look out for, besides the mail boat, and how far to stay away. */
+  const wary: [boat: Lapper, reach: number, behind?: number][] = [
+    ...[ski, family, skier].flatMap((b): [Lapper, number, number?][] => [
+      [b, 46],
+      [b, 56, 20],
+    ]),
+    ...[
+      woodie,
+      pontoon,
+      ...jetSkis,
+      cruise,
+      launch,
+      ...sailers.slice(0, 2),
+    ].map((b): [Lapper, number] => [b, 38]),
+  ];
+  const rest = [
+    woodie,
+    pontoon,
+    ...jetSkis,
+    ...paddlers,
+    skier,
+    cousins,
+    cruise,
+    launch,
+    runabout,
+    lap("jet-3", "jetski", jets2, { ...playing, start: 0 }, 0xe4573d),
+    lap("jet-4", "jetski", jets2, { ...playing, start: 0.45 }, 0xf7f4ea),
+    paddler("kayak-3", "kayak", kayaks2, 0.1, 0x3b9c8f),
+    paddler("kayak-4", "kayak", kayaks2, 0.27, 0xe4573d),
+    paddler("kayak-5", "kayak", oval(577, -305, 8, 22, 1, 0, 3), 0.5, 0x2f6fb3),
+    paddler("paddle-3", "paddleboard", boards2, 0.2, 0xffd23f),
+    paddler("paddle-4", "paddleboard", boards2, 0.5, 0xf7f4ea),
+    paddler(
+      "paddle-5",
       "paddleboard",
-      3.3,
-      0.8,
-      boards,
-      { speed: 0.9, start: 0.1, bank: 0 },
-      0x23b5d3,
+      oval(112, -506, 10, 5, 1, 0, 3),
+      0.3,
+      0x3b9c8f,
     ),
-    new Lapper(
-      "paddle-2",
-      "paddleboard",
-      3.3,
-      0.8,
-      boards,
-      { speed: 0.9, start: 0.55, bank: 0 },
-      0xf08a7b,
-    ),
-    new Lapper(
-      "canoe",
-      "canoe",
-      5,
-      0.9,
-      oval(-96, -474, 20, 6, -1, 0, 3),
-      { speed: 1.2, start: 0.5, bank: 0 },
-      0x9c2f2a,
-    ),
+    paddler("canoe-2", "canoe", oval(-184, 362, 5, 24, 1, 0, 3), 0, 0x2f5f55),
+    ...sailers,
   ];
   const tubes = [
     new Towed("tube-ski", "tube3", ski, 18, 0xe4573d),
     new Towed("tube-family", "tube2", family, 17, 0x2f8fd0),
+    new Towed("skier", "skier", skier, 20, 0xffd23f),
+    new Towed("tube-cousins", "tube2", cousins, 17, 0xf2b632),
   ];
-  // Two races: small boats nearer, big ones out where the bay opens into the lake.
+  // Four races: small boats nearer, big ones out where the bay opens into the lake.
   const inner = new Course([440, 420], 230),
-    outer = new Course([470, 690], 330);
-  const racer = (id: string, kind: "A" | "E" | "C", k: number, on: Course) => {
-    const [length, beam, up, down] = {
-      A: [11.58, 2.51, 7.6, 12.2],
-      E: [8.53, 2.06, 6.4, 10],
-      C: [6.1, 2.03, 5.4, 7.2],
-    }[kind];
+    outer = new Course([470, 690], 330),
+    little = new Course([148, 368], 130, 0.62),
+    west = new Course([150, 600], 260),
+    courses = [inner, outer, little, west];
+  const entry = {
+    A: [11.58, 2.51, 7.6, 12.2],
+    E: [8.53, 2.06, 6.4, 10],
+    C: [6.1, 2.03, 5.4, 7.2],
+  } as const;
+  const racers = (
+    [
+      ["A", outer],
+      ["A", outer],
+      ["E", outer],
+      ["E", outer],
+      ["C", outer],
+      ["E", inner],
+      ["E", inner],
+      ["E", inner],
+      ["C", inner],
+      ["C", inner],
+      ["C", little],
+      ["C", little],
+      ["C", little],
+      ["E", little],
+      ["E", little],
+      ["A", west],
+      ["A", west],
+      ["E", west],
+      ["E", west],
+      ["C", west],
+    ] as const
+  ).map(([kind, on], i, all) => {
+    const [length, beam, up, down] = entry[kind],
+      nth = all.slice(0, i + 1).filter(([k]) => k === kind).length;
     return new Racer(
-      id,
+      `${kind}-${nth}`,
       kind,
       length,
       beam,
       on,
-      (seed % 9973) + k,
+      (seed % 9973) + i + 1,
       [up, down],
       kind !== "C",
     );
-  };
-  const racers = [
-    racer("A-1", "A", 1, outer),
-    racer("A-2", "A", 2, outer),
-    ...[3, 4].map((k) => racer(`E-${k - 2}`, "E", k, outer)),
-    racer("C-1", "C", 5, outer),
-    ...[6, 7, 8].map((k) => racer(`E-${k - 3}`, "E", k, inner)),
-    ...[9, 10].map((k) => racer(`C-${k - 7}`, "C", k, inner)),
-  ];
+  });
+  /** Those that have to give way to each other. */
+  const rivals = courses.map((c) => racers.filter((r) => r.course === c));
   const parties = PARTIES.map((p) => new Swing(p)),
     rafted = parties.flatMap((p) =>
       p.party.boats.map(
@@ -1071,25 +1307,24 @@ export function makeFleet(
           ),
       ),
     );
-  const moored = [
-      new Moored("angler", "fishing", 5.1, 1.95, [-116, -436], 0.7),
-    ],
-    { moorings } = land,
-    hulls = [0xf7f4ea, 0xf7f4ea, 0x23344f, 0xf7f4ea, 0x7a2a30, 0x2f5f55];
-  for (let i = 0; i < moorings.length; i += 2) {
-    const n = i / 2,
-      kind = n % 4 === 3 ? "bowrider" : "sloop";
-    moored.push(
-      new Moored(
-        `mooring-${n + 1}`,
-        kind,
-        ...SIZE[kind]!,
-        [moorings[i], moorings[i + 1]],
-        null,
-        hulls[n % 6],
+  const hulls = [0xf7f4ea, 0xf7f4ea, 0x23344f, 0xf7f4ea, 0x7a2a30, 0x2f5f55],
+    moored = [
+      ...DRIFTERS.map(
+        ({ id, kind, at, heading, color }) =>
+          new Moored(id, kind, ...SIZE[kind]!, at, heading, color),
       ),
-    );
-  }
+      ...[...pairs(land.moorings), ...MOORINGS].map((at, n) => {
+        const kind = n % 4 === 3 ? "bowrider" : "sloop";
+        return new Moored(
+          `mooring-${n + 1}`,
+          kind,
+          ...SIZE[kind]!,
+          at,
+          undefined,
+          hulls[n % 6],
+        );
+      }),
+    ];
 
   // Of the clear ways in, take the one that passes nearest, if the way it goes on from there keeps well away from the mail boat too. If none does, try again with the mail boat elsewhere.
   const mailAt = (s: number) =>
@@ -1104,11 +1339,7 @@ export function makeFleet(
     at = { x: 0, z: 0, yaw: 0, bend: 0 };
   const others = (mail: Lapper) => (t: number) => [
     forecast(mail, t, 46),
-    ...[ski, family].flatMap((b) => [
-      forecast(b, t, 46),
-      forecast(b, t, 56, 20),
-    ]),
-    ...rest.slice(0, 4).map((b) => forecast(b, t, 38)),
+    ...wary.map(([boat, reach, behind]) => forecast(boat, t, reach, behind)),
   ];
   /** The nearest that the Baja and the mail boat come to each other in the next seconds. */
   const apart = (boat: Voyager, path: Float32Array) => {
@@ -1144,28 +1375,65 @@ export function makeFleet(
       if (most > 45) break;
     }
   }
-  const laps = [mail, ski, family, ...rest],
-    all: Craft[] = [baja, ...laps, ...tubes, ...racers, ...rafted, ...moored];
+  const laps: Lapper[] = [mail, ski, family, ...rest],
+    moving: Craft[] = [...laps, ...tubes, ...racers],
+    still: Craft[] = [...rafted, ...moored],
+    all: Craft[] = [baja, ...moving, ...still];
+  // Boats at anchor stay where they are, so whoever asks what stands in a place needs only those of its square.
+  const square = (x: number, z: number) =>
+      Math.floor(x / 40) * 4096 + Math.floor(z / 40),
+    around = new Map<number, Craft[]>();
+  for (const c of still) {
+    const reach = c.length / 2 + 18 + 12;
+    for (let x = c.x - reach; x < c.x + reach + 40; x += 40)
+      for (let z = c.z - reach; z < c.z + reach + 40; z += 40) {
+        const k = square(Math.min(x, c.x + reach), Math.min(z, c.z + reach)),
+          there = around.get(k);
+        if (!there) around.set(k, [c]);
+        else if (!there.includes(c)) there.push(c);
+      }
+  }
+  /** Seconds since the last time that all of them moved. */
+  let late = 0;
   return {
     baja,
     mail,
     laps,
     tubes,
     racers,
+    sails: [...racers, ...sailers],
     moored,
     parties,
     rafted,
-    courses: [inner, outer],
+    courses,
     stops,
     all,
-    step(t, dt, gust) {
+    step(t, dt, gust, keen) {
+      late += dt;
+      const due = !keen || late > 0.045;
+      if (due) late = 0;
+      const go = <T extends Craft>(
+        c: T,
+        step: (c: T, dt: number, group: T[]) => void,
+        group: T[],
+      ) => {
+        c.owed += dt;
+        if (!due && !keen!(c)) return;
+        step(c, c.owed, group);
+        c.owed = 0;
+        c.moved = true;
+      };
       baja.step(t, dt);
-      for (const c of laps) c.step(t, dt);
-      for (const c of tubes) c.step(t, dt);
-      for (const c of racers) c.step(t, dt, gust, racers);
+      baja.moved = true;
+      for (const c of laps) go(c, (c, dt) => c.step(t, dt, gust), laps);
+      for (const c of tubes) go(c, (c, dt) => c.step(t, dt), tubes);
+      for (const group of rivals)
+        for (const c of group)
+          go(c, (c, dt, group) => c.step(t, dt, gust, group), group);
+      // Before the film begins, nobody sees those at anchor, and where they are depends only on the time.
+      if (t < -0.001) return;
       for (const p of parties) p.step(t);
-      for (const c of rafted) c.step(t, dt, gust);
-      for (const c of moored) c.step(t, dt, gust);
+      for (const c of still) go(c, (c, dt) => c.step(t, dt, gust), still);
     },
     depart(t, seed) {
       const { path } = forecast(mail, t, 0),
@@ -1178,16 +1446,11 @@ export function makeFleet(
     },
     over(x, z, soon = 0) {
       let high = 0;
-      for (const c of all) {
+      const look = (c: Craft) => {
         const dx = x - c.x - c.fx * c.speed * soon,
           dz = z - c.z - c.fz * c.speed * soon,
           reach = c.length / 2;
-        if (
-          c === baja ||
-          Math.abs(dx) > reach + 18 ||
-          Math.abs(dz) > reach + 18
-        )
-          continue;
+        if (Math.abs(dx) > reach + 18 || Math.abs(dz) > reach + 18) return;
         const u = clamp(dx * c.fx + dz * c.fz, -reach, reach);
         high = Math.max(
           high,
@@ -1198,7 +1461,9 @@ export function makeFleet(
               Math.hypot(dx - c.fx * u, dz - c.fz * u) - c.beam / 2,
             ),
         );
-      }
+      };
+      for (const c of moving) look(c);
+      for (const c of around.get(square(x, z)) ?? []) look(c);
       return high;
     },
   };

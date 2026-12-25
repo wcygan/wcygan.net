@@ -18,7 +18,7 @@ export const vertex = /* glsl */ `${HEAD}
 
 export const fragment = /* glsl */ `${HEAD}
   ${AIR} ${KEPT} ${GRAIN} ${SKYAT} ${FARTHER}
-  uniform sampler2D uNoise, uWaves, uMirror, uTrail, uBreeze, uClouds; uniform vec4 uScreen, uMirrored[4]; uniform float uMirrorOn, uPass, uTurn, uStirred; in vec3 vWorld; out vec4 color;
+  uniform sampler2D uNoise, uWaves, uMirror, uTrail, uBreeze, uClouds; uniform vec4 uScreen, uMirrored[4], uFollow; uniform float uMirrorOn, uPass, uTurn, uStirred; in vec3 vWorld; out vec4 color;
   /** The painted clouds. On the screen they are always larger than they were painted, so noise breaks up their edges. Must match the script that paints them. */
   vec4 cloudAt(vec3 d, float soft) {
     vec2 uv = vec2((atan(d.x, -d.z) - uTime * .00006 + uTurn) / 6.2831853 + .5, pow(clamp(asin(clamp(d.y, -1.0, 1.0)) / .5934119, 0.0, 1.0), 1.0 / 1.35)); vec4 k = textureLod(uClouds, uv - vec2(${GAP.toFixed(6)}, 0.0), soft);
@@ -39,10 +39,12 @@ export const fragment = /* glsl */ `${HEAD}
     vec2 p = vWorld.xz, side = vec2(-way.y, way.x); vec4 w = texture(uWaves, vec2(dot(p, way) - speed * uTime, dot(p, side)) / tile); vec2 l = (w.xy * 2.0 - 1.0) * ${STEEPEST.toFixed(1)};
     s += (l.x * way + l.y * side) * steep; rest += max((w.z + w.w) * ${(STEEPEST * STEEPEST).toFixed(2)} - dot(l, l), 0.0) * steep * steep;
   }
+  /** Where the picture taken from below the lake shows a place. It may be one picture old. Since then the boat that the camera follows has moved, and hardly anything else. */
+  vec2 below(vec3 p) { vec2 d = p.xz - uFollow.xy; vec4 at = vec4(p, 1.0); at.xz -= uFollow.zw * step(dot(d, d), 64.0); return vec2(dot(uMirrored[0], at), dot(uMirrored[1], at)) / dot(uMirrored[3], at) * .5 + .5; }
   /** Adds what a ray that leaves the water meets after \`far\` metres, in the picture taken from below the lake. That one also shows things between this place and the camera, which a wave here can't mirror: \`none\` says how much is still missing then. */
   void look(inout vec4 all, inout float none, vec3 r, float far, float soft, float share) {
-    vec4 at = vec4(vWorld + r * far, 1.0); vec2 uv = vec2(dot(uMirrored[0], at), dot(uMirrored[1], at)) / dot(uMirrored[3], at); vec4 m = textureLod(uMirror, clamp(uv * .5 + .5, .002, .998), soft);
-    vec3 ray = at.xyz - vec3(uEye.x, -uEye.y, uEye.z); float thing = (uEye.y / ray.y + farther(m.a) / length(ray)) * length(ray.xz); share *= smoothstep(.88, .98, thing / length(vWorld.xz - uEye.xz)); all += m * share; none -= share;
+    vec3 at = vWorld + r * far, ray = at - vec3(uEye.x, -uEye.y, uEye.z); vec4 m = textureLod(uMirror, clamp(below(at), .002, .998), soft);
+    float thing = (uEye.y / ray.y + farther(m.a) / length(ray)) * length(ray.xz); share *= smoothstep(.88, .98, thing / length(vWorld.xz - uEye.xz)); all += m * share; none -= share;
   }
   void lake() {
     vec3 v = uEye - vWorld; float dist = length(v); v /= dist; vec2 here = gl_FragCoord.xy * uScreen.xy;
@@ -57,9 +59,10 @@ export const fragment = /* glsl */ `${HEAD}
     vec3 mirror = skyAt(normalize(r + up * 1.6), clamp(log2(sigma * 150.0), 0.0, 6.0));
     if (uMirrorOn > .5) {
       // How far away the mirrored thing is, as smooth water would show it. The farther, the more the waves throw it about.
-      vec4 calm = textureLod(uMirror, vec2(here.x, 1.0 - here.y), 0.0), m = vec4(0.0); float none = 1.0, far = clamp(farther(calm.a), .3, 200.0), blur = sigma * far / (dist + far) * uScreen.w;
+      vec2 straight = below(vWorld); vec4 calm = textureLod(uMirror, straight, 0.0), m = vec4(0.0); float none = 1.0, far = clamp(farther(calm.a), .3, 200.0), blur = sigma * far / (dist + far) * uScreen.w;
       float soft = clamp(log2(blur * 210.0) - 1.2, 0.0, 2.6); // waves smear what they mirror mostly upward
-      look(m, none, r, far, soft, .32); look(m, none, r + up * .6, far, soft, .28); look(m, none, r + up * 1.4, far, soft, .24); look(m, none, r + up * 2.6, far, soft, .16); m += calm * none; m.a = min(m.a * 1.15, 1.0);
+      // Out in the open there is only sky, and then one look at two small copies of the picture is enough.
+      if (calm.a + textureLod(uMirror, straight, 5.0).a + textureLod(uMirror, below(vWorld + (r + up * 2.6) * far), 5.0).a > .002) { look(m, none, r, far, soft, .32); look(m, none, r + up * .6, far, soft, .28); look(m, none, r + up * 1.4, far, soft, .24); look(m, none, r + up * 2.6, far, soft, .16); m += calm * none; m.a = min(m.a * 1.15, 1.0); }
       mirror = mix(mirror, opened(m.rgb / max(m.a, .05) * step(.01, m.a)), m.a * mix(.94, .6, smoothstep(300.0, 2200.0, dist)));
     }
 
@@ -79,6 +82,6 @@ export const fragment = /* glsl */ `${HEAD}
       float solid = mix(smoothstep(.96 - white * .96, 1.24 - white * .80, lace), white * white * .85, smoothstep(90.0, 420.0, dist)); vec3 foamy = vec3(.80, .84, .86) * (SKYLIGHT * 1.15 + SUNLIGHT * .42 * lit * (.8 + .9 * clamp(dot(n, SUN), 0.0, 1.0)));
       c = mix(mix(c, foamy * vec3(.34, .52, .54), min(white * .75, .55)), foamy, solid); // around the foam the water is pale with bubbles
     }
-    color = vec4(kept(hazed(c, vWorld)) + grain(), 1.0) * breeze.a;
+    color = vec4(kept(dist < 50.0 ? c : hazed(c, vWorld)) + grain(), 1.0) * breeze.a; // nearby, there is no haze to see
   }
   void main() { if (uPass > .5) sky(); else lake(); }`;

@@ -3,7 +3,16 @@ import { MADE } from "../draw/codes";
 import type { Ground, Land } from "../pack/land";
 import { harbor } from "./harbor";
 import { HeightMap, type Heights } from "./heights";
-import { Shape, cut, gloss, join, mulberry, type Mesh, type V3 } from "./kit";
+import {
+  DETAIL,
+  Shape,
+  cut,
+  gloss,
+  join,
+  mulberry,
+  type Mesh,
+  type V3,
+} from "./kit";
 import { Lake } from "./lake";
 import { Relief } from "./land";
 import { Shore } from "./shore";
@@ -54,8 +63,8 @@ export function makeScenery(land: Land, heights: Heights): Scenery {
 function houses({ houses }: Land, lake: Lake) {
   const random = mulberry(12),
     near = new Shape(),
-    lakeside = new Shape(1),
-    inland = new Shape(1);
+    lakeside = new Shape(DETAIL.usual, 1, 1),
+    inland = new Shape(DETAIL.usual, 1, 1);
   let to = inland;
   for (let i = 0; i < houses.length; i += 12) {
     const [x, z, a, l, w, base, eave, ridge, red, green, blue, wall] =

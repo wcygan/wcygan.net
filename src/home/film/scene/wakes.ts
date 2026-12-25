@@ -1,7 +1,7 @@
 /** Wakes, white water along hulls, and spray: where they are and how strong. The lake's shader draws them. */
 import { KIND } from "../draw/codes";
 import type { Live, Painter, Solid } from "../draw/painter";
-import { AFLOAT_BYTES } from "../draw/uses";
+import { AFLOAT_BYTES, DROP_BYTES } from "../draw/uses";
 
 const ROWS = 72,
   FLOATS = AFLOAT_BYTES / 4,
@@ -22,15 +22,18 @@ export interface WakeStyle {
 }
 
 export class Wakes {
-  private readonly live: Live;
-  /** The newest stretch of each wake, and the rows that have changed since they were last sent. */
+  /** Stretches that stay as they are, and the newest one of each wake, which grows until it joins them. */
+  private readonly laid: Live;
+  private readonly fresh: Live;
   private readonly heads: {
+    /** The row that was laid last, and when and where. */
     row: number;
     x: number;
     z: number;
     t: number;
     started: boolean;
     style: WakeStyle;
+    /** The rows that have changed since they were last sent. */
     low: number;
     high: number;
   }[] = [];
@@ -39,18 +42,30 @@ export class Wakes {
     painter: Painter,
     private readonly capacity = 40,
   ) {
-    const { floats } = (this.live = painter.live(capacity * ROWS * ROW)),
-      index: number[] = [];
-    for (let i = 6; i < floats.length; i += FLOATS) floats[i] = NONE;
-    for (let w = 0; w < capacity; w++)
-      for (let r = 0; r < ROWS; r++)
-        for (let c = 0; c < COLUMNS - 1; c++) {
-          const a = (w * ROWS + r) * COLUMNS + c,
-            b = (w * ROWS + ((r + 1) % ROWS)) * COLUMNS + c;
-          index.push(a, a + 1, b + 1, a, b + 1, b);
-        }
-    painter.addAfloat(this.live, Uint16Array.from(index), KIND.wake);
-    this.live.send();
+    this.laid = painter.live(capacity * ROWS * ROW);
+    this.fresh = painter.live(capacity * 2 * ROW);
+    for (const [{ floats }, rows] of [
+      [this.laid, ROWS],
+      [this.fresh, 1],
+    ] as const) {
+      const index: number[] = [],
+        all = floats.length / FLOATS / COLUMNS / capacity;
+      for (let i = 6; i < floats.length; i += FLOATS) floats[i] = NONE;
+      for (let w = 0; w < capacity; w++)
+        for (let r = 0; r < rows; r++)
+          for (let c = 0; c < COLUMNS - 1; c++) {
+            const a = (w * all + r) * COLUMNS + c,
+              b = (w * all + ((r + 1) % all)) * COLUMNS + c;
+            index.push(a, a + 1, b + 1, a, b + 1, b);
+          }
+      painter.addAfloat(
+        rows === 1 ? this.fresh : this.laid,
+        Uint16Array.from(index),
+        KIND.wake,
+      );
+    }
+    this.laid.send();
+    this.fresh.send();
   }
 
   add(style: WakeStyle) {
@@ -80,66 +95,57 @@ export class Wakes {
   ) {
     // Rows are spaced in time, so together they always cover the whole life of the wake.
     const h = this.heads[id],
-      every = h.style.life / (ROWS - 5);
-    if (!h.started) {
-      h.started = true;
-      h.x = x;
-      h.z = z;
-      h.t = t;
-    }
-    const jump = Math.hypot(x - h.x, z - h.z);
-    if (jump > 40)
-      for (let r = 0; r < ROWS; r++) this.write(id, r, x, z, fx, fz, NONE, t);
-    if ((t - h.t > every && jump > 0.15) || jump > 40) {
-      h.row = (h.row + 1) % ROWS;
-      h.x = x;
-      h.z = z;
-      h.t = t;
-    }
-    this.write(id, h.row, x, z, fx, fz, strength, t);
-    this.write(id, (h.row + 1) % ROWS, x, z, fx, fz, NONE, t); // hides the seam between the newest and oldest stretch
-  }
-
-  private write(
-    id: number,
-    row: number,
-    x: number,
-    z: number,
-    fx: number,
-    fz: number,
-    strength: number,
-    t: number,
-  ) {
-    const { floats: a } = this.live,
-      h = this.heads[id],
+      { laid, fresh } = this,
       { style } = h,
-      first = (id * ROWS + row) * COLUMNS * FLOATS;
-    for (let c = 0, o = first; c < COLUMNS; c++, o += FLOATS) {
-      a[o] = x;
-      a[o + 1] = c - 1;
-      a[o + 2] = z;
-      a[o + 3] = -fz;
-      a[o + 4] = fx;
-      a[o + 5] = t;
-      a[o + 6] = strength;
-      a[o + 7] = style.width / 2;
-      a[o + 8] = style.spread;
-      a[o + 9] = Math.round(style.life) + Math.min(0.97, style.wash * 0.97);
+      jump = Math.hypot(x - h.x, z - h.z),
+      row = (live: Live, at: number, strength: number) => {
+        const { floats: a } = live;
+        for (let c = 0, o = at * COLUMNS * FLOATS; c < COLUMNS; c++) {
+          a[o] = x;
+          a[o + 1] = c - 1;
+          a[o + 2] = z;
+          a[o + 3] = -fz;
+          a[o + 4] = fx;
+          a[o + 5] = t;
+          a[o + 6] = strength;
+          a[o + 7] = style.width / 2;
+          a[o + 8] = style.spread;
+          a[o + 9] = Math.round(style.life) + Math.min(0.97, style.wash * 0.97);
+          o += FLOATS;
+        }
+      },
+      lay = (r: number, strength: number) => {
+        row(laid, id * ROWS + r, strength);
+        h.low = Math.min(h.low, r);
+        h.high = Math.max(h.high, r);
+      };
+    if (!h.started || jump > 40) for (let r = 0; r < ROWS; r++) lay(r, NONE);
+    else if (t - h.t <= style.life / (ROWS - 5) || jump <= 0.15) {
+      if (t > -0.1) row(fresh, 2 * id + 1, strength);
+      return;
     }
-    h.low = Math.min(h.low, row);
-    h.high = Math.max(h.high, row);
+    h.started = true;
+    h.x = x;
+    h.z = z;
+    h.t = t;
+    h.row = (h.row + 1) % ROWS;
+    lay(h.row, strength);
+    lay((h.row + 1) % ROWS, NONE); // hides the seam between the newest and oldest stretch
+    row(fresh, 2 * id, strength);
+    row(fresh, 2 * id + 1, strength);
   }
 
   send() {
     this.heads.forEach((h, id) => {
       if (h.high >= h.low)
-        this.live.send(
+        this.laid.send(
           (id * ROWS + h.low) * ROW,
           (id * ROWS + h.high + 1) * ROW,
         );
       h.low = ROWS;
       h.high = -1;
     });
+    this.fresh.send(0, this.heads.length * 2 * ROW);
   }
 }
 
@@ -243,18 +249,23 @@ const fours = (n: number) =>
 
 const DROPS = 900;
 
+/** Drops are only thrown here. The graphics card knows how they fly on, so each of them is sent there once. */
 export class Spray {
   private readonly live: Live;
   private readonly drawn: Solid;
-  private readonly drops = new Float32Array(DROPS * 4); // x, y, z, life
-  private readonly speed = new Float32Array(DROPS * 3);
-  private readonly sizes = new Float32Array(DROPS);
   private next = 0;
+  /** The last picture's time, and when the last drop will be gone. */
+  private now = 0;
+  private until = 0;
+  /** The first and the last that were thrown since then. */
+  private low = DROPS;
+  private high = -1;
 
   constructor(painter: Painter) {
-    this.live = painter.live(DROPS * 4 * AFLOAT_BYTES);
-    this.drawn = painter.addAfloat(this.live, fours(DROPS));
+    this.live = painter.live(DROPS * DROP_BYTES);
+    this.drawn = painter.addAfloat(this.live, fours(1));
     this.drawn.copies = 0;
+    this.live.send();
   }
 
   throw(
@@ -268,15 +279,14 @@ export class Spray {
     size = 1,
   ) {
     const i = (this.next = (this.next + 1) % DROPS),
-      { drops: d, speed: s } = this;
-    d[4 * i] = x;
-    d[4 * i + 1] = y;
-    d[4 * i + 2] = z;
-    d[4 * i + 3] = life;
-    s[3 * i] = vx;
-    s[3 * i + 1] = vy;
-    s[3 * i + 2] = vz;
-    this.sizes[i] = size;
+      { floats: a } = this.live;
+    a.set(
+      [x, y, z, vx, vy, vz, this.now, life, size, (i * 0.618) % 1],
+      (i * DROP_BYTES) / 4,
+    );
+    this.low = Math.min(this.low, i);
+    this.high = Math.max(this.high, i);
+    this.until = this.now + life;
   }
 
   /** A round splash, for someone jumping in. */
@@ -298,43 +308,11 @@ export class Spray {
     }
   }
 
-  /** Lets the drops fly on for `dt` seconds, and sends the ones that are left. */
-  update(dt: number) {
-    const {
-      drops: d,
-      speed: s,
-      sizes,
-      live: { floats: a },
-    } = this;
-    let n = 0;
-    for (let i = 0; i < DROPS; i++) {
-      const o = i * 4,
-        k = i * 3;
-      if (d[o + 3] <= 0) continue;
-      d[o + 3] -= dt * 1.15;
-      s[k + 1] -= 6.5 * dt;
-      d[o] += s[k] * dt;
-      d[o + 1] = Math.max(0.03, d[o + 1] + s[k + 1] * dt);
-      d[o + 2] += s[k + 2] * dt;
-      if (d[o + 1] <= 0.03 && s[k + 1] < 0) d[o + 3] -= dt * 7; // gone soon after it falls back in
-      if (d[o + 3] > 0) {
-        for (let c = 0; c < 4; c++) {
-          const to = (4 * n + c) * FLOATS;
-          a[to] = d[o];
-          a[to + 1] = d[o + 1];
-          a[to + 2] = d[o + 2];
-          a[to + 3] = d[o + 3];
-          a[to + 4] = sizes[i];
-          a[to + 5] = (i * 0.618) % 1;
-          a[to + 6] = s[k];
-          a[to + 7] = s[k + 1];
-          a[to + 8] = s[k + 2];
-        }
-        n++;
-      }
-    }
-    this.drawn.copies = n ? 1 : 0;
-    this.drawn.count = 6 * n;
-    this.live.send(0, n * 4 * AFLOAT_BYTES);
+  send(t: number) {
+    this.drawn.copies = this.until > t ? DROPS : 0;
+    this.live.send(this.low * DROP_BYTES, (this.high + 1) * DROP_BYTES);
+    this.low = DROPS;
+    this.high = -1;
+    this.now = t;
   }
 }

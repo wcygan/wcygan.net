@@ -1,4 +1,4 @@
-/* The colors of the first picture stand in for the still of it, and the still for the live one. These are the average of all stills, with the horizon in the same place. */
+/* A sketch of the first picture stands in for the still of it, and the still for the live one. Below all of them are the average colors of the stills, with the horizon in the same place. */
 .bay {
   --glass: rgb(20 26 34 / 0.64);
   position: relative;
@@ -25,7 +25,7 @@
     sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-/* The still and the live picture lie in here together. Both draw back a little during the first seconds, so that something moves from the start. */
+/* The sketch, the still and the live picture lie in here together. They draw back a little during the first seconds, so that something moves from the start. */
 .bay-film {
   position: absolute;
   inset: 0;
@@ -38,14 +38,15 @@
     transform: scale(1.05);
   }
 }
-.bay canvas {
+.bay-room canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
 }
-/* `place` in still.ts sets its height, and turns it to look the same way as the live camera. */
+/* `place` in still.ts sets their height, and turns them to look the same way as the live camera. */
+.bay-sketch,
 .bay-still {
   position: absolute;
   left: 50%;
@@ -55,26 +56,34 @@
   max-width: none;
   object-fit: cover;
 }
-.bay-still:not([src]) {
-  display: none;
+/* Each one comes up softly over the one before, so that nothing ever jumps. */
+.bay-still {
+  opacity: 0;
+  transition: opacity 0.35s ease-out;
 }
-.bay[data-status="ready"] .bay-still {
+.bay-still.bay-shown {
+  opacity: 1;
+}
+.bay[data-status="ready"] :is(.bay-sketch, .bay-still) {
   visibility: hidden;
-  transition: visibility 0s 0.5s;
+  transition:
+    opacity 0.35s ease-out,
+    visibility 0s 0.6s;
 }
-.bay canvas {
+.bay-room canvas {
   touch-action: none;
   outline: none;
   opacity: 0;
-  transition: opacity 0.25s ease;
   -webkit-user-select: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
-.bay[data-status="ready"] canvas {
+/* It is put into the page at the moment when it is ready, so a transition would have nothing to begin with. */
+.bay[data-status="ready"] .bay-room canvas {
   opacity: 1;
+  animation: bay-appear 0.5s ease;
 }
-.bay canvas:focus-visible {
+.bay-room canvas:focus-visible {
   box-shadow:
     inset 0 0 0 3px #fff,
     inset 0 0 0 5px #14222c;
@@ -316,7 +325,6 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .bay canvas,
   .bay-label,
   .bay-tools,
   .bay-things {

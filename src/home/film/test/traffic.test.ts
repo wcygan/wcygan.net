@@ -64,6 +64,29 @@ test("half an hour of traffic without a collision", () => {
   expect(calls.under(0.35)).toEqual([]);
 }, 60_000);
 
+test("sailboats that race keep clear of each other in every visit", () => {
+  const calls = new Calls();
+  for (let seed = 0; seed < visits(32, 5); seed++) {
+    const { fleet } = visit(seed),
+      { racers } = fleet;
+    for (let i = 0; i < 600 * 30; i++) {
+      fleet.step(i * STEP, STEP, () => 0);
+      if (i % 6) continue;
+      for (let a = 0; a < racers.length; a++)
+        for (let b = a + 1; b < racers.length; b++) {
+          const g = gap(racers[a], racers[b]);
+          if (g < 4)
+            calls.note(
+              `visit ${seed}, ${racers[a].id} ${racers[b].id}`,
+              g,
+              i * STEP,
+            );
+        }
+    }
+  }
+  expect(calls.under(0.25)).toEqual([]);
+}, 60_000);
+
 /** Everything fixed, as rectangles: middle, half length, half width, and the way the length runs. */
 type Block = [
   name: string,
@@ -213,6 +236,38 @@ test("every boat glides: no stutter in how fast it goes", () => {
         !id.startsWith("tube"),
     ),
   ).toEqual([]);
+}, 30_000);
+
+test("boats that nobody watches closely go the same way in fewer steps", () => {
+  const { fleet: all } = visit(2),
+    { fleet: few } = visit(2);
+  let steps = 0;
+  for (let i = 1; i <= 90 * 60; i++) {
+    all.step(i / 60, 1 / 60, () => 0);
+    few.step(
+      i / 60,
+      1 / 60,
+      () => 0,
+      () => false,
+    );
+    for (const c of few.moored) {
+      steps += +c.moved;
+      c.moved = false;
+    }
+  }
+  expect(steps / few.moored.length).toBeLessThan(90 * 21);
+  const far = (list: "laps" | "tubes" | "racers" | "rafted" | "moored") =>
+    Math.max(
+      ...few[list].map((c, i) =>
+        Math.hypot(c.x - all[list][i].x, c.z - all[list][i].z),
+      ),
+    );
+  // At most the steps that they still have to take, and what those behind a rope or in a race make of the difference.
+  expect(far("moored")).toBeLessThan(0.05);
+  expect(far("rafted")).toBeLessThan(0.05);
+  expect(far("laps")).toBeLessThan(1);
+  expect(far("tubes")).toBeLessThan(2);
+  expect(far("racers")).toBeLessThan(12);
 }, 30_000);
 
 test("uneven frames do not fling the tubes", () => {

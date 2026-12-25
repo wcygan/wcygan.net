@@ -11,7 +11,8 @@ import { kindle, link, openCard, tryOut, workshop } from "./draw/kindle";
 import { SHADERS } from "./draw/shaders";
 import { early } from "./load/early";
 import { FIRST } from "./load/index";
-import { STILLS, calm, choose, place } from "./still";
+import { STILLS, TOOLS, calm, choose, place } from "./still";
+import SKETCHES from "./stills/sketches.json";
 
 declare global {
   interface Window {
@@ -85,11 +86,11 @@ const data = (value: unknown) =>
 
 /** Goes before everything else in the page. Whoever only gets the still for now is spared the rest. */
 export const firstScript = () =>
-  `(${admit})();if(!(${moved})()){window.bayStill=(${choose})(${data(STILLS)});const waits=(${calm})();if(!waits)window.bayEarly=(${early})(${[worker, ...FIRST].map(data).join()});(${run})(file=>import(file),${data(film)},${data(page)},waits)}`;
+  `(${admit})();if(!(${moved})()){window.bayStill=(${choose})(${data(STILLS)},${data(SKETCHES)});const waits=(${calm})();if(!waits)window.bayEarly=(${early})(${[worker, ...FIRST].map(data).join()});(${run})(file=>import(file),${data(film)},${data(page)},waits)}`;
 
 /** Goes right behind the picture. */
 export const stillScript = () =>
-  `if(window.bayStill)(${place})(document.currentScript.previousElementSibling,window.bayStill)`;
+  `if(window.bayStill)(${place})(document.currentScript.previousElementSibling,window.bayStill,{waves:${TOOLS.waves},draw:${TOOLS.draw}})`;
 
 /** Goes after everything that is to be seen, because it is long. Each shader has a script of its own, so work on the first ones begins while the others are still arriving. */
 export const shaderScripts = () =>

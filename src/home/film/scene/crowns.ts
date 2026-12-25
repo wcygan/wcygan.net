@@ -2,7 +2,7 @@
 import { FRAME } from "../draw/codes";
 import type { Crown, Pixels } from "../draw/painter";
 import { SUN as TO_SUN } from "../draw/sun";
-import { Shape, clamp, lerp, mulberry, order } from "./kit";
+import { DETAIL, Shape, clamp, lerp, mulberry, order } from "./kit";
 import * as THREE from "./math";
 import type { Blank } from "./prints";
 
@@ -398,7 +398,7 @@ function broad(habit: Habit, seed: number) {
     }
   }
   // Trunk and limbs, each reaching for one mass of leaves.
-  const wood = new Shape(-1),
+  const wood = new Shape(DETAIL.usual, 1, -1),
     lift = habit.low + 0.1,
     bend = (random() - 0.5) * 0.03;
   wood.tube(
@@ -487,7 +487,7 @@ function fir(wide: number, rings: number, seed: number) {
         });
       }
   }
-  const wood = new Shape(-1);
+  const wood = new Shape(DETAIL.usual, 1, -1);
   wood.tube(
     [
       [0, -0.03, 0],

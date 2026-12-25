@@ -109,7 +109,8 @@ export const GRAIN = /* glsl */ `
 
 /**
  * In the picture of what the lake mirrors, opacity says how far a thing is from the water: 1 where they touch, and closer to LEAST by half after every so many
- * metres. Nothing at all is 0. Where leaves are drawn, opacity also says how many of a pixel's four samples they cover, and with this much it is all of them.
+ * metres. Nothing at all is 0. Until the trees have their own shader for this picture, opacity also says how many of a pixel's four samples a leaf covers. With
+ * this much it is all of them, except on Apple's graphics cards, which leave some out below 0.97.
  */
 const FAR_OFF = 24,
   LEAST = 0.88;

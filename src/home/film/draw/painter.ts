@@ -21,6 +21,7 @@ import {
   AFLOAT,
   AFLOAT_BYTES,
   CORNER,
+  DROP,
   LEAF,
   PLACE,
   PLACED,
@@ -68,6 +69,10 @@ export interface Moment {
   lens: number;
   /** The camera below the lake that sees what it mirrors, or null for a lake that only mirrors the sky. */
   mirrored: View | null;
+  /** Whether to take a new picture of that, or use the last one again. */
+  reflect: boolean;
+  /** Where the boat is that the camera follows, and how far it has come since the last picture of what the lake mirrors. */
+  follow: readonly number[];
   /** The sun as a camera, how far to stand off a surface when asking whether it is in shadow, and whether to take a new picture of the shadows. */
   sun: View;
   edge: number;
@@ -147,13 +152,13 @@ const SETTINGS: Record<ShaderName, string> = {
   solid:
     "uClip uEye uTime uPass uNoise uSunward uEdge uTexel uShaded uShade uShadow uBox uPicture uSky",
   leaf: "uClip uEye uTime uPass uNoise uGust uGustWay uAs uFrom uLeaves uPicture",
-  lake: "uClip uEye uTime uPass uNoise uScreen uFarBox uMirrored uMirrorOn uMirror uWaves uSky uTrail uBreeze uStirred uAhead uSide uUp uTurn uClouds",
+  lake: "uClip uEye uTime uPass uNoise uScreen uFarBox uMirrored uFollow uMirrorOn uMirror uWaves uSky uTrail uBreeze uStirred uAhead uSide uUp uTurn uClouds",
   surface:
     "uClip uTime uKind uNoise uSunward uEdge uTexel uShaded uShade uShadow uGust uGustWay uFarBox uNearBox uNear uFar",
   finish: "uTime uDot uGrade uGlare uGlowing uSeen uGlow",
   shadow: "uClip",
   glass: "uClip uEye uNoise uShade uSky",
-  spray: "uClip uEye uScreen uNoise uShade",
+  spray: "uClip uEye uTime uScreen uNoise uShade",
   glow: "uDot uStep uSeen",
 };
 
@@ -207,6 +212,10 @@ export class Painter {
   private readonly sprays: Solid[] = [];
   /** Those that are ready. */
   private readonly shaders: Partial<Record<ShaderName, Shader>> = {};
+  /** The simpler one that solid things had in the first picture. The lake goes on mirroring them with it: between waves, nobody misses the rest. */
+  private simple!: Shader;
+  /** The one for trees that the lake mirrors. Until it is there, the usual one also does that. */
+  private mirrorer: Shader | null = null;
   private readonly smooth: EXT_texture_filter_anisotropic | null;
   /** For what the shaders draw by themselves, out of nothing. */
   private readonly bare: WebGLVertexArrayObject;
@@ -234,6 +243,8 @@ export class Painter {
   private stale = true;
   readonly picture: Picture;
   private readonly rows = new Float32Array(12);
+  /** How the camera below the lake saw the world when it took its last picture. */
+  private readonly below = new Float32Array(16);
   private forest: WebGLTexture | null = null;
   private clothes: WebGLTexture | null = null;
   private near: readonly number[] = [0, 0, 1, 1];
@@ -322,7 +333,9 @@ export class Painter {
   begin(name: ShaderName, program: WebGLProgram) {
     const { gl } = this,
       s = new Shader(gl, program, SETTINGS[name]);
-    this.shaders[name] = s;
+    if (name === "leaf" && this.shaders.leaf) this.mirrorer = s;
+    else this.shaders[name] = s;
+    if (name === "solid") this.simple ??= s;
     s.use();
     for (const [setting, unit] of Object.entries(UNIT))
       if (s.has(setting)) gl.uniform1i(s.at(setting), unit);
@@ -527,12 +540,12 @@ export class Painter {
     return s;
   }
 
-  /** Something on the lake, or spray if it has no `kind`, with AFLOAT_BYTES for each corner. */
+  /** Something on the lake, with AFLOAT_BYTES for each corner, or spray if it has no `kind`, with DROP_BYTES for each drop. */
   addAfloat(corners: Live, index: Uint16Array, kind?: number): Solid {
     const s: Solid = {
       vao: this.arrange(this.buffer(index, this.gl.ELEMENT_ARRAY_BUFFER), [
         corners.buffer,
-        AFLOAT,
+        kind === undefined ? DROP : AFLOAT,
       ]),
       count: index.length,
       type: BY2,
@@ -764,19 +777,29 @@ export class Painter {
     gl.generateMipmap(gl.TEXTURE_2D);
   }
 
-  /** Makes room for the picture, for a smaller one of what the lake mirrors, and on the canvas. */
-  resize(...sizes: Parameters<Painter["fit"]>) {
-    this.soon(() => this.fit(...sizes));
+  /**
+   * Makes room for the picture, and for a smaller one of what the lake mirrors. The canvas is as large as the picture, and the browser stretches it to fill its place.
+   * `sharpen` says by how much to make up for that. A canvas loses its picture when its size changes, so all this waits for the next one.
+   */
+  resize(
+    picture: readonly [number, number],
+    mirror: readonly [number, number],
+    sharpen = 0,
+  ) {
+    this.sizes = [picture, mirror];
+    this.sharpen = sharpen;
   }
+  private sizes: [readonly [number, number], readonly [number, number]] | null =
+    null;
+  private sharpen = 0;
   private fit(
-    [wideCanvas, highCanvas]: readonly [number, number],
     [width, height]: readonly [number, number],
     [mirrorWide, mirrorHigh]: readonly [number, number],
   ) {
     const { gl, mirror, mirrored, trail, picture } = this,
       { canvas } = gl;
-    if (canvas.width !== wideCanvas) canvas.width = wideCanvas;
-    if (canvas.height !== highCanvas) canvas.height = highCanvas;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     picture.resize(width, height);
     const wide = Math.ceil(width / 2),
       high = Math.ceil(height / 2);
@@ -870,6 +893,36 @@ export class Painter {
     if (s.has("uPass")) gl.uniform1f(s.at("uPass"), pass);
   }
 
+  /** How much of the picture, from below, the lake and its shores are sure to cover, from 0 to 1. The sky would cost a lot there, and nobody would see it. */
+  private covered({ view: { eye }, ahead, side, up }: Moment) {
+    const [x, z, wide, deep] = this.far,
+      // The nearest place where the lake may end.
+      off = Math.min(
+        eye[0] - x,
+        x + wide - eye[0],
+        eye[2] - z,
+        z + deep - eye[2],
+      );
+    if (off <= 0 || eye[1] <= 0) return 0;
+    // In every row of the picture, the outermost ray reaches farthest.
+    const steep = eye[1] / off,
+      ends = (row: number) => {
+        const [a, b, c] = [0, 1, 2].map(
+          (i) => ahead[i] + side[i] + up[i] * row,
+        );
+        return -b > steep * Math.hypot(a, c);
+      };
+    if (!ends(-1)) return 0;
+    let low = -1,
+      high = 1;
+    for (let i = 0; i < 12; i++) {
+      const middle = (low + high) / 2;
+      if (ends(middle)) low = middle;
+      else high = middle;
+    }
+    return low / 2 + 0.5;
+  }
+
   private drawSolids(s: Shader, list: Solid[], view: View, on: number) {
     const { gl } = this,
       painted = s.has("uPicture"),
@@ -896,9 +949,10 @@ export class Painter {
   }
   private drawTrees(view: View, on: number) {
     const { gl } = this,
-      leaf = this.shaders.leaf!;
+      own = on === ON.mirror ? this.mirrorer : null,
+      leaf = own ?? this.shaders.leaf!;
     if (!this.trees.some((t) => t.on & on && t.copies)) return;
-    this.state(false, true);
+    this.state(false, !own);
     this.look(leaf, view, +(on === ON.mirror));
     if (this.forest) this.bind(UNIT.uPicture, this.forest);
     for (const t of this.trees)
@@ -910,10 +964,11 @@ export class Painter {
   }
 
   paint(m: Moment) {
+    if (this.sizes) this.fit(...this.sizes);
+    this.sizes = null;
     const { gl, shaders, mirror, trail, picture, rows, glass } = this,
       { sun, view, mirrored } = m,
-      { width, height } = picture,
-      { canvas } = gl;
+      { width, height } = picture;
     // Those of the first picture are all there. The others may still be on their way.
     const { solid, lake, finish } = shaders as Record<ShaderName, Shader>;
     this.calls = this.triangles = 0;
@@ -930,7 +985,12 @@ export class Painter {
     // The sun's picture runs from -1 to 1, and the texture of it from 0 to 1.
     for (let i = 0; i < 12; i++)
       rows[i] = sun.rows[i] / 2 + (i % 4 === 3 ? 0.5 : 0);
-    for (const s of Object.values(shaders)) {
+    for (const s of new Set([
+      ...Object.values(shaders),
+      this.simple,
+      this.mirrorer,
+    ])) {
+      if (!s) continue;
       s.use();
       if (s.has("uTime")) gl.uniform1f(s.at("uTime"), m.time);
       if (s.has("uScreen"))
@@ -948,17 +1008,14 @@ export class Painter {
     }
     finish.use();
     gl.uniform4fv(finish.at("uGlare"), m.glare as number[]);
-    gl.uniform2f(
-      finish.at("uGrade"),
-      m.aspect,
-      canvas.width > width * 1.05 ? 0.12 : 0,
-    );
+    gl.uniform2f(finish.at("uGrade"), m.aspect, this.sharpen);
 
-    if (mirrored) {
+    if (mirrored && m.reflect) {
+      this.below.set(mirrored.rows);
       gl.bindFramebuffer(gl.FRAMEBUFFER, mirror.frame);
       gl.viewport(0, 0, mirror.width, mirror.height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      this.drawSolids(solid, this.solids, mirrored, ON.mirror);
+      this.drawSolids(this.simple, this.solids, mirrored, ON.mirror);
       this.drawTrees(mirrored, ON.mirror);
       mirror.flatten(this.mirrored.frame);
       this.bind(UNIT.uMirror, this.mirrored.texture!);
@@ -989,13 +1046,20 @@ export class Painter {
     gl.uniform3fv(lake.at("uAhead"), m.ahead as number[]);
     gl.uniform3fv(lake.at("uSide"), m.side as number[]);
     gl.uniform3fv(lake.at("uUp"), m.up as number[]);
+    const low = Math.floor(this.covered(m) * height);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, low, width, height - low);
     this.whole();
+    gl.disable(gl.SCISSOR_TEST);
     gl.uniform1f(lake.at("uPass"), VIEW.lake);
     gl.uniform1f(lake.at("uMirrorOn"), mirrored ? 1 : 0);
     gl.uniform1f(lake.at("uStirred"), this.stirred);
     if (shaders.surface)
       this.stirred = Math.min(1, this.stirred + m.passed / STIRS);
-    if (mirrored) gl.uniform4fv(lake.at("uMirrored"), mirrored.rows);
+    if (mirrored) {
+      gl.uniform4fv(lake.at("uMirrored"), this.below);
+      gl.uniform4fv(lake.at("uFollow"), m.follow as number[]);
+    }
     this.whole();
     // The far sides of windows first, then the near ones.
     if (shaders.glass && glass.some((g) => g.copies)) {
@@ -1010,13 +1074,7 @@ export class Painter {
       this.look(shaders.spray, view);
       for (const s of this.sprays) if (s.copies) this.draw(s);
     }
-    picture.finish(
-      finish,
-      canvas.width,
-      canvas.height,
-      m.passed,
-      m.glow ? shaders.glow : undefined,
-    );
+    picture.finish(finish, m.passed, m.glow ? shaders.glow : undefined);
   }
 }
 

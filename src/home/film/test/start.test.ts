@@ -1,10 +1,12 @@
 /** What the page's HTML does before any other code has arrived. The build writes these functions into it as they stand, so they are also run that way here. */
 import { expect, test } from "vitest";
 import { early, type Job } from "../load/early";
-import { SHAPES, openingHeight } from "../openings";
+import { SHAPES, SKETCH, openingHeight } from "../openings";
 import { PACKED, bind, unbind, type Packed } from "../pack/bay";
 import { mulberry } from "../scene/kit";
-import { STILLS, calm, choose, place } from "../still";
+import { DOTS } from "../sketch";
+import { STILLS, TOOLS, calm, choose, place } from "../still";
+import SKETCHES from "../stills/sketches.json";
 
 /** A function made from its source alone. Anything it uses from outside, except for what a browser has, is missing. */
 const alone = <A extends unknown[], R>(
@@ -106,7 +108,7 @@ const tab = (search = "", wide = 390) => {
 
 test("no visit begins where one of the last eight did, unless the address asks for it", async () => {
   const pick = alone(choose, tab()),
-    seen = Array.from({ length: 300 }, () => pick(STILLS).n);
+    seen = Array.from({ length: 300 }, () => pick(STILLS, SKETCHES).n);
   expect(new Set(seen).size).toBe(32);
   seen.forEach((n, i) =>
     expect(seen.slice(Math.max(0, i - 8), i).map((m) => m % 16)).not.toContain(
@@ -122,14 +124,18 @@ test("no visit begins where one of the last eight did, unless the address asks f
     ["Infinity", 0],
     ["bay", 0],
   ] as const)
-    expect(alone(choose, tab(`?seed=${seed}`))(STILLS).n).toBe(n);
+    expect(alone(choose, tab(`?seed=${seed}`))(STILLS, SKETCHES).n).toBe(n);
   // Without its still, the picture falls back to the still's own address.
-  const { tall, picture } = alone(choose, tab("?seed=7", 1440))(STILLS);
+  const { tall, picture, sketch } = alone(choose, tab("?seed=23", 1440))(
+    STILLS,
+    SKETCHES,
+  );
   expect(tall).toBe(false);
-  expect(await picture).toBe(STILLS[7][1]);
+  expect(await picture).toBe(STILLS[23][1]);
+  expect(sketch).toBe(SKETCHES[7]);
 });
 
-test("a still is as large as the live picture needs, whatever the window's shape", () => {
+test("the sketch is there at once, and as large as the live picture needs, like the still that follows", async () => {
   for (const [clientWidth, clientHeight] of [
     [390, 844],
     [402, 814],
@@ -138,20 +144,55 @@ test("a still is as large as the live picture needs, whatever the window's shape
     [1440, 900],
     [2560, 1080],
   ]) {
-    const img = { parentElement: { clientWidth, clientHeight }, style: {} },
+    const drawn: ImageData[] = [],
+      said: string[] = [],
+      canvas = {
+        ...DOTS,
+        style: { height: "" },
+        getContext: () => ({
+          createImageData: (width: number, height: number) => ({
+            data: new Uint8ClampedArray(4 * width * height),
+          }),
+          putImageData: (picture: ImageData) => drawn.push(picture),
+        }),
+      },
+      img = {
+        parentElement: { clientWidth, clientHeight },
+        previousElementSibling: canvas,
+        style: { height: "" },
+        src: "",
+        naturalWidth: 1200,
+        decode: async () => said.push(`decoded ${img.src}`),
+        classList: { add: (name: string) => said.push(name) },
+      },
+      strip = { style: { backgroundColor: "" } },
       wide = clientWidth / clientHeight,
-      tall = wide <= SHAPES.tall.until;
-    alone(place, { performance })(img as unknown as HTMLImageElement, {
-      n: 0,
-      picture: Promise.resolve(""),
-      tall,
-      sky: 0.5,
-    });
-    expect(parseFloat((img.style as { height: string }).height)).toBeCloseTo(
-      (100 * SHAPES[tall ? "tall" : "wide"].up) /
-        Math.tan((openingHeight(wide) * Math.PI) / 360),
+      tall = wide <= SHAPES.tall.until,
+      up = Math.tan((openingHeight(wide) * Math.PI) / 360);
+    alone(place, { performance, document: { querySelector: () => strip } })(
+      img as unknown as HTMLImageElement,
+      {
+        n: 0,
+        sketch: SKETCHES[0],
+        picture: Promise.resolve("the still"),
+        tall,
+        sky: 0.5,
+      },
+      { waves: alone(TOOLS.waves, {}), draw: alone(TOOLS.draw, {}) },
+    );
+    expect(drawn).toHaveLength(1);
+    expect(strip.style.backgroundColor).toMatch(/^rgb\(\d+,\d+,\d+\)$/);
+    expect(parseFloat(canvas.style.height)).toBeCloseTo(
+      (100 * SKETCH.up) / up,
       6,
     );
+    expect(parseFloat(img.style.height)).toBeCloseTo(
+      (100 * SHAPES[tall ? "tall" : "wide"].up) / up,
+      6,
+    );
+    // The still only shows once the browser can draw all of it.
+    await new Promise((done) => setTimeout(done));
+    expect(said).toEqual(["decoded the still", "bay-shown"]);
   }
 });
 
