@@ -1,0 +1,395 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * Three bells stand on a shelf, one for each node that another one listens to. The
+ * shelf sinks while it waits. Each cord is as long as the time until the next
+ * heartbeat of its node. Where it ends, the shelf leaves the bell hanging, and it
+ * rings.
+ *
+ * The rest of each cord is rolled up in the beam, so nobody can see how long it is.
+ * A bell that stands looks the same whether its node is late or has crashed.
+ */
+export const nodes = ["A", "B", "C"] as const;
+type Node = (typeof nodes)[number];
+
+export interface Waited {
+  /** How long it has waited, and how long it is going to, in milliseconds. */
+  wait: number;
+  goal: number;
+  /** Whether C has crashed. If not, its heartbeat is only very late. */
+  crashed: boolean;
+}
+
+/** How long the reader can wait, in milliseconds. */
+export const waits = { least: 50, most: 400, step: 50 } as const;
+/** From the last heartbeat of each node to its next one. They send one every 100 ms. */
+export const beats: Readonly<Record<Node, number>> = { A: 100, B: 200, C: 350 };
+/** The cord of a node that has crashed is longer than anybody can wait. */
+const never = 480;
+/**
+ * A bell is free this long before its mark, so that it hangs clear of the shelf when
+ * its heartbeat arrives just as the wait ends.
+ */
+const early = 40;
+/** The mark that the shelf is at, or sinks to. */
+const mark = (ms: number) =>
+  Math.ceil((ms + early) / waits.step - 1) * waits.step;
+
+// Lengths are in millimeters, and angles in degrees.
+
+/** How high the top of the shelf is after so many milliseconds. */
+export const level = (ms: number) => 132 - 0.27 * ms;
+const shelf = { thick: 15, deep: 22 } as const;
+const post = { x: 110, wide: 23, deep: 7 } as const;
+const beam = { under: 170, thick: 9.8 } as const;
+const places: Readonly<Record<Node, number>> = { A: -59, B: 0, C: 59 };
+/** Heights are from the lip of the bell. Its clapper hangs from `pivot`. */
+export const bell = {
+  wide: 20.5,
+  loop: 46.9,
+  pivot: 33.5,
+  weight: 17,
+  clapper: 44.5,
+  ball: 8.4,
+} as const;
+/** So far above the shelf, a bell has room to swing, and later its clapper too. */
+const rings = { bell: 2.5, clapper: bell.clapper - bell.pivot + bell.ball };
+/** For each second. Weaker than on a desk, so that the eye can follow a swing. */
+const gravity = 7000;
+const RADIANS = Math.PI / 180;
+
+/** Something that hangs and swings. */
+class Pendulum {
+  speed = 0;
+  constructor(public at: number) {}
+  /** `long` is its length. It can't go further than `most` from `middle`. */
+  step(seconds: number, long: number, most: number, middle = 0) {
+    this.speed -= ((gravity / long) * this.at + 2.9 * this.speed) * seconds;
+    this.at += this.speed * seconds;
+    if (Math.abs(this.at - middle) > most) {
+      this.at = clamp(this.at, middle - most, middle + most);
+      this.speed *= -0.4;
+    }
+    if (Math.abs(this.at) < 0.12 && Math.abs(this.speed) < 1.6)
+      this.at = this.speed = 0;
+    return this.speed !== 0;
+  }
+}
+
+class Bell {
+  readonly swing: Pendulum;
+  readonly clapper: Pendulum;
+  #above = 0;
+
+  constructor(swing = 0, clapper = 0) {
+    this.swing = new Pendulum(swing);
+    this.clapper = new Pendulum(clapper);
+  }
+  /** `above` is how far it hangs above the shelf, and `cord` how long its cord is. */
+  step(seconds: number, above: number, cord: number) {
+    const passes = (height: number) => this.#above <= height && above > height;
+    if (passes(rings.bell)) this.swing.speed = 150;
+    if (passes(rings.clapper))
+      this.clapper.speed = -Math.sign(this.swing.speed) * 150;
+    this.#above = above;
+    // It can't swing into the shelf, and its clapper knocks against its side.
+    const room = Math.asin(clamp(above / bell.wide)) / RADIANS;
+    const inside = mix(8, 21, clamp(above / rings.clapper));
+    const long = cord + bell.loop - bell.weight;
+    const swings = this.swing.step(seconds, long, room);
+    const { clapper } = this;
+    return clapper.step(seconds, bell.clapper, inside, this.swing.at) || swings;
+  }
+}
+
+export class FailureMachine extends Machine<Waited> {
+  crashed = true;
+  /** How long it has waited, which is how far the shelf has sunk. */
+  readonly shelf = new Glide(150, { fast: 160 });
+  /** Where the cord of C ends, also in milliseconds. */
+  readonly last = new Glide(never, { fast: 300 });
+  /** The page opens while A rings, because its heartbeat has just arrived. */
+  readonly bells = { A: new Bell(9, -10), B: new Bell(), C: new Bell() };
+  /** Where the shelf was when the reader took it. */
+  #taken?: number;
+  /** The shelf sinks slowly by itself, and it is quick in a hand. */
+  #pace = 1;
+
+  protected greet() {
+    this.wait(250, 0.5);
+  }
+  wait(ms: number, pace = 1) {
+    this.shelf.goal = clamp(ms, waits.least, waits.most);
+    this.#pace = pace;
+    this.begin();
+  }
+  /** Waits for one mark more. After the longest wait comes the shortest. */
+  longer() {
+    const now = mark(this.shelf.goal);
+    this.wait(now < waits.most ? now + waits.step : waits.least);
+  }
+  /** The reader moves the shelf by hand. When they let go, it sinks to a mark. */
+  pull(moved?: number) {
+    if (moved === undefined) {
+      this.#taken = undefined;
+      return this.wait(mark(this.shelf.goal));
+    }
+    this.#taken ??= this.shelf.at;
+    this.wait(this.#taken - moved / (level(0) - level(1)), 6);
+  }
+  crash(crashed: boolean) {
+    this.crashed = crashed;
+    this.last.goal = crashed ? never : beats.C;
+    this.begin();
+  }
+
+  protected read(): Waited {
+    const { at, goal } = this.shelf;
+    return { wait: mark(at), goal: mark(goal), crashed: this.crashed };
+  }
+  protected move(seconds: number) {
+    let moving = this.shelf.step(seconds * this.#pace);
+    moving = this.last.step(seconds) || moving;
+    for (const node of nodes) {
+      const one = this.bells[node];
+      moving = one.step(seconds, this.above(node), this.cord(node)) || moving;
+    }
+    return moving;
+  }
+
+  /** How far a bell hangs above the shelf. One that stands is at 0. */
+  above(node: Node) {
+    const end = node === "C" ? this.last.at : beats[node];
+    return Math.max(0, level(end - early) - level(this.shelf.at));
+  }
+  /** How much of its cord is out of the beam. */
+  cord(node: Node) {
+    return beam.under - bell.loop - level(this.shelf.at) - this.above(node);
+  }
+  /** Where the parts of a bell are, from the beam to its clapper. */
+  where(node: Node) {
+    const { swing, clapper } = this.bells[node];
+    const down = ([x, y]: Vector, far: number, angle: number): Vector => [
+      x + far * Math.sin(angle * RADIANS),
+      y - far * Math.cos(angle * RADIANS),
+      0,
+    ];
+    const hole: Vector = [places[node], beam.under, 0];
+    const loop = down(hole, this.cord(node), swing.at * 0.4);
+    const lip = down(loop, bell.loop, swing.at);
+    const pivot = down(loop, bell.loop - bell.pivot, swing.at);
+    const [x, low] = down(pivot, bell.clapper, clapper.at);
+    // The clapper lies on the shelf, until its bell is high enough to lift it.
+    const y = Math.max(low, level(this.shelf.at) + bell.ball);
+    const ball: Vector = [x, y, 0];
+    // Its stem ends at the top of the ball.
+    const up = (bell.ball - 0.5) / Math.hypot(pivot[0] - x, pivot[1] - y);
+    const stem: Vector = [mix(x, pivot[0], up), mix(y, pivot[1], up), 0];
+    return { hole, loop, lip, pivot, stem, ball };
+  }
+}
+
+export const machine = () => new FailureMachine();
+
+/** Part of an oval around a middle, in as few pieces as still look round. */
+const oval = (
+  [x, y]: Point,
+  [wide, high]: Point,
+  [from, to]: Point,
+  pieces = 8,
+) =>
+  Array.from({ length: pieces + 1 }, (_, i): Point => {
+    const angle = (from + ((to - from) * i) / pieces) * RADIANS;
+    return [x + wide * Math.cos(angle), y + high * Math.sin(angle)];
+  });
+const ball = (radius: number) =>
+  oval([0, 0], [radius, radius], [-90, 90], 12).map(
+    ([r, y], i): Point => [i % 12 ? r : 0, y],
+  );
+/** The side of a bell: down the inside, over its lip, and up past a moulding. */
+const side: Point[] = [
+  [0, 33.9],
+  [13, 27.4],
+  [18.1, 0.4],
+  [19.5, 0],
+  [20.5, 1.5],
+  [19.9, 3.9],
+  [18.1, 7.6],
+  [18.4, 8.9],
+  [17.1, 10],
+  [16.2, 14.5],
+  ...oval([3.2, 25.9], [11.8, 11.5], [0, 90]),
+  [3, 39.3],
+  [0, 39.5],
+];
+/** The reader is a bit to the right and above, and the letters look at them. */
+const [turn, lean] = [14, 18];
+const facing = (angle: number): Point => [
+  Math.sin(angle * RADIANS),
+  Math.cos(angle * RADIANS),
+];
+
+export const scene: ModelScene<FailureMachine> = {
+  label:
+    "Three bells stand on a shelf that says suspected, one for each of the nodes A, B and C. A cord ties each bell to a beam above it that says network. The shelf sinks past a scale of 0 to 400 milliseconds, which is how long another node waits for their heartbeats. When a heartbeat arrives, its bell is left hanging and rings; a bell that still stands looks the same whether its node is late or has crashed.",
+  says({ wait, crashed }) {
+    const after = `suspected after ${wait} ms`;
+    if (wait < beats.A)
+      return `All three are ${after}. No heartbeat comes that soon.`;
+    if (wait < beats.B)
+      return crashed
+        ? `B and C are ${after}. C crashed, but B is only late.`
+        : `B and C are ${after}, but both are only late.`;
+    if (crashed)
+      return `Only C is suspected. It crashed, and it took ${wait} ms to notice.`;
+    if (wait < beats.C)
+      return `C is ${after}, but it is only late. A crash looks the same.`;
+    return `No node is ${after}. C was only very late.`;
+  },
+  size: [644, 440],
+  view: { turn, lean, at: [15, 90, 0], across: 316 },
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+    for (const x of [-post.x, post.x]) {
+      const foot = bench.rect(post.wide, 66, 10.6);
+      add(bench.slab(foot, 8, { round: 1.5 }), "board", { at: [x, 0, 0] });
+      const plank = bench.rect(post.wide, post.deep, 3.4);
+      add(bench.slab(plank, beam.under), "board", { at: [x, 6, 0] });
+    }
+    const height = beam.under + beam.thick;
+    const half = post.x + 23;
+    const end = oval([0, 10], [beam.thick, 10], [-90, 0]);
+    const bar = [
+      ...end,
+      ...end.toReversed().map(([r, y]): Point => [r, 2 * half - y]),
+    ];
+    add(bench.turned(bar), "board", { at: [-half, height, 0], up: "x" });
+    const [rise, front] = facing(lean);
+    print("network", 11.4, {
+      at: [0, height + beam.thick * rise, beam.thick * front],
+      up: [0, rise, front],
+      roll: beam.thick,
+    });
+
+    // The scale. A number is where the handle points after so many milliseconds.
+    const face = post.deep / 2;
+    const middle = (ms: number) => level(ms) - shelf.thick / 2;
+    print("ms", 6.8, { at: [post.x, middle(-50), face], up: "z" });
+    for (let ms = 0; ms <= waits.most; ms += 100)
+      print(`${ms}`, 6.8, { at: [post.x, middle(ms), face], up: "z" });
+    for (let ms = 50; ms <= waits.most; ms += 100)
+      add(bench.flat(bench.rect(6, 1)), "print", {
+        at: [post.x, middle(ms), face],
+        up: "z",
+      });
+
+    // The shelf goes around one post, and behind the other, which has the scale.
+    const on = "shelf";
+    joint(on, { at: [0, level(0), 0] });
+    const y = middle(0);
+    const inner = post.x - 12.5;
+    const board: Point[] = [
+      [inner, -shelf.deep],
+      [inner, 4.6],
+      [post.x + 16, 4.6],
+      [post.x + 16, -11],
+      [post.x + 24, -11],
+      [post.x + 24, 14],
+      [inner, 14],
+      [inner, shelf.deep],
+      [-inner, shelf.deep],
+      [-inner, 11],
+      [-post.x - 17, 11],
+      [-post.x - 17, -11],
+      [-inner, -11],
+      [-inner, -shelf.deep],
+    ];
+    const hole = bench.rect(post.wide + 2, post.deep + 2, 3.6, [-post.x, 0]);
+    add(
+      bench.slab(bench.polygon(board, 2.6), shelf.thick, {
+        round: 1.5,
+        holes: [hole],
+      }),
+      "record",
+      { at: [0, y - shelf.thick / 2, 0], on },
+    );
+    print("suspected", 8.2, { at: [0, y + 1, shelf.deep], up: "z", on });
+    // Its handle: a ball to pull, and a point that shows the time.
+    const point = bench.polygon(
+      [
+        [post.x + 10, 0],
+        [post.x + 18, -5.4],
+        [post.x + 18, 5.4],
+      ],
+      0.8,
+    );
+    add(bench.slab(point, 3.4), "machine", { at: [0, y, 4.6], up: "z", on });
+    add(bench.rod(2.6, 10), "machine", {
+      at: [post.x + 22, y, 1],
+      up: "x",
+      on,
+    });
+    add(bench.turned(ball(8.4)), "machine", { at: [post.x + 37.5, y, 1], on });
+
+    const cup = bench.turned(side);
+    const round = oval([0, bell.loop - 3.8], [3.6, 3.6], [0, 360], 16);
+    const loop = bench.tube(
+      round.slice(1).map(([r, h]): Vector => [r, h, 0]),
+      1.2,
+      { closed: true },
+    );
+    const cord = bench.turned([
+      [0.8, 0],
+      [0.8, 100],
+    ]);
+    const stem = bench.turned([
+      [0.8, 0],
+      [0.8, 50],
+      [1.7, 100],
+    ]);
+    const [right, near] = facing(turn);
+    for (const node of nodes) {
+      add(bench.ring(4.4, 1.6, 3), "pin", {
+        at: [places[node], beam.under - 1.6, 0],
+      });
+      joint(`cord${node}`);
+      add(cord, "pin", { on: `cord${node}` });
+      joint(`bell${node}`, { axis: "z" });
+      for (const part of [cup, loop]) add(part, "pin", { on: `bell${node}` });
+      print(node, 12.5, {
+        at: [15.65 * right, 20.2, 15.65 * near],
+        up: [right, 0.105, near],
+        bend: 15.65,
+        on: `bell${node}`,
+      });
+      joint(`stem${node}`);
+      add(stem, "pin", { on: `stem${node}` });
+      joint(`clapper${node}`);
+      add(bench.turned(ball(bell.ball)), "follow", { on: `clapper${node}` });
+    }
+  },
+  press: { shelf: (one) => one.longer() },
+  pull: { shelf: (one, moved) => one.pull(moved) },
+  set(rig, one) {
+    return () => {
+      rig.slide("shelf", level(one.shelf.at) - level(0));
+      for (const node of nodes) {
+        const { hole, loop, lip, pivot, stem, ball } = one.where(node);
+        rig.span(`cord${node}`, hole, loop);
+        rig.place(`bell${node}`, lip);
+        rig.turn(`bell${node}`, one.bells[node].swing.at);
+        rig.span(`stem${node}`, pivot, stem);
+        rig.place(`clapper${node}`, ball);
+      }
+    };
+  },
+};

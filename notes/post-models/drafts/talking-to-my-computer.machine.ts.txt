@@ -1,0 +1,451 @@
+import {
+  dice,
+  Glide,
+  Machine,
+  mix,
+  Path,
+  Player,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A word with two sides, on a console with the end of a keyboard. Each letter stands
+ * on a disc, in front of two shorter bars. Seen from the front it is text. Turned by
+ * a quarter, it is three bars of sound. It can't show both.
+ *
+ * The key decides which: while it is down, it holds all letters at their sound, so
+ * nothing can be read yet. When it comes up, they turn from left to right. That is
+ * Whisper, which gets the recording only now, and writes one piece after the other.
+ *
+ * Lengths are in millimeters, angles in degrees, and times in seconds.
+ */
+export const word = [..."hello"];
+
+const DEGREE = Math.PI / 180;
+const box = { wide: 204, high: 21, lip: 3.4, back: -27, edge: 14, slope: 35 };
+/** As on a real keyboard: option is one key wide, command a bit more, and space the rest. */
+const keys = {
+  row: 190,
+  unit: 30.6,
+  gap: 2.4,
+  deep: 25.4,
+  high: 5,
+  dish: 1.2,
+  down: 3.4,
+};
+const disc = { apart: 38, radius: 18.4, high: 1.6, z: -6 };
+/** The parts of a letter: how thick each is, how far apart, and how deep in its disc. */
+const bar = { thick: 6.5, wide: 5.4, apart: 12.2, sunk: 0.75 };
+
+/**
+ * The letters, drawn as in a font: M moves, L is a line, and C a curve. `turns` is
+ * the way to their sound side, and `bars` how high the two behind them are, and where.
+ */
+interface Letter {
+  outline: string;
+  turns: 1 | -1;
+  bars: readonly [number, number];
+  behind: number;
+}
+const h = `M -13.6 3 C -13.6 1.2 -12.4 0 -10.6 0 L -7.2 0 C -5.4 0 -4.2 1.2 -4.2 3 L -4.2 17.4
+  C -4.2 22.3 -2.5 24.6 .2 24.6 C 2.8 24.6 4.2 22.4 4.2 18.2 L 4.2 3 C 4.2 1.2 5.4 0 7.2 0
+  L 10.6 0 C 12.4 0 13.6 1.2 13.6 3 L 13.6 19.4 C 13.6 28 9.8 33 4.2 33 C 1.6 33 -.6 32 -2.2 30.5
+  C -3.3 29.5 -4.2 30.2 -4.2 31.8 L -4.2 45.3 C -4.2 47.9 -6.3 50 -8.9 50 C -11.5 50 -13.6 47.9 -13.6 45.3`;
+const e = `M 14.4 17.8 C 14.4 27 8.8 33 .3 33 C -8.6 33 -14.4 26.5 -14.4 16.5
+  C -14.4 6.2 -8.4 0 1.2 0 C 5.6 0 9.3 1 11.8 3 C 14.2 5 14.2 8 12.4 9.7 C 10.9 11 9 10.6 7.5 9.7
+  C 5.8 8.6 3.9 8 1.7 8 C -2 8 -4.4 10 -5.1 13.4 L 11.1 13.4 C 13.2 13.4 14.4 14.6 14.4 16.4
+  M -5 20 C -4.4 23.6 -2.6 25.4 .3 25.4 C 3.2 25.4 5 23.6 5.4 20`;
+const l = `M -8.8 12.6 C -8.8 4.4 -4.2 0 3 0 L 4.2 0 C 7 0 8.8 1.8 8.8 4.2 C 8.8 6.6 7.1 8.4 4.8 8.4
+  C 2 8.4 .6 9.8 .6 12.6 L .6 45.3 C .6 47.9 -1.5 50 -4.1 50 C -6.7 50 -8.8 47.9 -8.8 45.3`;
+const o = `M 0 0 C 9.2 0 14.8 6.3 14.8 16.5 C 14.8 26.7 9.2 33 0 33 C -9.2 33 -14.8 26.7 -14.8 16.5
+  C -14.8 6.3 -9.2 0 0 0
+  M 0 8.2 C -3.7 8.2 -5.6 11 -5.6 16.5 C -5.6 22 -3.7 24.8 0 24.8 C 3.7 24.8 5.6 22 5.6 16.5 C 5.6 11 3.7 8.2 0 8.2`;
+const letters: readonly Letter[] = [
+  { outline: h, turns: 1, bars: [27, 12], behind: -8.9 },
+  { outline: e, turns: 1, bars: [9, 16], behind: -8.4 },
+  { outline: l, turns: 1, bars: [37, 22], behind: -4.1 },
+  { outline: l, turns: 1, bars: [20, 34], behind: -4.1 },
+  { outline: o, turns: -1, bars: [16, 8], behind: 8.6 },
+];
+/** How high the three parts of a letter are: the letter itself, and its bars. */
+const heights = letters.map(({ outline, bars }) => [
+  outline.includes("50") ? 50 : 33,
+  ...bars,
+]);
+
+export interface Voice {
+  /** Whether the key is down, so that the computer listens. */
+  held: boolean;
+  /** Whether everything that was said is text now. */
+  written: boolean;
+  /** The letter that the reader turned by hand. */
+  turned: string;
+}
+
+export class VoiceMachine extends Machine<Voice> {
+  held = false;
+  written = false;
+  turned = "";
+  /** How far each letter is turned: 0 is text, and 90 is sound, where it hits a stop. */
+  readonly letters = word.map(
+    () => new Swing(90, { stiff: 200, loose: 0.42, high: 90 }),
+  );
+  readonly key = new Glide(0, { fast: 60 });
+  /** How loud the reader talks, from 0 to 1, and for how long already. */
+  readonly loud = new Glide(0, { fast: 6 });
+  talked = 0;
+  /** How many letters Whisper has begun to write. */
+  #begun = 0;
+  readonly #player = new Player();
+  readonly #beats: readonly (readonly [number, number])[];
+
+  constructor() {
+    super();
+    const next = dice(5);
+    this.#beats = Array.from({ length: 3 * word.length }, () => [
+      13 + next() * 9,
+      23 + next() * 15,
+    ]);
+    // The page opens right after the key came up: two letters are text already.
+    for (const [i, at] of [0, 0, 48].entries()) this.letters[i]!.put(at);
+    this.#begun = 2;
+  }
+
+  protected greet() {
+    this.#player.play(this.#write());
+    this.begin();
+  }
+  hold() {
+    if (this.held) return;
+    this.held = true;
+    this.written = false;
+    this.turned = "";
+    this.#begun = 0;
+    this.key.goal = -keys.down;
+    this.#player.play(this.#listen());
+    this.begin();
+  }
+  letGo() {
+    if (!this.held) return;
+    this.held = false;
+    this.key.goal = 0;
+    this.loud.goal = 0;
+    this.#player.play(this.#write());
+    this.begin();
+  }
+  /** The reader turns one letter by hand. */
+  turn(i: number) {
+    if (this.written) {
+      this.turned = word[i]!;
+      this.#player.play(this.#show(i));
+    } else if (this.held) {
+      // The key holds it, so it only shakes.
+      this.letters[i]!.speed = -240;
+    } else if (!this.#player.busy) this.#player.play(this.#write());
+    this.begin();
+  }
+
+  /** The key pulls every letter to its sound, and the reader says hello. */
+  *#listen(): Script {
+    yield 0.05;
+    for (const one of this.letters) one.goal = 90;
+    yield 0.25;
+    this.loud.goal = 1;
+    yield 1.7;
+    this.loud.goal = 0;
+  }
+  /** The key is up, and Whisper has the whole recording. It writes from left to right. */
+  *#write(): Script {
+    yield 0.16;
+    while (this.#begun < word.length) {
+      this.letters[this.#begun]!.goal = 0;
+      this.#begun += 1;
+      yield 0.12;
+    }
+    yield () => this.letters.at(-1)!.at < 8;
+    this.written = true;
+  }
+  /** One letter shows its other side, and its spring turns it back. */
+  *#show(i: number): Script {
+    this.letters.forEach((one, k) => (one.goal = k === i ? 90 : 0));
+    yield 0.95;
+    this.letters[i]!.goal = 0;
+  }
+
+  protected read(): Voice {
+    return { held: this.held, written: this.written, turned: this.turned };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    for (const part of [this.key, this.loud, ...this.letters])
+      moving = part.step(seconds) || moving;
+    this.talked += this.loud.at * seconds;
+    return moving;
+  }
+  /** How far a part of a letter has sunk into its disc. Sound makes them jump. */
+  dip(letter: number, part: number) {
+    if (!this.loud.at) return 0;
+    const [slow, quick] = this.#beats[letter * 3 + part]!;
+    const beat =
+      0.5 -
+      0.3 * Math.cos(this.talked * slow) -
+      0.2 * Math.cos(this.talked * quick);
+    return this.loud.at * beat * heights[letter]![part]! * 0.3;
+  }
+}
+
+export const machine = () => new VoiceMachine();
+
+// ---- shapes that the kit doesn't have
+
+/** Reads an outline, and after it those of its holes. */
+function loopsOf(outline: string): Point[][] {
+  const loops: Point[][] = [];
+  let at: Point = [0, 0];
+  for (const [, does, numbers] of outline.matchAll(/([MLC])([^MLC]*)/g)) {
+    const n = numbers!.trim().split(/\s+/).map(Number);
+    const to: Point = [n.at(-2)!, n.at(-1)!];
+    if (does === "M") loops.push([to]);
+    else if (does === "L") loops.at(-1)!.push(to);
+    else {
+      const from = at;
+      const steps = Math.hypot(to[0] - from[0], to[1] - from[1]) > 9 ? 8 : 5;
+      const curve = (k: 0 | 1, t: number) =>
+        from[k] * (1 - t) ** 3 +
+        3 * n[k]! * (1 - t) ** 2 * t +
+        3 * n[2 + k]! * (1 - t) * t ** 2 +
+        to[k] * t ** 3;
+      for (let i = 1; i <= steps; i += 1)
+        loops.at(-1)!.push([curve(0, i / steps), curve(1, i / steps)]);
+    }
+    at = to;
+  }
+  return loops;
+}
+
+/** A skin over rings of equally many points, from the desk up. Nobody sees its bottom. */
+function skin(rings: readonly (readonly Vector[])[]) {
+  const around = rings[0]!.length;
+  const points = rings.flat();
+  const faces: number[][] = [];
+  for (let at = 0; at < points.length - around; at += around)
+    for (let i = 0; i < around; i += 1) {
+      const [a, b] = [at + i, at + ((i + 1) % around)];
+      faces.push([a, b, b + around], [a, b + around, a + around]);
+    }
+  const top = points.length - around;
+  for (let i = 2; i < around; i += 1) faces.push([top, top + i - 1, top + i]);
+  // Every point faces the way of the faces around it, and most of the large ones.
+  const normals = points.map(() => [0, 0, 0]);
+  for (const face of faces) {
+    const [a, b, c] = face.map((i) => points[i]!) as [Vector, Vector, Vector];
+    const [u, v] = [b, c].map((p) => p.map((s, k) => s - a[k]!)) as [
+      number[],
+      number[],
+    ];
+    const out = [0, 1, 2].map((k) => {
+      const [p, q] = [(k + 1) % 3, (k + 2) % 3];
+      return u[p]! * v[q]! - u[q]! * v[p]!;
+    });
+    for (const i of face) out.forEach((s, k) => (normals[i]![k]! += s));
+  }
+  return {
+    positions: points.flat(),
+    normals: normals.flatMap((n) => n.map((s) => s / Math.hypot(...n))),
+    corners: faces.flat(),
+  };
+}
+
+/** A rectangle as seen from above, with one radius behind and one in front. */
+function ring(
+  y: number,
+  { right, back, front }: { right: number; back: number; front: number },
+  [behind, before]: readonly [number, number],
+): Vector[] {
+  const corner = (x: number, z: number, radius: number, from: number) =>
+    Array.from({ length: 8 }, (_, i): Vector => {
+      const angle = (from + (i / 7) * 90) * DEGREE;
+      return [x + radius * Math.cos(angle), y, z - radius * Math.sin(angle)];
+    });
+  const corners = [
+    corner(right - before, front - before, before, -90),
+    corner(right - behind, back + behind, behind, 0),
+    corner(behind - right, back + behind, behind, 90),
+    corner(before - right, front - before, before, 180),
+  ];
+  // A few more in between, so that a long side can bend as well.
+  return corners.flatMap((one, i) => {
+    const [from, to] = [one.at(-1)!, corners[(i + 1) % 4]![0]!];
+    const between = [0.2, 0.4, 0.6, 0.8].map(
+      (t): Vector => [mix(from[0], to[0], t), y, mix(from[2], to[2], t)],
+    );
+    return [...one, ...between];
+  });
+}
+
+/** The console: straight behind and at its ends, and with a slope in front. */
+function wedge() {
+  const { wide, high, lip, back, edge, slope } = box;
+  const foot = edge + (high - lip) / Math.tan(slope * DEGREE);
+  const front = new Path(
+    [
+      [0, 0, foot],
+      [0, lip, foot],
+      [0, high, edge],
+      [0, high, 0],
+    ],
+    8,
+  );
+  return skin(
+    front.points.map(([, y, z], i) => {
+      // Its upper edge is round, and the one on the desk a little.
+      const over = Math.max(0, y - high + 1.6);
+      const inward = i ? 1.6 - Math.sqrt(1.6 ** 2 - over ** 2) : 0.6;
+      const right = wide / 2 - inward;
+      const place = { right, back: back + inward, front: i ? z : z - 0.6 };
+      return ring(y, place, [20 - inward, 10]);
+    }),
+  );
+}
+
+/** A flat key with round edges, dished for a finger. */
+function cap(wide: number) {
+  const { deep, high } = keys;
+  const at = (inward: number, y: number) => {
+    const [right, front] = [wide / 2 - inward, deep / 2 - inward];
+    return ring(y, { right, front, back: -front }, [3.4, 3.4]);
+  };
+  const edge = [0, 18, 36, 54, 72, 90].map((angle) =>
+    at(
+      0.3 + 1.5 * (1 - Math.cos(angle * DEGREE)),
+      high - 1.5 * (1 - Math.sin(angle * DEGREE)),
+    ),
+  );
+  const rim = edge.at(-1)!;
+  const [a, b] = [wide / 2 - 1.8, deep / 2 - 1.8];
+  const dish = [0.9, 0.75, 0.6, 0.45, 0.3, 0.15, 0.03].map((part) =>
+    rim.map(([x, , z]): Vector => {
+      const deepest = (1 - ((x * part) / a) ** 2) * (1 - ((z * part) / b) ** 2);
+      return [x * part, high - keys.dish * deepest, z * part];
+    }),
+  );
+  return skin([at(0, 0), ...edge, ...dish]);
+}
+
+const size = [644, 344] as const;
+const view = { turn: -14, lean: 20, at: [0, 29, 4], across: 226 } as const;
+/** How a letter has to stand to look straight at the reader, whose lens sees 11 degrees. */
+const looks = word.map((_, i) => {
+  const far = view.across / 2 / Math.tan(5.5 * DEGREE) / (size[0] / size[1]);
+  const flat = far * Math.cos(view.lean * DEGREE);
+  const x = flat * Math.sin(view.turn * DEGREE) - (i - 2) * disc.apart;
+  const z = flat * Math.cos(view.turn * DEGREE) + view.at[2] - disc.z;
+  return Math.atan2(x, z) / DEGREE;
+});
+
+export const scene: ModelScene<VoiceMachine> = {
+  label:
+    "A low console with the end of a keyboard on its front: the space bar, command, and a black key, option. On top stand five orange letters, hello, each on a disc and in front of two shorter bars. While the key is down, all of them are turned by a quarter, so that you see fifteen bars of sound and no text.",
+  says({ held, written, turned }) {
+    if (held)
+      return "The key is down. The computer hears sound, and writes nothing yet.";
+    if (turned)
+      return `No part of the sound is an ${turned}. Whisper hears all of it, and picks likely words.`;
+    if (written)
+      return "The key is up. Whisper wrote what it heard, without the internet: hello.";
+    return "The key came up. Whisper is turning the sound into text.";
+  },
+  size,
+  view,
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+    add(wedge(), "board");
+
+    // The end of the last row of a keyboard, where a unit is as wide as a letter's key.
+    const { row, deep, gap, unit } = keys;
+    const [sine, cosine] = [Math.sin, Math.cos].map((f) =>
+      f(box.slope * DEGREE),
+    ) as [number, number];
+    const up: Vector = [0, cosine, sine];
+    const middle = {
+      y: (box.high + box.lip) / 2,
+      z: box.edge + ((box.high - box.lip) / 2) * (cosine / sine),
+    };
+    const option = unit - gap;
+    const command = 1.25 * unit - gap;
+    const space = row - option - command - 2 * gap;
+    const place = (x: number): Vector => [x, middle.y, middle.z];
+    /** On a key, a bit in front of its middle. */
+    const face = (x: number): Vector => [
+      x,
+      middle.y + keys.high * cosine - 0.13 * deep * sine,
+      middle.z + keys.high * sine + 0.13 * deep * cosine,
+    ];
+    add(cap(space), "record", { at: place((space - row) / 2), up });
+    const x = row / 2 - option / 2;
+    const beside = row / 2 - option - gap - command / 2;
+    add(cap(command), "record", { at: place(beside), up });
+    print("command", 4.6, { at: face(beside), up });
+    joint("option", { at: place(x), axis: up });
+    add(cap(option), "machine", { at: place(x), up, on: "option" });
+    print("option", 4.6, { at: face(x), up, on: "option", paint: "record" });
+
+    const round = bench.polygon(
+      Array.from({ length: 52 }, (_, i): Point => {
+        const angle = (i / 52) * 360 * DEGREE;
+        return [disc.radius * Math.cos(angle), disc.radius * Math.sin(angle)];
+      }),
+    );
+    const plate = bench.slab(round, disc.high, { round: 0.65 });
+    letters.forEach(({ outline, bars, behind }, i) => {
+      const at: Vector = [
+        (i - 2) * disc.apart,
+        box.high + disc.high - bar.sunk,
+        disc.z,
+      ];
+      add(plate, "record", { at: [at[0], box.high, at[2]] });
+      joint(`letter${i}`, { at });
+      const [around, ...holes] = loopsOf(outline);
+      const parts = [
+        bench.slab(around!, bar.thick, { holes, round: 2.3 }),
+        ...bars.map((high) =>
+          bench.slab(
+            bench.rect(bar.wide, high, 2.4, [behind, high / 2]),
+            bar.thick,
+            { round: 2.3 },
+          ),
+        ),
+      ];
+      parts.forEach((part, k) => {
+        const on = `bar${i}${k}`;
+        joint(on, { at, on: `letter${i}` });
+        const z = at[2] + (1 - k) * bar.apart - bar.thick / 2;
+        add(part, "follow", { at: [at[0], at[1], z], up: "z", on });
+      });
+    });
+  },
+  press: {
+    option: (one) => (one.held ? one.letGo() : one.hold()),
+    ...Object.fromEntries(
+      word.map((_, i) => [`letter${i}`, (one: VoiceMachine) => one.turn(i)]),
+    ),
+  },
+  // A press that moves holds the key for as long as it lasts.
+  pull: {
+    option: (one, moved) => (moved === undefined ? one.letGo() : one.hold()),
+  },
+  set(rig, one) {
+    return () => {
+      rig.slide("option", one.key.at);
+      letters.forEach(({ turns }, i) => {
+        rig.turn(`letter${i}`, looks[i]! + turns * one.letters[i]!.at);
+        for (const k of [0, 1, 2]) rig.slide(`bar${i}${k}`, -one.dip(i, k));
+      });
+    };
+  },
+};

@@ -1,0 +1,139 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import { machine, scene, type BasementMachine } from "./anton.machine";
+
+const moment = 1 / 60;
+const rest = (one: BasementMachine) => {
+  let seconds = 0;
+  while (one.step(moment)) expect((seconds += moment)).toBeLessThan(20);
+};
+const says = (one: BasementMachine) => scene.says(one.now());
+/** The cup is in the basement, and the drawer is shut behind it. */
+const inside = ({ cup, drawer }: BasementMachine) =>
+  cup === "drawer" && drawer.at === 0;
+
+describe("the house with a drawer", () => {
+  it("opens while the basement pushes its drawer out to Cloudflare", () => {
+    const one = machine();
+    const before = one.drawer.at;
+    expect(says(one)).toMatch(/pushing its drawer out/);
+    one.arrive();
+    rest(one);
+    expect(one.drawer.at).toBeGreaterThan(before);
+    expect(one.now()).toMatchObject({ doing: "waits", open: true });
+    expect(one.cup).toBe("arm");
+  });
+
+  it("keeps a real request inside until it is answered", () => {
+    const one = machine();
+    one.send();
+    rest(one);
+    expect(inside(one)).toBe(true);
+    expect(one.now()).toMatchObject({ doing: "sends", asking: true, took: 0 });
+    one.answered(84);
+    expect(says(one)).not.toMatch(/84/);
+    rest(one);
+    expect(one.cup).toBe("arm");
+    expect(says(one)).toMatch(/real request.* 84 ms/);
+
+    // Even an answer that is there at once can be seen.
+    let seconds = 0;
+    one.send();
+    while (one.step(moment)) {
+      if (one.now().asking) one.answered(1);
+      if (inside(one)) seconds += moment;
+    }
+    expect(seconds).toBeGreaterThan(0.58);
+  });
+
+  it("says so when nobody answers, and can try again", () => {
+    const one = machine();
+    one.send();
+    rest(one);
+    one.failed();
+    rest(one);
+    expect(says(one)).toMatch(/didn’t answer/);
+    expect(inside(one)).toBe(true);
+    one.send();
+    rest(one);
+    expect(one.now()).toMatchObject({ doing: "sends", asking: true });
+    one.answered(90);
+    rest(one);
+    expect(says(one)).toMatch(/ 90 ms/);
+  });
+
+  it("lets nothing in while the basement keeps its drawer shut", () => {
+    const one = machine();
+    one.connect(false);
+    rest(one);
+    for (const outside of ["cup", "arm"]) {
+      scene.press[outside]!(one);
+      while (one.step(moment)) {
+        expect(one.cup).toBe("arm");
+        expect(one.drawer.at).toBe(0);
+        expect(one.now()).toMatchObject({ open: false, asking: false });
+      }
+      expect(says(one)).toMatch(/error from Cloudflare/);
+    }
+  });
+
+  it("needs only two computers, and doesn’t call that a real request", () => {
+    const one = machine();
+    for (const which of [0, 1, 2]) {
+      one.knock(which);
+      one.send();
+      let came = false;
+      while (one.step(moment)) {
+        came ||= inside(one);
+        expect(one.now()).toMatchObject({ asking: false, took: 0 });
+      }
+      expect(came).toBe(true);
+      expect(one.computers.map(({ stands }) => stands)).toEqual(
+        [0, 1, 2].map((i) => i !== which),
+      );
+      expect(says(one)).toMatch(/not a real request/);
+    }
+  });
+
+  it("stays true whatever the reader does, and never gets stuck", () => {
+    const next = dice(11);
+    const any = <T>(list: readonly T[]) => list[Math.floor(next() * list.length)]!; // prettier-ignore
+    const one = machine();
+    one.arrive();
+    rest(one);
+    const [up, out] = [one.arm.at, one.drawer.at];
+    for (let i = 0; i < 300; i += 1) {
+      any([
+        ...Object.values(scene.press),
+        () => one.choose(any(["well", "down", "shut"])),
+        () => one.pull((next() - 0.5) * 120),
+        () => one.pull(),
+        () => one.answered(i),
+        () => one.failed(),
+      ])(one);
+      for (let left = next(); left > 0; left -= 1 / 240) {
+        const [cup, drawer] = [one.cup, one.drawer.at];
+        one.step(1 / 240);
+        // With two down, the last one would have no majority.
+        const lying = one.computers.filter(({ stands }) => !stands);
+        expect(lying.length).toBeLessThanOrEqual(1);
+        // The cup changes hands only where the arm and the drawer meet, and the
+        // drawer never moves below a cup that hangs low.
+        if (one.cup !== cup)
+          expect(one.arm.at + out - one.drawer.at).toBeLessThan(0.1);
+        else if (one.cup === "arm" && one.drawer.at !== drawer)
+          expect(one.arm.at).toBe(up);
+      }
+      if (/\d+ ms/.test(says(one)))
+        expect(one.now()).toMatchObject({ doing: "answered", down: false });
+    }
+    one.choose("well");
+    one.failed();
+    rest(one);
+    one.send();
+    rest(one);
+    one.answered(7);
+    rest(one);
+    expect(says(one)).toMatch(/ 7 ms/);
+  });
+});

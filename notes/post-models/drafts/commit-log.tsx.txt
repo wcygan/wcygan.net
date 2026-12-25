@@ -1,0 +1,35 @@
+import { useState } from "react";
+import { Button, Switch } from "~/pieces";
+import { Model } from "~/pieces/model";
+import { after, last, machine, scene } from "./commit-log.machine";
+import still from "./commit-log.still.webp";
+
+export function Replay() {
+  const [one] = useState(machine);
+  return (
+    <Model machine={one} scene={scene} still={still}>
+      {(now) => (
+        <>
+          {now.replaying || after(now).kept.length ? (
+            <Button
+              room="Recovering"
+              working={now.replaying}
+              onClick={() => one.replay()}
+            >
+              {now.replaying ? "Recovering" : "Recover"}
+            </Button>
+          ) : (
+            <Button room="Recovering" onClick={() => one.crash()}>
+              Crash
+            </Button>
+          )}
+          <Switch
+            label={`Entry ${last} is in the log`}
+            on={now.whole}
+            onChange={(on) => one.keep(on)}
+          />
+        </>
+      )}
+    </Model>
+  );
+}

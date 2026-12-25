@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest";
+import { dice, type Vector } from "~/pieces/model";
+import {
+  count,
+  GossipMachine,
+  machine,
+  peg,
+  rise,
+  scene,
+  type Peg,
+} from "./gossip-protocols.machine";
+
+const rest = (one: GossipMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(20);
+};
+const next = (one: GossipMachine) => {
+  one.next();
+  rest(one);
+  return one.now();
+};
+const knowers = (one: GossipMachine) =>
+  new Set(one.pegs.filter(({ knows }) => knows));
+/** The one that stands in the same pocket. */
+const beside = (one: GossipMachine, { place }: Peg) =>
+  one.pegs.find((other) => other.place === (place ^ 1))!;
+
+describe("gossip", () => {
+  it("opens with four that know, each beside one that doesn't", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ round: 3, know: 4, busy: false });
+    for (const each of knowers(one))
+      expect(beside(one, each).knows).toBe(false);
+    expect(scene.says(one.now())).toMatch(
+      /^4 of 12 .* next to one that doesn't/,
+    );
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({ round: 3, know: 8, busy: false });
+    // It goes on until everyone knows, and then starts over with one.
+    expect([next(one).know, next(one).know]).toEqual([10, count]);
+    expect(next(one)).toMatchObject({ round: 0, know: 1, over: false });
+    expect(one.first.knows).toBe(true);
+  });
+
+  it("tells only the one in the same pocket, and nobody forgets", () => {
+    const took: number[] = [];
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const one = new GossipMachine(seed);
+      rest(one);
+      while (one.now().know < count) next(one);
+      next(one);
+      while (one.now().know < count) {
+        const before = knowers(one);
+        const { know } = next(one);
+        for (const each of one.pegs)
+          expect(each.knows).toBe(
+            before.has(each) || before.has(beside(one, each)),
+          );
+        expect(know).toBeLessThanOrEqual(2 * before.size);
+      }
+      took.push(one.round);
+    }
+    // One tells two, two tell four: twelve can't know before the fourth round.
+    expect(Math.min(...took)).toBeGreaterThanOrEqual(4);
+    expect(took.filter((rounds) => rounds <= 6).length).toBeGreaterThan(50);
+    expect(new Set(took).size).toBeGreaterThan(1);
+  });
+
+  it("goes on without the machine that started it, which hears it again", () => {
+    const one = machine();
+    next(one);
+    one.crash(true);
+    rest(one);
+    expect(one.now()).toMatchObject({ know: 7, all: 11, last: "crash" });
+    while (one.now().know < 11) next(one);
+    one.crash(false);
+    rest(one);
+    expect(one.first.knows).toBe(false);
+    expect(one.now()).toMatchObject({ know: 11, all: count, last: "return" });
+    // Whoever is beside it tells it, because all the others know.
+    expect(next(one)).toMatchObject({ know: count, last: "round" });
+    expect(one.first.knows).toBe(true);
+  });
+
+  it("loses the news if the first machine crashes before it told anyone", () => {
+    const one = machine();
+    while (one.now().last !== "start") next(one);
+    // By hand this time: a small pull is not enough.
+    one.pull(8);
+    one.pull();
+    rest(one);
+    expect(one.now()).toMatchObject({ know: 1, out: false });
+    one.pull(30);
+    one.pull();
+    rest(one);
+    expect(one.now()).toMatchObject({ know: 0, over: true, out: true });
+    expect(scene.says(one.now())).toContain("the news is lost");
+    expect(next(one)).toMatchObject({ know: 1, all: count, out: false });
+  });
+
+  it("stays true whatever the reader does, and always comes to rest", () => {
+    const random = dice(5);
+    const one = machine();
+    const tops = () => one.pegs.map((each) => one.top(each));
+    const apart = (a: Vector, b: Vector) =>
+      Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const said = new Set<string>();
+    let [jump, close, heardFromNobody] = [0, Infinity, 0];
+    let last = tops();
+    one.arrive();
+    for (let i = 0; i < 300; i += 1) {
+      const what = random();
+      if (what < 0.45) one.next();
+      else if (what < 0.65) one.crash(!one.out);
+      else if (what < 0.75) one.pull(random() * 60 - 10);
+      else if (what < 0.85) one.pull();
+      for (let left = random() * 240; left > 0; left -= 1) {
+        const before = knowers(one);
+        one.step(1 / 240);
+        said.add(scene.says(one.now()));
+        for (const each of knowers(one))
+          if (!before.has(each) && one.now().last !== "start")
+            heardFromNobody += before.has(beside(one, each)) ? 0 : 1;
+        const now = tops();
+        // They change places only while the lid is shut and nobody can see it.
+        if (one.lid.at > 0)
+          now.forEach((top, k) => {
+            jump = Math.max(jump, apart(top, last[k]!));
+            for (const other of now.slice(k + 1))
+              close = Math.min(close, apart(top, other));
+          });
+        last = now;
+      }
+    }
+    expect(heardFromNobody).toBe(0);
+    expect(jump).toBeLessThan(5);
+    // Two heads touch, and are never in the same place.
+    expect(close).toBeGreaterThan(2 * peg.head - 0.01);
+    expect(close).toBeLessThan(2 * peg.head + 0.5);
+    for (const says of said) expect(says).toMatch(/^[A-Z0-9].{10,78}\.$/);
+    one.pull();
+    rest(one);
+    expect(one.now().busy).toBe(false);
+    for (const { knows, head, lean } of one.pegs)
+      expect([head.at, lean.at]).toEqual([knows ? rise : 0, 0]);
+  });
+});

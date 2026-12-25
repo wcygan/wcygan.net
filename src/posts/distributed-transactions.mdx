@@ -15,9 +15,11 @@ import { TwoPhases } from "./distributed-transactions";
 
 First, a coordinator asks each one to prepare. A node that can commit saves the change, locks the rows, and votes yes. When everyone has voted yes, the coordinator records its decision in storage that survives a restart, and then tells them to commit. If anyone votes no, it tells them to abort.
 
+In MySQL, the coordinator asks with [`XA PREPARE`](https://dev.mysql.com/doc/refman/8.4/en/xa-states.html), and `Query OK` is a yes. Here it stops after it has told only one of the two databases:
+
 <TwoPhases />
 
-A node that voted yes cannot give up just because it is tired of waiting. The coordinator may already have told another node to commit. Until the decision arrives, it can stay [blocked](https://www.cs.ubc.ca/~bestchai/teaching/cs416_2016w2/lectures/lecture-mar22-part2.pdf#page=2), holding its locks.
+A node that voted yes cannot give up just because it is tired of waiting. The coordinator may already have told another node to commit. Until the decision arrives, it can stay [blocked](https://www.cs.ubc.ca/~bestchai/teaching/cs416_2016w2/lectures/lecture-mar22-part2.pdf#page=2), holding its locks. When the coordinator is back, it finds the decision in its log, and tells the nodes that are still waiting.
 
 Distributed SQL databases such as [Spanner](https://cloud.google.com/spanner), [TiDB](https://www.pingcap.com/tidb/), [YugabyteDB](https://www.yugabyte.com/), and [CockroachDB](https://www.cockroachlabs.com/product/overview/) coordinate transactions across shards, and use [consensus](/consensus) to keep copies of each shard.
 

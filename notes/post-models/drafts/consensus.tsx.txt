@@ -1,0 +1,26 @@
+import { useState } from "react";
+import { Button, Choice } from "~/pieces";
+import { Model } from "~/pieces/model";
+import { machine, scene } from "./consensus.machine";
+import still from "./consensus.still.webp";
+
+export function Majority() {
+  const [one] = useState(machine);
+  return (
+    <Model machine={one} scene={scene} still={still}>
+      {({ copies, again, lost }) => (
+        <>
+          <Button working={again} room="Next leader" onClick={() => one.go()}>
+            {again ? "Writing" : lost ? "Write again" : "Next leader"}
+          </Button>
+          <Choice
+            label="Machines that get the write"
+            value={copies}
+            options={[1, 2, 3, 4, 5]}
+            onChange={(many) => one.store(many)}
+          />
+        </>
+      )}
+    </Model>
+  );
+}

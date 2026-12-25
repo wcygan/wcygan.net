@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  machine,
+  voters,
+  type ElectionMachine,
+} from "./leader-election.machine";
+
+const rest = (one: ElectionMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(20);
+};
+const leaders = (one: ElectionMachine) =>
+  (["C", "D"] as const).filter((name) => one.beams[name].at < 0);
+
+describe("the vote", () => {
+  it("opens with two votes, and the third one tips the scale", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ term: 2, C: 2, D: 0 });
+    expect(leaders(one)).toEqual([]);
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({ term: 2, C: 4, D: 0, voting: false });
+    expect(leaders(one)).toEqual(["C"]);
+    expect(one.flags.C.at).toBeGreaterThan(30);
+  });
+  it("has no leader when C and D ask at the same time, until the next term", () => {
+    const one = machine();
+    one.elect();
+    rest(one);
+    one.ask(true);
+    one.elect();
+    rest(one);
+    expect(one.now()).toMatchObject({ term: 3, C: 2, D: 2, voting: false });
+    expect(leaders(one)).toEqual([]);
+    one.ask(false);
+    one.elect();
+    rest(one);
+    expect(one.now()).toMatchObject({ term: 4, C: 4, D: 0 });
+    expect(leaders(one)).toEqual(["C"]);
+  });
+  it("never has two leaders, whatever the reader does", () => {
+    const next = dice(7);
+    const one = machine();
+    one.arrive();
+    for (let i = 0; i < 400; i += 1) {
+      const what = next();
+      if (what < 0.1) one.elect();
+      else if (what < 0.2) one.ask(!one.both);
+      one.step(next() * 0.4);
+      expect(leaders(one).length).toBeLessThanOrEqual(1);
+      expect(one.votes("C") + one.votes("D")).toBeLessThanOrEqual(4);
+      // The one that is down doesn't vote.
+      expect(one.weights.A.way.at).toBe(0);
+    }
+    rest(one);
+    expect(one.now().voting).toBe(false);
+  });
+  it("puts no weight inside another one", () => {
+    for (const both of [false, true]) {
+      const one = machine();
+      one.elect();
+      rest(one);
+      one.ask(both);
+      one.elect();
+      rest(one);
+      const places = voters.filter((v) => v !== "A").map((v) => one.where(v));
+      places.forEach((a, i) =>
+        places.slice(i + 1).forEach((b) => {
+          const apart = Math.hypot(a[0] - b[0], a[2] - b[2]);
+          expect(apart).toBeGreaterThan(17.2);
+        }),
+      );
+    }
+  });
+});

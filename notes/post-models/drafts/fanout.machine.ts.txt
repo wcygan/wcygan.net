@@ -1,0 +1,671 @@
+import {
+  Glide,
+  Machine,
+  mix,
+  smooth,
+  toward,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A toy sewing machine. One turn of its crank is a request. Each bump on the wheel is
+ * a call: it lifts one end of a lever, and the other end pushes the needle bar down.
+ * Both needles hang on that bar, so every call makes both of its reads, whether or not
+ * anybody needs them. Each read is a stitch.
+ *
+ * The ribbon moves on by the same length in every turn, so the seam remembers what
+ * each request cost, and a call that wasn't made is a gap.
+ */
+export interface Seam {
+  /** How many calls the next request makes. */
+  calls: number;
+  /** How many this request has made, or the last one when the crank rests. */
+  made: number;
+  /** Whether a request is on its way. */
+  open: boolean;
+  /** Whether the crank turns, or is about to. */
+  turning: boolean;
+  /** Whether the reader changed the calls since the last request. */
+  changed: boolean;
+}
+
+const RADIANS = Math.PI / 180;
+/** Seen from the front. Its bumps slide out of the rim, and have a round end. */
+const wheel = { x: 82, y: 72, radius: 30 } as const;
+const bump = { out: 8, in: -3, half: 4.6 } as const;
+/** Its axle, and how far it is from there to the roller at each end. */
+const lever = { x: 52, y: 110.7, wheel: 30, needles: 52, roller: 5 } as const;
+/** Its left end is a quarter of a circle around `[left, low]`. */
+const bed = { left: -100, right: 119, low: 1.6, top: 16 } as const;
+const ribbon = { top: 17.2, half: 18, start: 41 } as const;
+/** From one call to the next on the ribbon, and where its two reads are. */
+const pitch = 10.6;
+const rows = [-9.5, 9.5] as const;
+/** How far the needles are above the ribbon while no bump lifts the lever. */
+const clear = 12;
+
+/**
+ * The angle of the lever, in radians. Its roller lies on whatever is highest below it:
+ * the rim, or the round end of a bump. The first bump gets there after a quarter turn.
+ */
+function leverOn(turned: number, out: readonly number[]) {
+  const below = [
+    { x: wheel.x, y: wheel.y, radius: wheel.radius },
+    ...out.map((far, i) => {
+      const angle = (180 + 90 * i - turned) * RADIANS;
+      const reach = wheel.radius + far - bump.half;
+      return {
+        x: wheel.x + reach * Math.cos(angle),
+        y: wheel.y + reach * Math.sin(angle),
+        radius: bump.half,
+      };
+    }),
+  ];
+  return Math.max(
+    ...below.map(({ x, y, radius }) => {
+      const [dx, dy] = [x - lever.x, y - lever.y];
+      const far = Math.hypot(dx, dy);
+      // The axle, the roller and the circle below it make a triangle with known sides.
+      const cosine =
+        (lever.wheel ** 2 + far ** 2 - (radius + lever.roller) ** 2) /
+        (2 * lever.wheel * far);
+      return Math.abs(cosine) > 1
+        ? -Math.PI
+        : Math.atan2(dy, dx) + Math.acos(cosine);
+    }),
+  );
+}
+const resting = leverOn(0, []);
+
+export class SewingMachine extends Machine<Seam> {
+  /** How far the wheel has turned, in degrees. The page opens in the middle of a turn. */
+  readonly crank = new Glide(180, { fast: 220, quick: 640 });
+  /** How far each bump is out of the rim. */
+  readonly bumps = [0, 1, 2].map(() => new Glide(bump.out, { fast: 60 }));
+  /** Which bumps the next request has. */
+  readonly asked = [true, true, true];
+  /** After how many quarter turns each call was made. The last three requests made 3. */
+  readonly seam = [-11, -10, -9, -7, -6, -5, -3, -2, -1, 1, 2];
+  /** How much of the newest stitches is there. */
+  grown = 1;
+  changed = false;
+  /** Whether one more request waits for this one to end. */
+  #waits = false;
+  /** Where the crank was when the reader took it. */
+  #held: number | undefined;
+  /** How much faster the reader's hand is than the machine by itself. */
+  #haste = 1;
+
+  protected greet() {
+    this.#finish();
+    this.begin();
+  }
+  send() {
+    this.#finish();
+    this.#waits = true;
+    this.begin();
+  }
+  /** The reader turns the crank. When they let go, it finishes its turn. */
+  turn(by?: number) {
+    if (by === undefined) {
+      this.#held = undefined;
+      this.#finish();
+    } else {
+      this.#held ??= this.crank.at;
+      // It only turns forward, because nobody can take a request back.
+      this.crank.goal = Math.max(this.crank.goal, this.#held + by);
+    }
+    this.begin();
+  }
+  /** How many calls each request makes from now on. */
+  ask(calls: number) {
+    this.asked.forEach((_, i) => {
+      this.asked[i] = i < calls;
+    });
+    this.#change();
+  }
+  /** Takes one call out, or puts it back. */
+  flip(i: number) {
+    this.asked[i] = !this.asked[i];
+    this.#change();
+  }
+  #change() {
+    this.changed = true;
+    this.#finish();
+    this.begin();
+  }
+  #finish() {
+    this.crank.goal = 360 * Math.ceil(this.crank.goal / 360);
+  }
+
+  get open() {
+    return this.crank.at % 360 !== 0;
+  }
+  /** Which request is on its way, or was the last one. */
+  get request() {
+    return Math.ceil(this.crank.at / 360) - 1;
+  }
+  get lever() {
+    return leverOn(
+      this.crank.at,
+      this.bumps.map(({ at }) => at),
+    );
+  }
+  /** How far the needle bar is pushed down. */
+  get down() {
+    return lever.needles * (Math.sin(this.lever) - Math.sin(resting));
+  }
+  /** Whether both needles are in the ribbon. */
+  get sews() {
+    return this.down > clear;
+  }
+  /** A bump pushes against a spring, so the crank slows down before and in each call. */
+  get ease() {
+    const out = this.bumps.map(({ at }) => at);
+    const soon = leverOn(this.crank.at + 8, out) - resting;
+    return 1 - 2.6 * soon;
+  }
+  /**
+   * How far the ribbon has moved, in calls. It goes on between two of them, also
+   * where a bump is missing, and stands still while the needles can be in it.
+   */
+  get fed() {
+    const quarters = this.crank.at / 90;
+    const whole = Math.floor(quarters);
+    return whole + smooth((quarters - whole - 0.2) / 0.6);
+  }
+
+  protected read(): Seam {
+    return {
+      calls: this.asked.filter(Boolean).length,
+      made: this.seam.filter((call) => call > this.request * 4).length,
+      open: this.open,
+      turning: this.#waits || !this.crank.still,
+      changed: this.changed,
+    };
+  }
+  protected move(seconds: number) {
+    const between = !this.open;
+    if (between) {
+      // Bumps only move between two requests, and the crank waits for them.
+      const slide = this.bumps.map((one, i) => {
+        one.goal = this.asked[i] ? bump.out : bump.in;
+        return one.step(seconds);
+      });
+      if (slide.includes(true)) return true;
+      if (this.#waits) this.crank.goal += 360;
+      this.#waits = false;
+    }
+    this.#haste = toward(this.#haste, this.#held === undefined ? 1 : 4, seconds * 14); // prettier-ignore
+    const moving = this.crank.step(seconds * this.#haste * this.ease);
+    if (between && this.open) this.changed = false;
+
+    const call = Math.round(this.crank.at / 90);
+    if (this.sews && !this.seam.includes(call)) {
+      this.seam.push(call);
+      this.seam.splice(0, this.seam.length - 12);
+      this.grown = 0;
+    }
+    this.grown = Math.min(1, this.grown + seconds * 14);
+    // After a turn there can be more to do: another request, or bumps to move.
+    const ended = !between && !this.open;
+    return moving || ended || this.grown < 1;
+  }
+}
+
+export const machine = () => new SewingMachine();
+
+/** Which of its calls a request can have made: "13" is the first and the third. */
+const patterns = ["1", "2", "3", "12", "13", "23", "123"];
+const slots = [0, 1, 2] as const;
+/** Requests that the ribbon still shows. */
+const recent = [0, 1, 2, 3];
+/** How high the stitches lie, and how far around the end of the bed one is still seen. */
+const lies = ribbon.top + 1.25;
+const last = 1.35;
+/** So many calls can be on the round end at once. */
+const bends = Array.from(
+  { length: Math.ceil((last * (lies - bed.low)) / pitch) },
+  (_, i) => i,
+);
+
+/** The top of the needle bar, the middle of its holder and its needles, as high as they go. */
+const cap = lever.y - lever.needles * Math.sin(resting) - lever.roller;
+const tip = ribbon.top + clear;
+const holder = tip + 15;
+/** The front of the arm and its column. */
+const front = -9.5;
+const guide = 80;
+/** The thread goes through a ring at the top, and then to the needle bar. */
+const ring: Vector = [-13, 128, -1];
+const knot: Vector = [-6.6, holder + 4, 0];
+
+const many = (calls: number) =>
+  calls === 1 ? "1 call" : `${calls || "no"} calls`;
+
+/** A corner of an outline, and how far before and after it the outline bends. */
+type Corner = readonly [x: number, y: number, bend: number];
+const soft = (corners: readonly Corner[]): Point[] =>
+  corners.flatMap(([x, y, bend], i) => {
+    const near = ([u, v]: Corner): Point => {
+      const part = bend / Math.hypot(u - x, v - y);
+      return [mix(x, u, part), mix(y, v, part)];
+    };
+    const from = near(corners.at(i - 1)!);
+    const to = near(corners[(i + 1) % corners.length]!);
+    // Pulled toward the corner this much, the line between them is part of a circle.
+    const pull = Math.hypot(to[0] - from[0], to[1] - from[1]) / (2 * bend);
+    const half = Math.acos(pull);
+    // So many straight pieces that none is more than 0.06 mm beside the circle.
+    const count = Math.ceil(
+      half / Math.acos(1 - (0.06 * Math.tan(half)) / bend),
+    );
+    return Array.from({ length: count + 1 }, (_, k): Point => {
+      const t = k / count;
+      const [a, b, c] = [(1 - t) ** 2, 2 * t * (1 - t) * pull, t ** 2];
+      const all = a + b + c;
+      return [
+        (a * from[0] + b * x + c * to[0]) / all,
+        (a * from[1] + b * y + c * to[1]) / all,
+      ];
+    });
+  });
+
+export const scene: ModelScene<SewingMachine> = {
+  label:
+    "A toy sewing machine. Its arm is a service, its bed is the database, and one turn of its crank is a request. The wheel has room for three black bumps, and each bump is a call: it tips a lever, which pushes two needles through a white ribbon. Each orange stitch is a database read, so every call makes two.",
+  says({ calls, made, open, changed }) {
+    const reads = `${made * 2} database reads`;
+    if (open)
+      return made
+        ? `This request has made ${many(made)} so far, and ${reads}.`
+        : "This request has made no calls so far.";
+    if (changed)
+      return `The next request will make ${calls === 1 ? "only " : ""}${many(calls)}.`;
+    if (!made)
+      return "One request made no calls. The service below had nothing to do.";
+    return `One request made ${many(made)}, and ${made === 1 ? "it" : "they"} made ${reads}.`;
+  },
+  size: [644, 440],
+  view: { turn: -18, lean: 26, at: [3, 60, -8], across: 267 },
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+    /** Part of a circle, with a point every few degrees. */
+    const bow = (
+      radius: number,
+      from: number,
+      to: number,
+      step = 5,
+      at: Point = [0, 0],
+    ) => {
+      const count = Math.max(1, Math.round(Math.abs(to - from) / step));
+      return Array.from({ length: count + 1 }, (_, i): Point => {
+        const angle = mix(from, to, i / count) * RADIANS;
+        return [
+          at[0] + radius * Math.cos(angle),
+          at[1] + radius * Math.sin(angle),
+        ];
+      });
+    };
+    const disc = (radius: number, step = 6, at?: Point) =>
+      bow(radius, 0, 360 - step, step, at);
+
+    // The bed. The ribbon comes out below a bar, and hangs over the round end.
+    const { left, right, low, top } = bed;
+    const plank = [
+      ...bow(6, 0, 90, 13, [right - 6, top - 6]),
+      ...bow(top - low, 90, 180, 6, [left, low]),
+      [right, low] as const,
+    ];
+    add(bench.slab(plank, 71, { round: 2 }), "board", {
+      at: [0, 0, -44],
+      up: "z",
+    });
+    for (const z of [-32, 16])
+      add(bench.slab(bench.rect(190, 6), low + 1, { round: 0 }), "board", {
+        at: [0, 0, z],
+      });
+    const { start, half } = ribbon;
+    const strip = [
+      [start, top - 1] as const,
+      [start, ribbon.top] as const,
+      ...bow(ribbon.top - low, 90, 186, 6, [left, low]),
+      ...bow(top - low, 186, 90, 6, [left, low]),
+    ];
+    add(bench.slab(strip, half * 2, { round: 0.25 }), "record", {
+      at: [0, 0, -half],
+      up: "z",
+    });
+    const bar = [
+      ...bow(4, 0, 180, 15, [start, top + 1.6]),
+      [start - 4, top - 1] as const,
+      [start + 4, top - 1] as const,
+    ];
+    add(bench.slab(bar, half * 2 + 7, { round: 1 }), "board", {
+      at: [0, 0, -half - 3.5],
+      up: "z",
+    });
+    print("database", 8, { at: [-48, 8.6, 27], up: "z" });
+
+    // The column and the arm are one piece.
+    const body = soft([
+      [46, 3, 1],
+      [114, 3, 1],
+      [114, 22, 5],
+      [97, 37, 10],
+      [97, 57, 9],
+      [106, 81, 11],
+      [106, 125, 28],
+      [-17, 125, 16],
+      [-17, 60, 12],
+      [16, 60, 10.5],
+      [16, 80, 9],
+      [63, 80, 29],
+      [63, 38, 12],
+      [46, 22, 5],
+    ]);
+    add(bench.slab(body, 30, { round: 7 }), "record", {
+      at: [0, 0, front - 30],
+      up: "z",
+    });
+    print("service", 8.2, { at: [31.6, 91.6, front], up: "z" });
+
+    // The wheel: two discs, and between them a third one with slots for the bumps.
+    const hub = { at: [wheel.x, wheel.y, 0] as Vector, on: "crank" };
+    const layer = (z: number) => ({
+      at: [wheel.x, wheel.y, z] as const,
+      up: "z" as const,
+    });
+    joint("crank", { at: hub.at, axis: "-z" });
+    const holes = [disc(4.3, 30)];
+    const side = disc(wheel.radius, 5);
+    add(bench.slab(side, 1.6, { round: 0.5, holes }), "board", {
+      ...layer(-4.6),
+      on: "crank",
+    });
+    add(bench.slab(side, 4.4, { round: 1.3, holes }), "board", {
+      ...layer(3),
+      on: "crank",
+    });
+    const wide = bump.half + 0.2;
+    const edge = Math.asin(wide / wheel.radius) / RADIANS;
+    const deep = 13;
+    const middle = [180, 270, 360].flatMap((angle, i): Point[] => [
+      ...bow(wheel.radius - 0.4, i ? angle - 90 + edge : edge, angle - edge),
+      ...bench.rotated(
+        [
+          [deep, -wide],
+          [deep, wide],
+        ],
+        angle,
+      ),
+    ]);
+    add(bench.slab(middle, 6, { round: 0, holes }), "board", {
+      ...layer(-3),
+      on: "crank",
+    });
+    for (const i of slots) {
+      const angle = 180 + 90 * i;
+      const way = [Math.cos(angle * RADIANS), Math.sin(angle * RADIANS), 0];
+      joint(`bump${i}`, { ...hub, axis: way as unknown as Vector });
+      // Drawn with its end level with the rim.
+      const peg: Point[] = [
+        ...bow(bump.half, 0, 180, 12, [0, wheel.radius - bump.half]),
+        [-bump.half, deep + 3.4],
+        [bump.half, deep + 3.4],
+      ];
+      add(bench.slab(peg, 5.6, { round: 1.2 }), "machine", {
+        ...layer(-2.8),
+        spin: angle - 90,
+        on: `bump${i}`,
+      });
+    }
+    const grip: Point[] = [
+      [4.5, 0],
+      [4.5, 1.6],
+      [3.6, 2.4],
+      [2.5, 2.7],
+      [2.5, 4.4],
+      [3.9, 5],
+      [4.7, 6.8],
+      [5.3, 11],
+      [5.3, 14.5],
+      ...bow(4.9, 0, 90, 18, [0, 18.6]),
+    ];
+    add(bench.turned(grip), "machine", {
+      at: [wheel.x, wheel.y + 24.4, 7.4],
+      up: "z",
+      on: "crank",
+    });
+    // The axle holds a plate that doesn't turn, so that its word stays upright.
+    add(bench.slab(disc(4, 30), 18.6), "board", layer(front - 0.5));
+    add(bench.slab(disc(19.4), 2.6, { round: 0.69 }), "record", layer(8.2));
+    print("request", 6.3, {
+      at: [wheel.x - 0.4, wheel.y + 0.6, 10.8],
+      up: "z",
+    });
+
+    // The lever, with a roller at each end and an axle in the arm.
+    joint("lever", { at: [lever.x, lever.y, 0], axis: "z" });
+    // It is thicker in the middle, so its edges lean a little.
+    const [thick, thin] = [6.4, 4.2];
+    const lean = (far: number) => Math.asin((thick - thin) / far) / RADIANS;
+    const [short, long] = [lean(lever.wheel), lean(lever.needles)];
+    const beam = [
+      ...bow(thin, short - 90, 90 - short, 14, [lever.wheel, 0]),
+      ...bow(thick, 90 - short, 90 + long),
+      ...bow(thin, 90 + long, 270 - long, 14, [-lever.needles, 0]),
+      ...bow(thick, 270 - long, 270 + short),
+    ];
+    const axle = [disc(3, 24)];
+    add(bench.slab(beam, 4, { round: 0.9, holes: axle }), "pin", {
+      at: [lever.x, lever.y, -8.7],
+      up: "z",
+      on: "lever",
+    });
+    add(bench.slab(disc(6.8, 9), 1.8, { round: 0.69, holes: axle }), "pin", {
+      at: [lever.x, lever.y, -5],
+      up: "z",
+      on: "lever",
+    });
+    // The roller at the right lies on both discs, so it can't fall into a slot.
+    for (const [x, long] of [
+      [lever.wheel, 11],
+      [-lever.needles, 8],
+    ] as const)
+      add(bench.slab(disc(lever.roller, 11), long, { round: 0.69 }), "pin", {
+        at: [lever.x + x, lever.y, -4.8],
+        up: "z",
+        on: "lever",
+      });
+    const screw: Point[] = [
+      [2.6, 0],
+      [2.6, 7],
+      [4.8, 7],
+      [4.5, 8.4],
+      [3.6, 9.5],
+      [2, 10.3],
+      [0, 10.6],
+    ];
+    add(bench.turned(screw), "record", {
+      at: [lever.x, lever.y, front - 0.5],
+      up: "z",
+    });
+
+    // The needle bar, drawn as high as it goes, and the spring that lifts it.
+    joint("bar", { at: [0, cap, 0], axis: "-y" });
+    add(bench.slab(disc(2.6, 18), cap - holder - 2), "pin", {
+      at: [0, holder, 0],
+      on: "bar",
+    });
+    add(bench.slab(disc(6, 10), 3, { round: 0.69 }), "pin", {
+      at: [0, cap - 3, 0],
+      on: "bar",
+    });
+    add(bench.block(10, 8, 29, { corner: 4.6, round: 1.5 }), "pin", {
+      at: [0, holder, 0],
+      on: "bar",
+    });
+    const needle: Point[] = [
+      [0.3, 0],
+      [1.5, 5],
+      [1.5, 16],
+    ];
+    for (const z of rows)
+      add(bench.turned(needle), "pin", { at: [0, tip, z], on: "bar" });
+    // Its hole is where the bar is, and not in its middle.
+    const socket = [disc(2.9, 24, [0, -1.8])];
+    const block = bench.rect(16.4, 16, 4.6);
+    add(bench.slab(block, 19, { round: 1.5, holes: socket }), "record", {
+      at: [0, guide - 19, -1.8],
+    });
+    joint("spring", { at: [0, guide, 0] });
+    const coil = Array.from({ length: 89 }, (_, i): Vector => {
+      const angle = (i / 88) * 5.5 * 2 * Math.PI;
+      return [
+        4.7 * Math.cos(angle),
+        guide + mix(0.85, cap - 3.85 - guide, i / 88),
+        4.7 * Math.sin(angle),
+      ];
+    });
+    add(bench.tube(coil, 0.85), "pin", { on: "spring" });
+
+    // The spool, and its thread: to the ring, to the needle bar, and to both needles.
+    const spool = { x: 42, y: 125, z: -25 };
+    const flange = disc(10.8, 8);
+    for (const y of [0, 12])
+      add(bench.slab(flange, 2.4, { round: 0.69 }), "board", {
+        at: [spool.x, spool.y + y, spool.z],
+      });
+    const winds = Array.from(
+      { length: 15 },
+      (_, i): Point => [i % 2 ? 8.6 : 9.1, (i / 14) * 9.6],
+    );
+    add(bench.turned(winds), "follow", {
+      at: [spool.x, spool.y + 2.4, spool.z],
+    });
+    add(bench.slab(disc(1.8, 24), 5, { round: 0.6 }), "pin", {
+      at: [spool.x, spool.y + 12.4, spool.z],
+    });
+    const [x, y, z] = ring;
+    // One wire: out of the arm, over to the front, and around in a ring.
+    const eye = Array.from({ length: 15 }, (_, i): Vector => {
+      const angle = (100 + i * 25) * RADIANS;
+      const out = 2.5 * Math.cos(angle);
+      return [x + 0.6 * out, y + 2.5 * Math.sin(angle), z + 0.8 * out];
+    });
+    const over = bow(1, 0, 130, 22).map(
+      ([way, high]): Vector => [
+        x + 3.5 + 1.3 * way,
+        y - 1.6 + 5.6 * high,
+        z - 11.4 - 5.4 * way,
+      ],
+    );
+    const foot: Vector = [x + 5, y - 9, z - 17];
+    add(bench.tube([foot, ...over, ...eye], 0.9), "pin");
+    // It comes around the front of the spool.
+    const around = [100, 70, 40, 15].map((side): Vector => {
+      const out = side > 90 ? 8.2 : 9;
+      return [
+        spool.x + out * Math.sin(side * RADIANS),
+        spool.y + 7.4,
+        spool.z + out * Math.cos(side * RADIANS),
+      ];
+    });
+    add(bench.tube([...around, ring], 0.75), "follow");
+    joint("thread", { at: ring });
+    add(bench.tube([ring, [x, y + 100, z]], 0.75), "follow", { on: "thread" });
+    add(bench.rod(1.2, 3, 0.3), "pin", {
+      at: [knot[0] - 0.8, knot[1], 0],
+      up: "x",
+      on: "bar",
+    });
+    for (const row of rows) {
+      const split: Vector[] = [
+        knot,
+        [-3.6, holder - 2, row * 0.8],
+        [-1.6, tip + 5, row],
+      ];
+      add(bench.tube(split, 0.7), "follow", { on: "bar" });
+    }
+
+    // Stitches. Those of one request lie flat and move together, so they are one part,
+    // which is cheaper to draw. The newest ones, and those on the round end, are alone.
+    const stitches = (name: string, x = 0) => {
+      for (const row of rows)
+        add(bench.tube([[x - 2.3, 0, row], [x + 2.3, 0, row]], 1.9), "follow", { on: name }); // prettier-ignore
+    };
+    for (const back of recent)
+      for (const pattern of patterns) {
+        const name = `request${back} ${pattern}`;
+        joint(name);
+        for (const i of slots)
+          if (pattern.includes(`${i + 1}`)) stitches(name, i * pitch);
+      }
+    joint("newest", { axis: "x" });
+    stitches("newest");
+    for (const i of bends) {
+      joint(`bent${i}`, { axis: "z" });
+      stitches(`bent${i}`);
+    }
+  },
+  press: {
+    crank: (one) => one.send(),
+    bump0: (one) => one.flip(0),
+    bump1: (one) => one.flip(1),
+    bump2: (one) => one.flip(2),
+  },
+  twist: { crank: (one, turned) => one.turn(turned) },
+  set(rig, one) {
+    const spring = cap - 3 - guide;
+    return () => {
+      const { down, fed, grown, seam } = one;
+      rig.turn("crank", one.crank.at);
+      for (const i of slots) rig.slide(`bump${i}`, one.bumps[i]!.at);
+      rig.turn("lever", one.lever / RADIANS);
+      rig.slide("bar", down);
+      rig.stretch("spring", (spring - down) / spring);
+      rig.span("thread", ring, [knot[0], knot[1] - down, knot[2]]);
+
+      const where = (call: number) => (call - fed) * pitch;
+      const newest = grown < 1 ? seam.at(-1) : undefined;
+      rig.show("newest", newest !== undefined);
+      if (newest !== undefined) {
+        rig.place("newest", [where(newest), lies, 0]);
+        rig.stretch("newest", mix(0.4, 1, grown));
+      }
+      let bent = 0;
+      for (const back of recent) {
+        const first = (one.request - back) * 4 + 1;
+        let now = "";
+        for (const i of slots) {
+          const call = first + i;
+          if (call === newest || !seam.includes(call)) continue;
+          if (where(call) >= bed.left) {
+            now += i + 1;
+            continue;
+          }
+          const around = (bed.left - where(call)) / (lies - bed.low);
+          if (around > last) continue;
+          // It sinks into the ribbon before that goes under the bed.
+          const out = lies - bed.low - 9 * Math.max(0, around - last + 0.35);
+          rig.place(`bent${bent}`, [
+            bed.left - out * Math.sin(around),
+            bed.low + out * Math.cos(around),
+            0,
+          ]);
+          rig.turn(`bent${bent}`, around / RADIANS);
+          rig.show(`bent${bent}`, true);
+          bent += 1;
+        }
+        for (const pattern of patterns)
+          rig.show(`request${back} ${pattern}`, pattern === now);
+        if (now) rig.place(`request${back} ${now}`, [where(first), lies, 0]);
+      }
+      for (const i of bends) if (i >= bent) rig.show(`bent${i}`, false);
+    };
+  },
+};

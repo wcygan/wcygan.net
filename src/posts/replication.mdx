@@ -13,7 +13,7 @@ import { Lag } from "./replication";
 
 Databases can record changes in an ordered [log](/commit-log). The primary records a write in its log, and sends a copy of that entry to each replica. A replica that applies the same entries in the same order ends up with the same data.
 
-Replication lag is the delay between a write committing on the primary and becoming visible to reads on a replica. It builds up in two places: writes are still traveling, or they have arrived and are waiting to be applied.
+Replication lag is the delay between a write committing on the primary and becoming visible to reads on a replica. It builds up in two places: writes are still traveling, or they have arrived and are waiting to be applied. In MySQL, they wait in the replica's [relay log](https://dev.mysql.com/doc/refman/9.7/en/replica-logs-relaylog.html).
 
 <Lag />
 

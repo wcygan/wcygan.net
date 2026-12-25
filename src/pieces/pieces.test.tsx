@@ -31,7 +31,10 @@ import {
 import * as code from "./code";
 import { draw, fit } from "./draw";
 import { between, lasts } from "./motion";
+import * as rack from "./rack";
 import { on } from "./scene";
+import * as screen from "./screen";
+import * as server from "./server";
 import { textWidth } from "./text";
 
 const file = (name: string) =>
@@ -56,7 +59,10 @@ describe("the README", () => {
     ];
     expect(names).toContain("tracks");
     expect(names).toContain("Sources");
-    const here = new Set(["Scene", ...Object.keys({ ...offered, ...code })]);
+    const here = new Set([
+      "Scene",
+      ...Object.keys({ ...offered, ...code, ...rack, ...screen, ...server }),
+    ]);
     expect(names.filter((name) => !here.has(name))).toEqual([]);
     expect(
       all(/`space\.(\w+)`/g).filter((name) => !(name in offered.space)),

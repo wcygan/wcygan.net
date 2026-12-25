@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  beats,
+  bell,
+  level,
+  machine,
+  nodes,
+  scene,
+  waits,
+  type FailureMachine,
+} from "./failure-detectors.machine";
+
+const rest = (one: FailureMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(8);
+};
+/** Those whose bells stand on the shelf. */
+const suspected = (one: FailureMachine) =>
+  nodes.filter((node) => one.above(node) === 0);
+const marks = Array.from({ length: 8 }, (_, i) => 50 * (i + 1));
+const says: Readonly<Record<string, string>> = {
+  ABC: "All three are suspected",
+  BC: "B and C are suspected",
+  C: "C is suspected",
+  "": "No node is suspected",
+};
+
+describe("the shelf of bells", () => {
+  it("opens with a false alarm, and waits longer until only C is suspected", () => {
+    const one = machine();
+    expect(one.now()).toEqual({ wait: 150, goal: 150, crashed: true });
+    expect(suspected(one)).toEqual(["B", "C"]);
+    one.arrive();
+    rest(one);
+    expect(one.now()).toEqual({ wait: 250, goal: 250, crashed: true });
+    expect(suspected(one)).toEqual(["C"]);
+  });
+  it("suspects a node until its heartbeat arrives, and a crashed one always", () => {
+    for (const crashed of [true, false])
+      for (const wait of marks) {
+        const one = machine();
+        one.crash(crashed);
+        one.wait(wait);
+        rest(one);
+        const silent = nodes.filter(
+          (node) => (node === "C" && crashed) || beats[node] > wait,
+        );
+        expect(suspected(one)).toEqual(silent);
+        expect(scene.says(one.now())).toContain(says[silent.join("")]);
+      }
+  });
+  it("can't show whether C is late or has crashed, while neither is heard", () => {
+    const next = dice(3);
+    const [late, crashed] = [machine(), machine()];
+    late.crash(false);
+    crashed.crash(true);
+    for (let i = 0; i < 300; i += 1) {
+      const wait = marks[Math.floor(next() * marks.indexOf(beats.C))]!;
+      const seconds = next();
+      const [a, b] = [late, crashed].map((one) => {
+        one.wait(wait);
+        one.step(seconds);
+        return nodes.map((node) => one.where(node));
+      });
+      expect(a).toEqual(b);
+    }
+  });
+  it("rings a bell that is left hanging, and then it is quiet", () => {
+    const one = machine();
+    rest(one);
+    one.wait(250);
+    let widest = 0;
+    while (one.step(1 / 60))
+      widest = Math.max(widest, Math.abs(one.bells.B.swing.at));
+    expect(widest).toBeGreaterThan(8);
+    expect(one.bells.B.swing.at).toBe(0);
+    expect(one.bells.C.swing.at).toBe(0);
+  });
+  it("holds up and agrees with its sentence, whatever the reader does", () => {
+    const next = dice(11);
+    const one = machine();
+    const uses = [
+      () => one.wait(marks[Math.floor(next() * marks.length)]!),
+      () => one.crash(!one.crashed),
+      () => one.longer(),
+      () => one.pull((next() - 0.5) * 200),
+      () => one.pull(),
+    ];
+    one.arrive();
+    for (let i = 0; i < 300; i += 1) {
+      uses[Math.floor(next() * uses.length)]!();
+      one.step(next() * 0.5);
+      const top = level(one.shelf.at);
+      expect(one.shelf.at).toBeGreaterThanOrEqual(waits.least);
+      expect(one.shelf.at).toBeLessThanOrEqual(waits.most);
+      for (const node of nodes) {
+        const { lip, ball } = one.where(node);
+        const lean = (Math.abs(one.bells[node].swing.at) * Math.PI) / 180;
+        // Neither a bell nor its clapper is in the shelf.
+        expect(lip[1] - bell.wide * Math.sin(lean)).toBeGreaterThan(top - 0.6);
+        expect(ball[1] - bell.ball).toBeGreaterThan(top - 0.01);
+      }
+      for (const node of ["A", "B"] as const)
+        expect(one.above(node) > 0).toBe(one.now().wait >= beats[node]);
+    }
+    one.pull();
+    rest(one);
+    const { wait, goal } = one.now();
+    expect(wait).toBe(goal);
+    expect(one.shelf.at).toBe(wait);
+  });
+  it("goes along with a hand, and then sinks to the next mark", () => {
+    const one = machine();
+    one.pull(level(224) - level(150));
+    rest(one);
+    expect(one.shelf.at).toBeCloseTo(224);
+    one.pull();
+    rest(one);
+    expect(one.shelf.at).toBe(250);
+  });
+});

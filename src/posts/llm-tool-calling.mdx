@@ -16,16 +16,9 @@ A model can only write text. To let it look at your files, you tell it which too
 
 <ToolCall />
 
-The orange message is a tool call. It is still only text, in a format your code can read:
+The orange text is a tool call: the name of a tool and its arguments, in a format that your code can read. Then the model [stops](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works) until your code answers.
 
-```json {2-3}
-{
-  "name": "list_directory",
-  "arguments": { "path": "src/components" }
-}
-```
-
-Your code decides what happens next. It can check the path, read the folder, and add the file names to the conversation. Then the model has what it needs to answer in plain language.
+Your code decides what happens next. It can check the path, read the folder, and add the file names to the conversation, or it can say no. Either way the model gets a result, and goes on from there.
 
 <Sources
   items={[

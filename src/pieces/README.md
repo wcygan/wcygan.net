@@ -2,7 +2,8 @@
 
 The look of the site's pictures, controls and text. Everything is a flat shape
 with a thickness. Seen from above it is 2D. Lean the same scene and it is 3D.
-Both are plain SVG, so there is no 3D engine to load.
+Both are plain SVG, so there is no 3D engine to load. A post that explains how
+something works shows [the system at work](#show-a-system-at-work) instead.
 
 [`catalog.ts`](./catalog.ts) has one of everything: 18 shapes, 4 arrows and 12
 pictures.
@@ -63,7 +64,45 @@ that plays or repeats.
 Add a control only when the reader can ask "what if?": `Choice` for two to five
 situations, `Switch` for one thing that is there or not, `Slider` for an amount,
 and `Button` for something that takes time, with `Problem` if it fails. Pass every
-state in `room`, so the picture keeps its size.
+state in `room`, so the picture keeps its size. A button that changes its text has
+`room` for the longest one.
+
+## Show a system at work
+
+Draw what an engineer looks at: tables, logs, code, terminals, timelines, and named
+services with messages between them. Use their real names, data and states. No
+metaphor, no toy. Copy the post that is closest:
+
+| To show                                | Use                                      | Copy                   |
+| -------------------------------------- | ---------------------------------------- | ---------------------- |
+| services that pass something on        | `Ground`, `Table`, `Log`, `Wire`         | `/change-data-capture` |
+| a write that comes to another server   | the same, with a `Session` above         | `/replication`         |
+| two people at the same data            | a `Table` between two `Typed` statements | `/optimistic-locking`  |
+| machines that agree, or lose contact   | `Rack` and `Unit` from `rack.tsx`        | `/consensus`           |
+| what takes how long, and what waits    | `Screen`, `Ruler`, `Bar` in `screen.tsx` | `/fanout`              |
+| what is in memory, and what is on disk | `Board`, `Memory`, `Drive`               | `/commit-log`          |
+
+- **Only what the lesson needs.** Memory, drives and processors are for the posts about
+  memory and disk: `/commit-log`, `/database-indexing` and `/the-big-database-at-work`.
+  Anywhere else they are decoration, and hide the parts that matter.
+- **One step at a time.** `useServer` runs them in order. `type` and `print` write in the
+  session, `send` moves something along its way, and `look` puts the red box around one
+  place, with one short sentence. A reader has to read it and find the box before the next.
+- **The red box is around exactly what the sentence is about.** While something is on its
+  way, that is the whole table. Once it is there, it is the line. `lineOf` and `close`
+  give the box of a line, and `roomy` rows leave space for it.
+- **It starts with its end.** The server renders a finished moment that makes sense alone,
+  and `Stage` plays the steps once, when the reader reaches the picture. With reduced
+  motion, and in tests, every step is there at once.
+- **A press always works,** also in the middle of something else. A new run stops the one
+  before it, and `aside` holds it for a moment. Only a button that plays the same steps
+  again waits until they are over. It has `replays`, and is gone with reduced motion.
+- **It fits on a phone,** with its sentence and its controls: at most about 720 pixels.
+- What depends on timing or on rules goes in a file without a picture, as in
+  `consensus.raft.ts`. Test that, and in `<slug>.test.tsx` what each control does.
+
+[`model`](./model) and `scripts/models` can build, draw and test a machine in real 3D. No
+post shows one now. `notes/post-models/README.md` says why.
 
 ## Write a post
 
@@ -106,4 +145,5 @@ in `src/posts`.
 
 `bunx vitest run src/pieces src/posts` draws the whole catalog and every drawing in
 a post, in all their states and at every width. It fails if words overlap, a line
-runs through them, an arrow misses a border, or a shape is not in the catalog.
+runs through them, an arrow misses a border, a shape is not in the catalog, or a
+system at work has no test of its own.

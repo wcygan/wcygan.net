@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  asked,
+  ids,
+  index,
+  lineOf,
+  machine,
+  pegs,
+  rests,
+  table,
+  stickSpot,
+  type IndexMachine,
+  type Spot,
+} from "./database-indexing.machine";
+
+/** How far the ring is from the middle of something, as seen from above. */
+const aside = (one: IndexMachine, { x, z }: Spot) =>
+  Math.hypot(one.ring.at[0] - x, one.ring.at[2] - z);
+/** Waits until nothing moves, and says which pegs the ring was put over. */
+const rest = (one: IndexMachine) => {
+  const tried: (number | undefined)[] = [];
+  let seconds = 0;
+  while (one.step(1 / 60)) {
+    expect((seconds += 1 / 60)).toBeLessThan(10);
+    if (one.now().rows > tried.length)
+      tried.push(ids.find((id) => aside(one, pegs[id]) < 0.1));
+  }
+  return tried;
+};
+
+describe("an index on ring size", () => {
+  it("opens where the index says ID 4, and then reads only that row", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ size: 8, index: true, id: 4, rows: 0 });
+    one.arrive();
+    expect(rest(one)).toEqual([4]);
+    expect(one.now()).toMatchObject({ size: 8, id: 4, rows: 1 });
+    expect(one.now().searching).toBe(false);
+  });
+  it("stops a ring halfway only where it fits", () => {
+    for (const size of asked) {
+      for (const id of ids) {
+        const { side, clear } = pegs[id];
+        const high = rests(size, side) - side[0]![1];
+        const top = clear - side[0]![1] - 5;
+        if (table[id] < size) expect(high).toBeLessThan(4);
+        else if (table[id] > size) expect(high).toBeGreaterThan(top);
+        else expect(Math.abs(high - 13)).toBeLessThan(1);
+      }
+      // On the stick, that is at its own line.
+      const lines = index.filter((id) => lineOf(table[id]) > lineOf(size) + 1);
+      expect(lines.every((id) => table[id] < size)).toBe(true);
+      expect(lines).toHaveLength(size - table[index[0]!]);
+    }
+  });
+  it("reads every row without the index, also after a match", () => {
+    const one = machine();
+    for (const size of [7, 9, 8, 7]) {
+      one.keep(true);
+      rest(one);
+      one.find();
+      expect(rest(one)).toHaveLength(1);
+      const { id } = one.now();
+      expect(one.now()).toMatchObject({ size, rows: 1 });
+      expect(table[id as 1]).toBe(size);
+      // The same search, without it.
+      one.keep(false);
+      expect(rest(one)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(one.now()).toMatchObject({ size, id, rows: 6 });
+      expect(aside(one, pegs[id as 1])).toBeLessThan(0.1);
+    }
+  });
+  it("stays right, whatever the reader does", () => {
+    const next = dice(5);
+    const one = machine();
+    one.arrive();
+    const spots = [stickSpot, ...Object.values(pegs)];
+    for (let i = 0; i < 300; i += 1) {
+      if (next() < 0.5) one.find();
+      else one.keep(next() < 0.5);
+      for (let left = next() * 90; left > 0; left -= 1) {
+        one.step(1 / 60);
+        const { size, id, rows } = one.now();
+        const { at, size: has } = one.ring;
+        // What it says is true.
+        if (id) expect(table[id]).toBe(size);
+        expect(rows).toBeLessThanOrEqual(one.index ? 1 : 6);
+        // The stick is only taken away when the ring is not on it.
+        if (one.out.at > 0) expect(aside(one, stickSpot)).toBeGreaterThan(50);
+        for (const spot of spots) {
+          const far = aside(one, spot);
+          if (far > 30 || at[1] > spot.clear - 0.01) continue;
+          // Around something, a ring goes straight down, not through it, and has one size.
+          expect(far).toBeLessThan(0.1);
+          expect(at[1]).toBeGreaterThan(rests(has, spot.side) - 0.01);
+          expect(Number.isInteger(has)).toBe(true);
+        }
+      }
+    }
+    rest(one);
+    const { size, id, rows, searching } = one.now();
+    expect(table[id as 1]).toBe(size);
+    expect(rows).toBe(one.index ? 1 : 6);
+    expect(searching).toBe(false);
+  });
+});

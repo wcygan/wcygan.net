@@ -1,0 +1,535 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  Player,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * Five pictures on a wall are five records of a database, and one hangs crooked. The
+ * level below them is the data you trust. It comes up under all five at once, and
+ * pushes the low corner of the crooked one until that hangs straight.
+ *
+ * On a straight edge a picture can lie only one way, so the level may come as often
+ * as it likes. The knob is different: its string turns the picture by one more step,
+ * however it hangs.
+ *
+ * How the picture hangs is what its record says. Straight is 31, and one degree is 1.
+ *
+ * Lengths are in millimeters, and angles in degrees. Clockwise is more.
+ */
+export const trusted = 31;
+export const step = 18;
+
+/** Where the middle of each picture is, and its size. */
+export const pictures = [
+  { x: -100, wide: 42, high: 33 },
+  { x: -55.5, wide: 33, high: 45 },
+  { x: 0, wide: 58, high: 44 },
+  { x: 55, wide: 32, high: 47 },
+  { x: 99, wide: 43, high: 34 },
+] as const;
+/** The record that differs from the data you trust. */
+const wrong = 2;
+const crooked = pictures[wrong];
+const frame = { wide: 4.6, corner: 1.8, thick: 6, off: 2 };
+
+/** The lower edge of every picture that hangs straight. The level stops there. */
+export const line = 52;
+/** How high the top of the level is while it waits. */
+export const rest = 32;
+const middle = line + crooked.high / 2;
+const bar = { high: 15, deep: 12, off: 1.5 };
+const rods = { x: 133, z: bar.off + bar.deep / 2 };
+
+/**
+ * The string of the crooked picture runs over a spool behind the knob. When the
+ * picture turns by a step, so much of it runs over the spool that the knob turns by a
+ * click.
+ */
+const dial = { y: middle + crooked.high / 2 + 21, spool: 8, click: 60 };
+/** Where a string is tied to a picture: from its middle, above it, and off the wall. */
+const eyelet = { side: 0.34, up: 2.2, z: 5 };
+const wall = { side: 129, thick: 11, slope: 11, corner: 12, head: 43, neck: 32 };
+
+const RADIANS = Math.PI / 180;
+/** From the middle of the crooked picture to where its round corner begins. */
+const half = {
+  wide: crooked.wide / 2 - frame.corner,
+  high: crooked.high / 2 - frame.corner,
+};
+/** How high the lowest corner of the crooked picture is when it is turned so far. */
+export const lowest = (turned: number) => {
+  const angle = Math.abs(turned) * RADIANS;
+  const down = half.high * Math.cos(angle) + half.wide * Math.sin(angle);
+  return middle - down - frame.corner;
+};
+/** The other way around: how far it can be turned when the level is this high. */
+export const limit = (level: number) => {
+  const room = (middle - frame.corner - level) / Math.hypot(half.wide, half.high);
+  if (room >= 1) return 90;
+  const angle = Math.atan2(half.wide, half.high) - Math.acos(room);
+  return angle < 1e-9 ? 0 : angle / RADIANS;
+};
+/** Where a string from a point meets something round, on its left or on its right. */
+const meets = (from: Point, [x, y]: Point, radius: number, side: number): Point => {
+  const [across, up] = [from[0] - x, from[1] - y];
+  const angle =
+    Math.atan2(up, across) + side * Math.acos(radius / Math.hypot(across, up));
+  return [x + radius * Math.cos(angle), y + radius * Math.sin(angle)];
+};
+
+export interface Wall {
+  /** What the record of the crooked picture says. */
+  value: number;
+  /** The repair that came last, and what the record said before it. */
+  repair?: "set" | "add";
+  before: number;
+  /** Whether the same repair came just before it. */
+  again: boolean;
+  /** Whether the level is on its way up. */
+  coming: boolean;
+}
+
+export class WallMachine extends Machine<Wall> {
+  /** How high the top of the level is. As the page opens, it is about to push. */
+  readonly level = new Glide(lowest(step) - 0.01, { fast: 46, quick: 190 });
+  /** How far the knob has turned the picture, and how the picture hangs. */
+  readonly knob = new Glide(-step, { fast: 150, quick: 1500 });
+  readonly picture = new Swing(-step, { stiff: 300, loose: 0.6 });
+  #value = trusted - step;
+  #last: Pick<Wall, "repair" | "before" | "again"> = {
+    before: this.#value,
+    again: false,
+  };
+  readonly #lift = new Player();
+  readonly #turn = new Player();
+  /** Whether the level is under all five. */
+  #there = false;
+  /** Clicks of the knob that are still to come. */
+  #waiting = 0;
+  /** How high the level was when a hand took it. */
+  #taken?: number;
+  /** How many clicks a hand has turned the knob since it took it. */
+  #clicked = 0;
+
+  protected greet() {
+    this.set();
+  }
+  /** “Set it to 31” arrives. Whatever was waiting, it ends at 31. */
+  set() {
+    this.#waiting = 0;
+    if (this.#there) this.#came("set", trusted);
+    this.#rise();
+    this.begin();
+  }
+  /** “Add 18” arrives. From its last number the knob goes back to the first one. */
+  add() {
+    this.#waiting += 1;
+    // A repair that is on its way comes first.
+    if (!this.#coming) this.#sink();
+    if (!this.#turn.busy) this.#turn.play(this.#click());
+    this.begin();
+  }
+  /** The reader lifts the level by hand. When they let go, no repair stays half done. */
+  pull(moved?: number) {
+    if (moved === undefined) {
+      this.#taken = undefined;
+      const begun = this.knob.still && this.knob.at !== this.#value - trusted;
+      if (begun) this.#rise();
+      else this.#sink();
+    } else {
+      this.#taken ??= this.level.at;
+      this.#lift.stop();
+      this.level.goal = clamp(this.#taken + moved, rest, line);
+    }
+    this.begin();
+  }
+  /** The reader turns the knob by hand. It clicks on, but never back. */
+  twist(turned?: number) {
+    if (turned === undefined) this.#clicked = 0;
+    else if (
+      -turned > (this.#clicked + 0.5) * dial.click &&
+      !this.#turn.busy &&
+      this.#value <= trusted
+    ) {
+      this.#clicked += 1;
+      this.add();
+    }
+  }
+
+  get #coming() {
+    return this.level.goal === line && !this.#there;
+  }
+  /** The level goes up, stays for a moment, and goes down again. */
+  #rise() {
+    this.level.goal = line;
+    this.#lift.play(this.#stay());
+  }
+  *#stay(): Script {
+    yield () => this.level.still;
+    yield 0.35;
+    this.level.goal = rest;
+  }
+  #sink() {
+    this.#lift.stop();
+    this.level.goal = rest;
+  }
+  *#click(): Script {
+    const free = () => this.level.goal === rest && this.level.at < lowest(step);
+    while (this.#waiting) {
+      yield () => !this.#waiting || free();
+      if (!this.#waiting) return;
+      this.#waiting -= 1;
+      const over = this.#value > trusted;
+      const next = over ? trusted - step : this.#value + step;
+      this.knob.goal = next - trusted;
+      yield () => this.knob.still;
+      this.#came(over ? undefined : "add", next);
+    }
+  }
+  #came(repair: Wall["repair"], value: number) {
+    const again = repair === this.#last.repair;
+    this.#last = { repair, before: this.#value, again };
+    this.#value = value;
+  }
+
+  protected read(): Wall {
+    return { value: this.#value, ...this.#last, coming: this.#coming };
+  }
+  protected move(seconds: number) {
+    let moving = this.#lift.step(seconds);
+    moving = this.#turn.step(seconds) || moving;
+    moving = this.knob.step(seconds) || moving;
+    // The knob pulls at the picture, which swings a bit on its string.
+    this.picture.goal = this.knob.at;
+    moving = this.picture.step(seconds) || moving;
+
+    // The level is slow while it has to push, and quick in a hand. It doesn't come up
+    // in the middle of a click.
+    const pushes = !this.#there && this.level.at > lowest(this.knob.at) - 0.1;
+    const pace = this.#taken !== undefined ? 4 : pushes ? 0.35 : 1;
+    if (this.knob.still || this.level.goal === rest)
+      moving = this.level.step(seconds * pace) || moving;
+    // Nothing hangs lower than the level. What it pushes turns the knob back.
+    const most = limit(this.level.at);
+    for (const one of [this.knob, this.picture])
+      if (Math.abs(one.at) > most) one.put(clamp(one.at, -most, most));
+    const there = this.level.at === line;
+    if (there && !this.#there) this.#came("set", trusted);
+    this.#there = there;
+    return moving;
+  }
+
+  /** One side of its string, from the picture to the spool. */
+  string(side: -1 | 1): [Vector, Vector] {
+    const angle = this.picture.at * RADIANS;
+    const [c, s] = [Math.cos(angle), Math.sin(angle)];
+    const x = side * eyelet.side * crooked.wide;
+    const y = crooked.high / 2 + eyelet.up;
+    const from: Point = [x * c + y * s, middle - x * s + y * c];
+    const to = meets(from, [0, dial.y], dial.spool, side);
+    return [
+      [...from, eyelet.z],
+      [...to, eyelet.z],
+    ];
+  }
+}
+
+export const machine = () => new WallMachine();
+
+type Bench = Parameters<NonNullable<ModelScene<never>["build"]>>[0];
+
+/** The wall rises in an arc around the dial, and slopes down to both sides. */
+function wallOutline({ arc }: Bench): Point[] {
+  const { side, slope, corner, head, neck } = wall;
+  // The middles of the curves beside the arc and at the end. Each runs into the next.
+  const up = 39;
+  const back: Point = [Math.sqrt((head + neck) ** 2 - up ** 2), dial.y + up];
+  const from = Math.atan2(up, back[0]) / RADIANS;
+  const down =
+    (neck + corner) / Math.cos(slope * RADIANS) +
+    (side - corner - back[0]) * Math.tan(slope * RADIANS);
+  const right = [
+    ...arc(corner, 0, 90 - slope, [side - corner, back[1] - down]),
+    ...arc(neck, 270 - slope, 180 + from, back),
+    ...arc(head, from, 90, [0, dial.y]),
+  ];
+  const left = right.slice(0, -1).map(([x, y]): Point => [-x, y]);
+  return [[-side, 4], [side, 4], ...right, ...left.toReversed()];
+}
+
+/** A flat shape on a picture. Its place is from the middle of the picture. */
+type Shape = readonly [paint: "well" | "pin", outline: Point[], thick?: number];
+
+/** What the pictures show, from the back to the front. */
+function landscapes({ circle, polygon, rect }: Bench): readonly Shape[][] {
+  /** Land below a line from the left edge, at -1, to the right edge, at 1. */
+  const land = (i: 0 | 1 | 2 | 3 | 4, round: number, ...edge: Point[]) => {
+    const [x, y] = [pictures[i].wide / 2 - 1, pictures[i].high / 2 - 1];
+    const top = edge.map(([at, up]): Point => [at * x, up]);
+    return polygon([[-x, -y], [x, -y], ...top.toReversed()], round);
+  };
+  const tree = (wide: number, low: number, high: number) =>
+    polygon(
+      [
+        [-wide, low],
+        [wide, low],
+        [0, high],
+      ],
+      1,
+    );
+  return [
+    [
+      ["pin", circle(4, [5, 3])],
+      ["well", land(0, 10, [-1, -5], [-0.4, 3.5], [1, -8])],
+      ["pin", land(0, 14, [-1, -13], [0.45, -2.5], [1, -6])],
+    ],
+    [
+      ["well", land(1, 16, [-1, -12], [0, -6.5], [1, -12])],
+      ["pin", rect(2, 12, 0.6, [0, -4])],
+      ["pin", circle(7.4, [0, 5]), 1.6],
+    ],
+    [
+      ["well", circle(5, [11, 5])],
+      ["well", land(2, 9, [-1, -8], [-0.44, 5], [0.1, -8], [1, -8])],
+      ["pin", land(2, 1, [-1, -5], [1, -5])],
+    ],
+    [
+      ["well", land(3, 16, [-1, -14], [0.2, -9], [1, -12])],
+      ["pin", rect(2, 8, 0.6, [0, -9])],
+      ["pin", tree(8, -7, 5), 1.2],
+      ["pin", tree(6, 0, 12), 1.4],
+    ],
+    [
+      ["well", circle(3.4, [-9, 5])],
+      ["well", land(4, 0.8, [-1, -9], [-0.44, 1.5], [-0.17, -3.5], [0.35, 8.5], [1, -4])], // prettier-ignore
+      ["pin", land(4, 0.8, [-1, -10], [-0.55, -5], [-0.1, -10], [0.45, -4], [1, -10])], // prettier-ignore
+    ],
+  ];
+}
+
+function buildPictures(bench: Bench) {
+  const { add, joint, rect, slab, turned } = bench;
+  const shown = landscapes(bench);
+  const eye = turned([
+    [1.6, 0],
+    [1.4, 1.8],
+    [0, 2.6],
+  ]);
+  const nail = { up: 13.6, radius: 0.9 };
+  const nailShape = turned([
+    [nail.radius, 0],
+    [nail.radius, 7.6],
+    [3, 8],
+    [2.8, 9.2],
+    [0, 9.8],
+  ]);
+  pictures.forEach(({ x, wide, high }, i) => {
+    const y = line + high / 2;
+    const on = i === wrong ? "picture" : undefined;
+    if (on) {
+      // It turns on an axle in the wall.
+      joint(on, { at: [x, y, 0], axis: "z" });
+      add(bench.rod(3.4, 3), "pin", { at: [x, y, -0.7], up: "z", on });
+    }
+    const upright = (z: number) => ({ at: [x, y, z] as const, up: "z", on }) as const; // prettier-ignore
+    const hole = rect(wide - 2 * frame.wide, high - 2 * frame.wide, 0.8);
+    add(
+      slab(rect(wide, high, frame.corner), frame.thick, { round: 1.5, holes: [hole] }), // prettier-ignore
+      on ? "follow" : "record",
+      upright(frame.off),
+    );
+    add(
+      slab(rect(wide - 4, high - 4, 1), 1.6, { round: 0.3 }),
+      "record",
+      upright(frame.off - 0.4),
+    );
+    shown[i]!.forEach(([paint, outline, thick = 0.9], k) =>
+      add(
+        slab(outline, thick, { round: 0.25 }),
+        paint,
+        upright(frame.off + 1 + k * 0.7),
+      ),
+    );
+
+    const top = line + high;
+    const [left, right] = [-1, 1].map(
+      (side): Point => [x + side * eyelet.side * wide, top + eyelet.up],
+    ) as [Point, Point];
+    for (const [at] of [left, right])
+      add(eye, "pin", { at: [at, top - 0.6, eyelet.z], on });
+    if (on) return;
+    const over: Point = [x, top + nail.up];
+    const radius = nail.radius + 0.6;
+    const string = [
+      left,
+      meets(left, over, radius, -1),
+      [x, over[1] + radius] as const,
+      meets(right, over, radius, 1),
+      right,
+    ].map((point): Vector => [...point, eyelet.z]);
+    add(nailShape, "pin", { at: [...over, -1], up: "z" });
+    add(bench.tube(string, 0.75), "pin");
+  });
+}
+
+/** What a hand takes: round, with a sloping edge. */
+const grip = ({ turned }: Bench, radius: number) =>
+  turned(
+    [
+      [radius, 0],
+      [radius, 4.8],
+      [radius - 2.8, 7.8],
+      [0, 7.8],
+    ],
+    { round: 0.8 },
+  );
+
+function buildKnob(bench: Bench) {
+  const { add, joint, polygon, print, rod, slab, turned } = bench;
+  const knob = (z: number) =>
+    ({ at: [0, dial.y, z], up: "z", on: "knob" }) as const;
+  joint("knob", { at: [0, dial.y, 0], axis: "z" });
+  const pointer = polygon(
+    [
+      [-6, 0],
+      [6, 0],
+      [1.1, 17.8],
+      [-1.1, 17.8],
+    ],
+    1,
+  );
+  add(slab(pointer, 2.4, { round: 0.6 }), "machine", knob(0.6));
+  add(rod(dial.spool - 0.7, 9.5), "pin", knob(-0.7));
+  add(grip(bench, 10.6), "machine", knob(8));
+  [trusted - step, trusted, trusted + step].forEach((value, i) => {
+    const angle = (i - 1) * dial.click * RADIANS;
+    print(`${value}`, 10, {
+      at: [Math.sin(angle) * 29.2, dial.y + Math.cos(angle) * 29.2, 0],
+      up: "z",
+    });
+  });
+  // Its end is round, once it is as short as it is on the model.
+  const cord = turned([
+    [0, -3],
+    [0.55, -2],
+    [0.75, 0],
+    [0.75, 100],
+  ]);
+  for (const side of [-1, 1]) {
+    joint(`string${side}`);
+    add(cord, "pin", { on: `string${side}` });
+  }
+}
+
+function buildLevel(bench: Bench) {
+  const { add, joint, print, rect, ring, rod, slab } = bench;
+  const on = "level";
+  joint(on, { at: [0, line, 0] });
+  const y = line - bar.high / 2;
+  const face = bar.off + bar.deep;
+  const glass = { x: 72, long: 46, z: bar.off + 6.4 };
+  const window = rect(glass.long, 8.4, 4.1, [glass.x, 0]);
+  add(
+    slab(rect(2 * rods.x - 6, bar.high, 2.4), bar.deep, { round: 1.3, holes: [window] }), // prettier-ignore
+    "record",
+    { at: [0, y, bar.off], up: "z", on },
+  );
+  print("data you trust", 8, { at: [-70, y, face], up: "z", on });
+
+  // The glass with its bubble, and two lines on it that the bubble stays between.
+  const lying = (radius: number, long: number, x = 0, up = 0, out = 0) =>
+    [
+      rod(radius, long, x ? 0 : radius * 0.8),
+      { at: [glass.x + x - long / 2, y + up, glass.z + out], up: "x", on },
+    ] as const;
+  const put = (
+    paint: "pin" | "record" | "glass" | "print",
+    [solid, place]: ReturnType<typeof lying>,
+  ) => add(solid, paint, place);
+  add(slab(rect(47, 9.4, 4.5), 2, { round: 0.3 }), "well", {
+    at: [glass.x, y, bar.off + 0.4],
+    up: "z",
+    on,
+  });
+  put("pin", lying(3.3, 45));
+  put("record", lying(2.3, 13, 0, 0.9, 1.6));
+  put("glass", lying(3.9, 45.6));
+  for (const side of [-8.6, 8.6]) put("print", lying(4.05, 0.9, side));
+
+  // Its handle says what the data you trust says.
+  add(rod(5, 5), "machine", { at: [0, y, face - 1], up: "z", on });
+  add(grip(bench, 11.6), "machine", { at: [0, y, face + 2], up: "z", on });
+  print(`${trusted}`, 8.2, {
+    at: [0, y, face + 9.8],
+    up: "z",
+    paint: "record",
+    on,
+  });
+
+  for (const side of [-1, 1]) {
+    const at = (up: number): Vector => [side * rods.x, up, rods.z];
+    add(ring(6.4, 2.7, bar.high, 0.65), "record", {
+      at: at(line - bar.high),
+      on,
+    });
+    add(rod(2.4, line - 8), "pin", { at: at(10) });
+    add(rod(4.2, 3, 0.65), "pin", { at: at(line + 0.3) });
+    add(rod(5, rest - bar.high - 12, 0.6), "pin", { at: at(12) });
+  }
+}
+
+export const scene: ModelScene<WallMachine> = {
+  label:
+    "A small wall that says database, with five framed pictures, its records. The one in the orange frame hangs from a knob that points to 13, 31 or 49, and it hangs straight only at 31. A spirit level that says data you trust, 31, slides up until it is under all five, and pushes the crooked picture straight. Each click of the knob adds 18, and turns that picture by one more step.",
+  says({ value, repair, before, again }) {
+    if (!repair) return "One record says 13. The data you trust says 31.";
+    if (repair === "add") {
+      if (value === trusted)
+        return "13 and 18 make 31. That is right, if the repair comes only once.";
+      return again
+        ? "Another 18 made it 49. The repair came once too often."
+        : "It already said 31, so adding 18 made it 49. That is wrong.";
+    }
+    if (before < trusted)
+      return "The record says 31 now. The other four were right, so they didn’t change.";
+    if (before > trusted)
+      return "It said 49, and now it says 31. Setting it works from any value.";
+    return again
+      ? "The same repair came again. The record already said 31, so nothing changed."
+      : "The record already said 31, so this repair changed nothing.";
+  },
+  size: [644, 392],
+  view: { turn: -8, lean: 18, at: [0, 73, 4], across: 304 },
+  names: [],
+  build(bench) {
+    bench.add(
+      bench.slab(wallOutline(bench), wall.thick, { round: 2.6 }),
+      "board",
+      { at: [0, 0, -wall.thick], up: "z" },
+    );
+    bench.base(284, 44, { corner: 21, at: [0, 0, 6] });
+    bench.print("database", 7, { at: [0, 6, 28], up: "z" });
+    buildPictures(bench);
+    buildKnob(bench);
+    buildLevel(bench);
+  },
+  press: { level: (one) => one.set(), knob: (one) => one.add() },
+  pull: { level: (one, moved) => one.pull(moved) },
+  twist: { knob: (one, turned) => one.twist(turned) },
+  set(rig, one) {
+    return () => {
+      rig.slide("level", one.level.at - line);
+      rig.turn("picture", -one.picture.at);
+      rig.turn("knob", (-one.knob.at * dial.click) / step);
+      for (const side of [-1, 1] as const)
+        rig.span(`string${side}`, ...one.string(side));
+    };
+  },
+};

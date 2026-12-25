@@ -15,6 +15,10 @@ Some microservice at work had a `SELECT * FROM table;` hidden inside it on an in
 
 A connection pool keeps a fixed number of open database connections. A request borrows one, sends its query, and gives the connection back when it is done. This saves opening a new connection for each request, but it only works while queries give their connections back quickly.
 
+This pool has four connections. The slow query is orange, and quick lookups by ID are blue:
+
 <Pool />
+
+The lookups that wait don't show up in MySQL's [process list](https://dev.mysql.com/doc/refman/8.4/en/show-processlist.html). They are still in the service, because they have no connection yet.
 
 A bigger pool would let more of these scans run at once. MySQL also [dedicates a thread to each connection](https://dev.mysql.com/doc/refman/8.4/en/connection-interfaces.html), and once the number of running queries passes the number of CPU cores, they compete for CPU time.

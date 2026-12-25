@@ -14,9 +14,11 @@ import { Trips } from "./n-plus-one-sql-query";
 
 The classic N+1 query problem is one query to find a list, followed by N more queries, one for each thing in it. Say the app already has a list of ten order IDs. If it asks for the orders one by one, it makes ten round trips to the database.
 
-Suppose one of those trips takes 25 ms, and a larger query for all ten orders takes 35 ms:
+Suppose one of those trips takes 25&nbsp;ms, and a larger query for all ten orders takes 35&nbsp;ms. One by one, the orders then take 250&nbsp;ms. These are the traces of the two functions below:
 
 <Trips />
+
+With only one order, both make one trip, so a small test doesn't show the problem.
 
 The slow version has the query inside the loop:
 

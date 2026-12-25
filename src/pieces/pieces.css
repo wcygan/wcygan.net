@@ -114,6 +114,540 @@
   }
 }
 
+/* ---- Models that work, in 3D ---- */
+
+.pieces-model .pieces-stage {
+  user-select: none;
+}
+/* The picture stays under the canvas until the first live moment is drawn. */
+.pieces-model .pieces-stage > :is(img, canvas) {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.pieces-model canvas {
+  cursor: grab;
+  touch-action: pan-y;
+  opacity: 0;
+}
+.pieces-model[data-model="live"] canvas {
+  opacity: 1;
+}
+.pieces-model[data-model="live"] img {
+  visibility: hidden;
+}
+/* Names belong to the view the model is made for. */
+.pieces-name {
+  position: absolute;
+  translate: -50% -100%;
+  color: var(--pieces-ink);
+  font: 500 13px/16px var(--pieces-sans);
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+[data-turned] .pieces-name {
+  opacity: 0;
+}
+.pieces-now {
+  margin: var(--pieces-space-heading) 0 0;
+  color: var(--pieces-ink);
+  font: 400 16px/1.5 var(--pieces-sans);
+  text-wrap: pretty;
+}
+@container pieces-picture (width < 560px) {
+  /* On a phone the model uses the whole width of the screen. */
+  .pieces-model .pieces-stage {
+    margin-inline: -24px;
+  }
+  /* The controls stay where they are when a sentence gets longer. */
+  .pieces-now {
+    min-height: 3em;
+  }
+}
+@media print {
+  .pieces-model .pieces-stage > canvas,
+  .pieces-model :is(.pieces-controls, .pieces-now) {
+    display: none;
+  }
+  .pieces-model[data-model="live"] img {
+    visibility: visible;
+  }
+}
+
+/* ---- A database server that works: a session, and its hardware ---- */
+
+.pieces-session {
+  box-sizing: border-box;
+  margin-bottom: 12px;
+  padding: 16px 20px;
+  overflow: hidden;
+  border-radius: var(--pieces-radius-board);
+  background: var(--pieces-code);
+  color: #fdfdfc;
+  font: 400 13px/20px var(--pieces-mono);
+  white-space: pre;
+}
+.pieces-session[data-focus] {
+  box-shadow:
+    0 0 0 1.5px #fdfdfc,
+    0 0 0 5px #e02d2d;
+}
+.pieces-session [data-answer] {
+  color: #b9b7ae;
+}
+.pieces-session b {
+  display: block;
+  color: #b9b7ae;
+  font: 500 13px/20px var(--pieces-sans);
+}
+.pieces-session i {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-inline-start: 1px;
+  vertical-align: -3px;
+  background: var(--pieces-follow);
+  animation: pieces-blink 1.1s steps(2, jump-none) infinite;
+}
+@keyframes pieces-blink {
+  to {
+    opacity: 0;
+  }
+}
+.pieces-server svg {
+  .board {
+    fill: #e9e6dd;
+  }
+  .trace {
+    fill: none;
+    stroke: #cbc6b8;
+    stroke-width: 1.5;
+  }
+  .lit {
+    fill: none;
+    stroke: var(--pieces-follow);
+    stroke-width: 3;
+  }
+  .lit[data-second] {
+    stroke: var(--pieces-second-edge);
+  }
+  .ram {
+    fill: #2f6148;
+  }
+  .ssd {
+    fill: #1f3b4d;
+  }
+  .gold {
+    fill: #d6ad4b;
+  }
+  .hole {
+    fill: #e9e6dd;
+  }
+  .ring {
+    fill: #d6ad4b;
+  }
+  .leg {
+    stroke: #b8b5ab;
+    stroke-width: 4;
+  }
+  .chip {
+    fill: #1b1b19;
+  }
+  .shine {
+    stroke: #45443f;
+  }
+  .dot {
+    fill: #35342f;
+  }
+  .socket {
+    fill: #45443f;
+  }
+  .lid {
+    fill: #c9c6bd;
+    stroke: #a5a298;
+    transition: fill 300ms ease-out;
+  }
+  .lid[data-hot] {
+    fill: var(--pieces-follow);
+    stroke: var(--pieces-follow-edge);
+  }
+  .name {
+    fill: #c4c1b7;
+    font-size: 12px;
+  }
+  .etched {
+    fill: #35342f;
+    font: 500 12px var(--pieces-mono);
+    text-anchor: middle;
+  }
+  .row rect {
+    fill: transparent;
+    transition: fill 300ms ease-out;
+  }
+  .row text {
+    fill: #fdfdfc;
+    font: 400 13px var(--pieces-mono);
+  }
+  .row[data-small] text {
+    font-size: 12px;
+  }
+  .row[data-dim] text {
+    fill: #8b8982;
+  }
+  .row[data-hot] rect {
+    fill: var(--pieces-follow);
+  }
+  .row[data-hot] text {
+    fill: var(--pieces-ink);
+  }
+  .row[data-hot][data-second] rect,
+  .tile[data-read][data-second] rect {
+    fill: var(--pieces-second);
+  }
+  .tile rect {
+    fill: #3b3a35;
+    transition: fill 300ms ease-out;
+  }
+  .tile text {
+    fill: #d8d5cb;
+    font: 400 12px var(--pieces-mono);
+    text-anchor: middle;
+  }
+  .tile[data-plain] rect {
+    fill: #57554d;
+  }
+  .tile[data-large] text {
+    font-size: 15px;
+  }
+  .tile[data-read] rect {
+    fill: var(--pieces-follow);
+  }
+  .tile[data-read] text {
+    fill: var(--pieces-ink);
+  }
+  /* From one page of an index to the next. */
+  .branch {
+    fill: none;
+    stroke: #6b6962;
+    stroke-width: 1.5;
+  }
+  .branch[data-hot] {
+    stroke: var(--pieces-follow);
+    stroke-width: 3;
+  }
+  .count text {
+    fill: var(--pieces-quiet);
+    font: 400 13px var(--pieces-sans);
+    text-anchor: middle;
+  }
+  .count .total {
+    fill: var(--pieces-ink);
+    font: 500 18px var(--pieces-mono);
+  }
+  .place {
+    fill: var(--pieces-quiet);
+    font: 500 13px var(--pieces-sans);
+  }
+  .place[data-note] {
+    font-weight: 400;
+  }
+  /* A connection between two programs. */
+  .wire {
+    fill: none;
+    stroke: #a5a298;
+    stroke-width: 2;
+  }
+  /* How far someone has read, at the edge of a list. */
+  .mark {
+    fill: #8b8982;
+    stroke: #fdfdfc;
+    stroke-width: 1.5;
+  }
+  .wire[data-kind="scan"] {
+    stroke: var(--pieces-follow);
+    stroke-width: 4;
+  }
+  .wire[data-kind="lookup"] {
+    stroke: var(--pieces-second-edge);
+    stroke-width: 4;
+  }
+  .grain {
+    fill: var(--pieces-follow);
+    stroke: #fdfdfc;
+    stroke-width: 1.5;
+  }
+  /* A rack, with a switch at the top and servers below it. */
+  .rack {
+    fill: #2c2b27;
+  }
+  .unit {
+    fill: #dcd9cf;
+    transition: fill 260ms ease-out;
+  }
+  .switch {
+    fill: #45443f;
+  }
+  .ear {
+    fill: #a5a298;
+  }
+  .vent {
+    stroke: #a5a298;
+    stroke-width: 3;
+    stroke-dasharray: 3 3;
+  }
+  .host {
+    fill: var(--pieces-ink);
+    font: 600 16px var(--pieces-sans);
+  }
+  .role {
+    fill: #45443f;
+    font: 400 13px var(--pieces-sans);
+  }
+  .role[data-leads] {
+    font-weight: 600;
+  }
+  .patch {
+    fill: none;
+    stroke: #8b8982;
+    stroke-width: 2.5;
+  }
+  /* A heartbeat, and how long a server has waited for the next one. */
+  .pulse {
+    fill: #3f9b63;
+    stroke: #fdfdfc;
+    stroke-width: 1.5;
+  }
+  .timer {
+    fill: #b9b5a9;
+  }
+  .timer[data-run] {
+    fill: #45443f;
+  }
+  .unit[data-off],
+  [data-off] .unit {
+    fill: #8b8982;
+  }
+  [data-off] .ear {
+    fill: #6b6962;
+  }
+  [data-off] .role {
+    fill: var(--pieces-ink);
+  }
+  .screen {
+    fill: #1b1b19;
+  }
+  .reading {
+    fill: #fdfdfc;
+    font: 400 13px var(--pieces-mono);
+  }
+  .reading[data-hot] {
+    fill: #ff9a70;
+  }
+  .reading[data-second] {
+    fill: #8cc3ff;
+  }
+  .cable {
+    fill: none;
+    stroke: #8b8982;
+    stroke-width: 9;
+  }
+  .port {
+    fill: #45443f;
+    stroke: #c9c6bd;
+    stroke-width: 2;
+  }
+  .led {
+    fill: #5d5b54;
+  }
+  .led[data-on] {
+    fill: #3f9b63;
+  }
+  .led[data-busy] {
+    fill: #3f9b63;
+    animation: pieces-blink 160ms steps(2, jump-none) infinite;
+  }
+  /* A screen with a trace, a chart or a log. It is as dark as a session. */
+  .glass {
+    fill: var(--pieces-code);
+  }
+  .title {
+    fill: #fdfdfc;
+    font: 500 14px var(--pieces-sans);
+  }
+  .title[data-code] {
+    font: 400 13px var(--pieces-mono);
+  }
+  .title[data-ink] {
+    fill: var(--pieces-ink);
+  }
+  .aside {
+    fill: #b9b7ae;
+    font: 400 13px var(--pieces-sans);
+  }
+  .tick {
+    fill: #b9b7ae;
+    font: 400 12px var(--pieces-mono);
+  }
+  .tally {
+    fill: #fdfdfc;
+    font: 500 18px var(--pieces-mono);
+  }
+  :is(.aside, .tick, .tally, .title)[data-hot] {
+    fill: #ff9a70;
+  }
+  :is(.aside, .tick, .tally, .title)[data-second] {
+    fill: #8cc3ff;
+  }
+  /* The lines of a chart stop before they reach this text. */
+  text[data-clear] {
+    paint-order: stroke;
+    stroke: var(--pieces-code);
+    stroke-width: 6px;
+    stroke-linejoin: round;
+  }
+  /* Text on a screen, in the look of a session. An answer is gray. */
+  .typed {
+    fill: #fdfdfc;
+    font: 400 13px var(--pieces-mono);
+  }
+  .typed[data-small] {
+    font-size: 12px;
+  }
+  .typed[data-answer] {
+    fill: #b9b7ae;
+  }
+  .typed [data-hot] {
+    fill: #ff9a70;
+  }
+  .typed [data-second] {
+    fill: #8cc3ff;
+  }
+  .cursor {
+    fill: var(--pieces-follow);
+    animation: pieces-blink 1.1s steps(2, jump-none) infinite;
+  }
+  .rule {
+    stroke: #45443f;
+    stroke-width: 1;
+  }
+  .limit {
+    fill: none;
+    stroke: var(--pieces-second);
+    stroke-width: 2;
+    stroke-dasharray: 6 5;
+  }
+  .curve {
+    fill: none;
+    stroke: var(--pieces-follow);
+    stroke-width: 3;
+    stroke-linejoin: round;
+  }
+  .playhead {
+    stroke: #fdfdfc;
+    stroke-width: 1.5;
+  }
+  .bar rect {
+    fill: #d8d3c5;
+    transition: fill 300ms ease-out;
+  }
+  .bar[data-hot] rect {
+    fill: var(--pieces-follow);
+  }
+  .bar[data-second] rect {
+    fill: var(--pieces-second);
+  }
+  .bar[data-dim] rect {
+    fill: #45443f;
+  }
+  .bar text {
+    fill: var(--pieces-ink);
+    font: 400 12px var(--pieces-mono);
+  }
+  .bar text[data-name] {
+    font: 600 13px var(--pieces-sans);
+  }
+  .bar[data-dim] text {
+    fill: #d8d5cb;
+  }
+  /* Where to look. The light line keeps it clear on every board. */
+  .halo,
+  .focus {
+    fill: none;
+    stroke: #fdfdfc;
+    stroke-width: 6.5;
+    transition:
+      x 450ms var(--pieces-out),
+      y 450ms var(--pieces-out),
+      width 450ms var(--pieces-out),
+      height 450ms var(--pieces-out);
+  }
+  .focus {
+    stroke: #e02d2d;
+    stroke-width: 3.5;
+  }
+  .flight rect {
+    fill: var(--pieces-follow);
+    stroke: var(--pieces-follow-edge);
+  }
+  .flight[data-second] rect {
+    fill: var(--pieces-second);
+    stroke: var(--pieces-second-edge);
+  }
+  .flight text {
+    fill: var(--pieces-ink);
+    font: 500 13px var(--pieces-mono);
+    text-anchor: middle;
+  }
+  .powered :is(rect, text) {
+    transition: fill 260ms ease-out;
+  }
+}
+.pieces-server[data-power="off"] .powered,
+.pieces-server g[data-down] {
+  .ram {
+    fill: #a3a198;
+  }
+  .gold,
+  .lid {
+    fill: #bfbcb2;
+  }
+  .chip {
+    fill: #6b6962;
+  }
+  .socket {
+    fill: #8b8982;
+  }
+  .name {
+    fill: #fdfdfc;
+  }
+}
+@media (max-width: 639px) {
+  .pieces-session {
+    padding: 16px 14px;
+    font-size: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pieces-session i,
+  .pieces-server svg :is(.led, .cursor) {
+    animation: none;
+  }
+  .pieces-server svg .powered :is(rect, text),
+  .pieces-server
+    svg
+    :is(.row rect, .tile rect, .bar rect, .lid, .halo, .focus) {
+    transition: none;
+  }
+}
+@media print {
+  .pieces-server .pieces-controls {
+    display: none;
+  }
+}
+
 /* ---- Pieces in a sentence ---- */
 
 .pieces-inline {
@@ -236,6 +770,16 @@
     transform var(--pieces-press) var(--pieces-out),
     box-shadow var(--pieces-press) var(--pieces-out),
     background-color var(--pieces-press) var(--pieces-out);
+}
+/* Its longest text gives it its width, whatever it says now. */
+.pieces-button[data-room] {
+  flex-direction: column;
+  gap: 0;
+}
+.pieces-button[data-room]::after {
+  content: attr(data-room);
+  height: 0;
+  visibility: hidden;
 }
 .pieces-button[data-kind="other"] {
   --face: var(--pieces-record);
@@ -509,6 +1053,9 @@
   .pieces-switch input::before,
   .pieces-choice input + span {
     transition-duration: 0.01ms;
+  }
+  .pieces-button[data-replays] {
+    display: none;
   }
 }
 

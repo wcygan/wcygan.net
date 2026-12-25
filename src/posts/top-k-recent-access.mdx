@@ -12,9 +12,11 @@ import { Busiest } from "./top-k-recent-access";
 
 Add a top-k query to a key-value store. It returns the `k` keys with the most successful reads in the last 24 hours, together with their values and their counts. When two keys tie, the one that comes first by name wins.
 
+Every dot below is one read of a key, and `GET /top-k?k=3` returns the three keys in orange:
+
 <Busiest />
 
-`GET /top-k?k=3` returns the three in orange.
+A read counts for 24 hours, so the answer can change while nobody reads anything.
 
 ## Count when somebody asks
 
@@ -94,7 +96,7 @@ With `n` stored keys, `e` old reads to drop and `q` keys that were read in the l
 
 ## Count on every read
 
-Keep a count for each key, and a heap with the busiest key on top. A query takes `k` keys off the top.
+Keep a count for each key, and a heap with the busiest key on top. Reads that get too old lower the count again. A query takes `k` keys off the top.
 
 Small queries no longer look at every key, but every read has to update the heap. Entries that are out of date stay in it until a query runs into them, or until the heap is built again.
 

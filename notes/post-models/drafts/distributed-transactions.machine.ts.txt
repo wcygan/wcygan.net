@@ -1,0 +1,655 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  Player,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A toy railroad that commits one payment after the other: $50 from A to B, and then
+ * $50 back.
+ *
+ * Each node is a post beside a road. Its sign shows what its account has, and its gate
+ * is its vote: down is yes. A gate that comes down takes its own stop out of the track,
+ * so the engine can only leave when both have voted yes. The engine is the decision to
+ * commit. It never goes back, and it turns every sign that it passes. That lets the
+ * gate below the sign open again.
+ *
+ * The blue car is another payment that needs A's account. A gate that is down keeps it
+ * out, as a lock does. When it is in already, the gate can't come down, and A votes no.
+ *
+ * Lengths are in millimeters.
+ */
+const nodes = ["A", "B"] as const;
+type Node = (typeof nodes)[number];
+/** The balance on the front of a sign, and the one on its back. */
+const balances = { A: [800, 750], B: [300, 350] } as const;
+
+/** Half of a straight, and how round the track is at its ends. */
+const half = 66;
+const bend = 42;
+/** Once around. */
+const lap = 4 * half + 2 * Math.PI * bend;
+/** The top of the base, and how high the rails are. */
+const top = 21;
+const rail = 2.4;
+
+/** A crosses on the left, and B on the right. */
+const side = { A: -1, B: 1 } as const;
+const road = { x: 42, wide: 21 } as const;
+const post = { x: 57, z: 20.2 } as const;
+/** Its axle, how far it reaches, and how far it opens in degrees. */
+const gate = { y: top + 15.5, z: 26, long: 27.5, open: 68 } as const;
+/** Half of its length, its wheels, and where the roof of its cab is, all from its middle. */
+export const engine = {
+  long: 30,
+  axle: 16,
+  wheel: 6.9,
+  roof: [6, 28.9],
+} as const;
+/** How far the engine has gone when its middle is beside something in front. */
+const beside = (x: number) => half - x;
+
+/** The stops, and where the engine waits: behind them, between the nodes, and after A. */
+export const stops = -37;
+const places = {
+  start: stops - 6 - engine.long,
+  between: beside(0),
+  end: beside(-half) + 54,
+} as const;
+/**
+ * The way of the car's middle: gone, set down on its road, before A's gate, and under
+ * it. Its cabin starts so far before its middle. Only that is as high as the gate.
+ */
+const car = { gone: -45, down: -15, waits: 8.6, in: 30, cabin: 5 } as const;
+/** A gate that lies on the roof of the car is as far open as this. */
+export const roof = 35;
+/** How deep a stop goes into the base. */
+const deep = 12;
+
+/** What the coordinator says next. */
+type Message = "ask" | "B" | "A" | "new";
+
+export interface Payment {
+  /** The next message, or the one that is on its way while it is busy. */
+  message: Message;
+  busy: boolean;
+  /** What the signs show. */
+  A: number;
+  B: number;
+  /** Who pays the $50. */
+  from: Node;
+  /** Whether A voted no the last time it was asked. */
+  no: boolean;
+  /** Whether there is another payment, and whether it has A's account. */
+  other: boolean;
+  holds: boolean;
+  /** Whose gate somebody has just tried to lift, though it voted yes. */
+  pulled?: Node;
+}
+
+/** An arm that falls until it lies on something, and that its weight lifts again. */
+class Gate {
+  speed = 0;
+  still = true;
+  constructor(
+    public at: number,
+    public down: boolean,
+  ) {}
+  /** Lets it fall, or lets go of it. */
+  move(down: boolean) {
+    this.down = down;
+    this.still = false;
+  }
+  /** `rests` is what it falls on: nothing, or a car. */
+  step(seconds: number, rests: number) {
+    const goal = this.down ? rests : gate.open;
+    this.still = this.at === goal && this.speed === 0;
+    if (this.still) return false;
+    this.speed += (this.down ? -560 : 430) * seconds;
+    this.at += this.speed * seconds;
+    if (this.down ? this.at <= goal : this.at >= goal) {
+      this.at = goal;
+      this.speed = Math.abs(this.speed) > 40 ? this.speed * -0.24 : 0;
+    }
+    return true;
+  }
+}
+
+export class CommitMachine extends Machine<Payment> {
+  message: Message = "A";
+  /** Whether this message is on its way. */
+  busy = false;
+  /** How many payments there were before this one. */
+  paid = 0;
+  no = false;
+  /** Whether the other payment is there. */
+  other = true;
+  /** How often the engine has been around, and how far it is now. */
+  rounds = 0;
+  train = new Glide(places.between, { fast: 1 });
+  readonly gates = { A: new Gate(0, true), B: new Gate(gate.open, false) };
+  readonly car = new Glide(car.waits, { fast: 70, quick: 220 });
+  readonly button = new Glide(0, { fast: 40 });
+  readonly #player = new Player();
+  /** For some seconds, the sentence says why this gate doesn't open. */
+  #pulled: { node: Node; left: number } | undefined;
+
+  /** There is time to see that A waits, before A hears the decision too. */
+  protected greet() {
+    this.#player.play(this.#send(1));
+    this.begin();
+  }
+  /** Sends the next message, when the one before has arrived. */
+  next() {
+    if (this.busy) this.button.goal = -2.5;
+    else this.#player.play(this.#send());
+    this.#pulled = undefined;
+    this.begin();
+  }
+  /** Another payment comes, or it is over. */
+  pay(other: boolean) {
+    this.other = other;
+    this.#pulled = undefined;
+    this.#stay();
+  }
+  /** Somebody tries to lift a gate, or to push it down. It only gives a little. */
+  pull(node: Node) {
+    const one = this.gates[node];
+    if (one.at === 0) this.#pulled = { node, left: 3 };
+    if (one.still) one.speed = one.down ? 80 : -80;
+    this.#stay();
+  }
+  /** Once a reader uses it, it does nothing by itself any more. */
+  #stay() {
+    if (!this.busy) this.#player.stop();
+    this.begin();
+  }
+
+  *#send(wait = 0): Script {
+    yield wait;
+    this.busy = true;
+    this.no = false;
+    if (this.message === "new") this.paid += 1;
+    this.button.goal = -2.5;
+    yield () => this.button.goal === 0;
+    if (this.message === "ask") yield* this.#ask();
+    else if (this.message === "new") yield* this.#new();
+    else yield* this.#tell(this.message);
+    this.busy = false;
+  }
+  *#ask(): Script {
+    const { A, B } = this.gates;
+    B.move(true);
+    yield 0.14;
+    A.move(true);
+    yield () => A.still && B.still;
+    if (this.free) {
+      this.message = "B";
+      return;
+    }
+    // A's gate lies on the car, and its stop is still in the track.
+    this.no = true;
+    yield 0.45;
+    A.move(false);
+    yield 0.3;
+    B.move(false);
+    yield () => A.still && B.still;
+  }
+  /** The engine passes one of them. Only a sign that turns lets go of a gate. */
+  *#tell(node: Node): Script {
+    this.#drive(node === "B" ? places.between : places.end, 105, 170);
+    yield () => this.turns(node) === this.rounds + 1;
+    this.gates[node].move(false);
+    yield () => this.train.still;
+    this.message = node === "B" ? "A" : "new";
+  }
+  /** The engine goes around behind, and waits for the next two votes. */
+  *#new(): Script {
+    this.#drive(lap + places.start, 210, 260);
+    yield () => this.train.still;
+    this.train.put(places.start);
+    this.rounds += 1;
+    this.message = "ask";
+  }
+  #drive(goal: number, fast: number, quick: number) {
+    this.train = new Glide(this.train.at, { fast, quick });
+    this.train.goal = goal;
+  }
+
+  get holds() {
+    return under(this.car.at);
+  }
+  /**
+   * How far a stop is out of the track. It goes down with the last part of its gate, and
+   * is all the way down a little before it. So nobody lifts it who pulls at the gate.
+   */
+  stop(node: Node) {
+    return clamp((28 - this.gates[node].at) / 20);
+  }
+  /** Whether the engine can leave: both have voted yes. */
+  get free() {
+    return nodes.every((node) => this.stop(node) === 1);
+  }
+  /** How many half turns a sign has made. The roof of the cab rolls along its neck. */
+  turns(node: Node) {
+    const [from, to] = engine.roof;
+    const past = this.train.at - beside(side[node] * post.x) - from;
+    return this.rounds + clamp(past / (to - from));
+  }
+  protected read(): Payment {
+    const has = (node: Node) =>
+      balances[node][Math.round(this.turns(node)) % 2 ? 1 : 0];
+    const pulled = this.#pulled?.node;
+    return {
+      message: this.message,
+      busy: this.busy,
+      A: has("A"),
+      B: has("B"),
+      from: this.paid % 2 ? "B" : "A",
+      no: this.no,
+      other: this.other,
+      holds: this.holds,
+      ...(pulled && this.gates[pulled].down ? { pulled } : {}),
+    };
+  }
+
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    moving = this.train.step(seconds) || moving;
+
+    const { A, B } = this.gates;
+    const open = !A.down && A.at > 45;
+    // A car that can't stop any more before the gate goes on.
+    const brakes = Math.max(0, this.car.speed) ** 2 / 500;
+    const late = under(this.car.at + brakes);
+    if (!this.other) this.car.goal = car.gone;
+    else this.car.goal = open || late ? car.in : car.waits;
+    moving = this.car.step(seconds) || moving;
+    moving = A.step(seconds, this.holds ? roof : 0) || moving;
+    moving = B.step(seconds, 0) || moving;
+    moving = this.button.step(seconds) || moving;
+    if (this.button.at === -2.5) {
+      this.button.goal = 0;
+      moving = true;
+    }
+    if (this.#pulled && (this.#pulled.left -= seconds) > 0) return true;
+    this.#pulled = undefined;
+    return moving;
+  }
+
+  /** Where the engine is, and how far it has turned from how it was drawn. */
+  where(): { at: Vector; turn: number } {
+    const [front, back] = [engine.axle, -engine.axle].map((from) =>
+      onTrack(this.train.at + from),
+    ) as [Point, Point];
+    const [x, z] = [front[0] - back[0], front[1] - back[1]];
+    return {
+      at: [(front[0] + back[0]) / 2, top + rail, (front[1] + back[1]) / 2],
+      turn: (Math.atan2(z, -x) * 180) / Math.PI,
+    };
+  }
+}
+
+/** Whether a car that is there is under A's gate. */
+const under = (at: number) => at + car.cabin > gate.z - 2;
+
+/** Where the track is after some distance: across, and toward the reader. */
+function onTrack(distance: number): Point {
+  const arc = Math.PI * bend;
+  const far = ((distance % lap) + lap) % lap;
+  const second = far - 2 * half - arc;
+  if (far < 2 * half) return [half - far, bend];
+  if (second < 0) {
+    const angle = (far - 2 * half) / bend;
+    return [-half - bend * Math.sin(angle), bend * Math.cos(angle)];
+  }
+  if (second < 2 * half) return [second - half, -bend];
+  const angle = (second - 2 * half) / bend;
+  return [half + bend * Math.sin(angle), -bend * Math.cos(angle)];
+}
+
+export const machine = () => new CommitMachine();
+
+type Bench = Parameters<NonNullable<ModelScene<CommitMachine>["build"]>>[0];
+
+export const scene: ModelScene<CommitMachine> = {
+  label:
+    "A toy railroad with two road crossings, one for each node, A and B. Each has a sign with its balance, and a gate that is down when the node has voted yes. The orange train is the decision to commit: it can leave only when both gates are down, and it turns each sign that it passes. A blue car is another payment that needs A's account.",
+  says({ message, busy, A, B, from, no, other, holds, pulled }) {
+    if (pulled)
+      return `${pulled} can't take its yes back. For all it knows, ${pulled === "A" ? "B" : "A"} has already committed.`;
+    const next = `The next payment sends $50 from ${from} to ${from === "A" ? "B" : "A"}. Nobody has voted yet.`;
+    if (message === "ask") {
+      if (busy && !no)
+        return "The coordinator asks both nodes whether they can commit.";
+      if (no && holds)
+        return "A voted no: another payment has locked its account. So both abort.";
+      if (no)
+        return `Both have aborted. A still has $${A}, and B still has $${B}.`;
+      if (holds)
+        return "Another payment has locked A's account, so A can't vote yes now.";
+      return next;
+    }
+    if (message === "B") {
+      if (busy)
+        return "The coordinator has saved its decision to commit. B hears it first.";
+      return other
+        ? "Both voted yes. Another payment has to wait until A hears the decision."
+        : "Both voted yes. They keep their accounts locked until they hear the decision.";
+    }
+    if (message === "A")
+      return busy
+        ? "Now A hears the same decision, and commits too."
+        : `B ${from === "A" ? "already has" : "has paid"} the $50. A voted yes, so it must keep its account locked and wait.`;
+    return busy ? next : `Both have committed. A has $${A}, and B has $${B}.`;
+  },
+  size: [644, 364],
+  view: { turn: -13, lean: 24, at: [-2.4, 39.4, 0], across: 266 },
+  names: [],
+  build(bench) {
+    const { add, joint, print } = bench;
+    add(bench.slab(loop(bend + 11), 3, { round: 0 }), "well");
+    add(bench.slab(loop(bend + 14), top - 2, { round: 2 }), "board", {
+      at: [0, 2, 0],
+    });
+    for (const from of [-8.8, 8.8]) {
+      const [outer, inner] = [loop(bend + from + 1.3), loop(bend + from - 1.3)];
+      add(bench.slab(outer, rail, { holes: [inner], round: 0.5 }), "pin", {
+        at: [0, top, 0],
+      });
+    }
+    for (const node of nodes) {
+      buildNode(bench, node);
+      buildStop(bench, node);
+    }
+    buildEngine(bench);
+    buildCar(bench);
+
+    const front = bend + 14;
+    const button = { at: [-34, 11.6, front], up: "z" } as const;
+    joint("coordinator", { at: button.at, axis: "z" });
+    add(bench.ring(9, 6.9, 2.4), "record", button);
+    add(bench.rod(6.5, 5.4, 1.5), "machine", { ...button, on: "coordinator" });
+    print("coordinator", 8, { at: [12.6, 11.4, front], up: "z" });
+  },
+  press: {
+    coordinator: (one) => one.next(),
+    engine: (one) => one.next(),
+    car: (one) => one.pay(!one.other),
+    gateA: (one) => one.pull("A"),
+    gateB: (one) => one.pull("B"),
+  },
+  set(rig, one) {
+    return () => {
+      const { at, turn } = one.where();
+      rig.place("engine", at);
+      rig.turn("engine", turn);
+      const rolled = (one.rounds * lap + one.train.at - half) / engine.wheel;
+      rig.place("rods", [
+        2.4 * Math.cos(rolled),
+        top + rail + engine.wheel + 2.4 * Math.sin(rolled),
+        bend,
+      ]);
+      for (const node of nodes) {
+        rig.turn(`gate${node}`, -side[node] * one.gates[node].at);
+        rig.slide(`stop${node}`, -deep * one.stop(node));
+        rig.turn(`sign${node}`, -180 * one.turns(node));
+      }
+      rig.place("car", [-road.x, top + 1.9, Math.max(car.down, one.car.at)]);
+      rig.takeOut("car", (car.down - Math.min(car.down, one.car.at)) / 30);
+      rig.slide("coordinator", one.button.at);
+    };
+  },
+};
+
+/** An outline like the track, so far from its middle line. Without a straight it is round. */
+const loop = (radius: number, straight: number = half): Point[] =>
+  [straight, -straight].flatMap((x, end) =>
+    Array.from({ length: 33 }, (_, i): Point => {
+      const angle = (i / 32 - 0.5 + end) * Math.PI;
+      return [x + radius * Math.cos(angle), radius * Math.sin(angle)];
+    }),
+  );
+
+/** A post beside its road, with a sign that turns and a gate, which is drawn down. */
+function buildNode(bench: Bench, node: Node) {
+  const { add, joint, print } = bench;
+  const x = side[node] * post.x;
+  add(bench.slab(bench.rect(road.wide, 77, 2.4), 1.9), "well", {
+    at: [side[node] * road.x, top, bend + 7 - 38.5],
+  });
+  const foot: Point[] = [
+    [4.6, 0],
+    [4.6, 3.2],
+    [4.2, 3.9],
+    [3, 4.6],
+    [3, 39],
+  ];
+  add(bench.turned(foot), "record", { at: [x, top, post.z] });
+
+  const sign = `sign${node}`;
+  const middle = top + 68;
+  joint(sign, { at: [x, top, post.z] });
+  const neck: Point[] = [
+    [7.3, 0],
+    [7.3, 7],
+    [6.7, 7.6],
+    [0, 7.6],
+  ];
+  add(bench.turned(neck), "record", { at: [x, top + 39, post.z], on: sign });
+  add(bench.slab(loop(22.4, 0), 4.6, { round: 0.65 }), "record", {
+    at: [x, middle, post.z - 2.3],
+    up: "z",
+    on: sign,
+  });
+  balances[node].forEach((balance, face) => {
+    const up = face ? "-z" : "z";
+    const z = post.z + (face ? -2.3 : 2.3);
+    print(node, 11.5, { at: [x, middle + 9.6, z], up, on: sign });
+    print(`$${balance}`, 10.4, { at: [x, middle - 5.8, z], up, on: sign });
+  });
+
+  const arm = `gate${node}`;
+  joint(arm, { at: [x, gate.y, post.z], axis: "z" });
+  const along = (far: number, z: number): Vector => [
+    x - side[node] * far,
+    gate.y,
+    z,
+  ];
+  add(bench.block(8, 9, 6, { corner: 2, round: 0.6 }), "record", {
+    at: [x, gate.y - 4.5, post.z],
+  });
+  add(bench.rod(2, 5), "pin", { at: along(0, 24), up: "z", on: arm });
+  add(bench.slab(bench.rect(gate.long + 8, 5.4, 2.6), 3.2), "record", {
+    at: along(gate.long / 2 - 4, gate.z - 1.6),
+    up: "z",
+    on: arm,
+  });
+  for (const far of [7.4, 14.8, 22.2])
+    add(bench.slab(bench.rect(3.9, 5.9), 3.7, { round: 0.3 }), "follow", {
+      at: along(far, gate.z - 1.85),
+      up: "z",
+      on: arm,
+    });
+  add(bench.rod(4.8, 3.2), "pin", {
+    at: along(-8.8, gate.z - 1.9),
+    up: "z",
+    on: arm,
+  });
+}
+
+/** What a gate takes out of the track when it comes down. Both stand before the engine. */
+function buildStop(bench: Bench, node: Node) {
+  const on = `stop${node}`;
+  const angle = -stops / bend;
+  const [s, c] = [Math.sin(angle), Math.cos(angle)];
+  const far = bend + side[node] * 3.75;
+  /** Along the track, and up. */
+  const at = (by: number, up: number): Vector => [
+    half + far * s - by * c,
+    top + up,
+    far * c + by * s,
+  ];
+  const up: Vector = [-c, 0, s];
+  bench.joint(on, { at: at(0, 0) });
+  const plate = bench.rect(7.1, 12, 1, [0, 6]);
+  bench.add(bench.flat(bench.rect(7.5, 5.2, 1)), "well", {
+    at: at(0, 0),
+    spin: (angle * 180) / Math.PI,
+  });
+  bench.add(bench.slab(plate, 4), "record", { at: at(-2, 0), up, on });
+  bench.print(node, 6.2, { at: at(2, 6.4), up, on });
+}
+
+/** A short engine, drawn between the two nodes, on its way to the left. */
+function buildEngine(bench: Bench) {
+  const { add, joint, print } = bench;
+  const on = "engine";
+  /** Along the engine, up from the rails, and out from its middle. */
+  const at = (x: number, y: number, z = 0): Vector => [
+    x,
+    top + rail + y,
+    bend + z,
+  ];
+  joint(on, { at: at(0, 0) });
+  joint("rods", { at: at(0, engine.wheel), on });
+  for (const out of [-1, 1]) {
+    const up = out > 0 ? "z" : "-z";
+    for (const x of [-engine.axle, 0, engine.axle])
+      add(bench.rod(engine.wheel, 3.6), "record", {
+        at: at(x, engine.wheel, out * 7),
+        up,
+        on,
+      });
+    add(bench.slab(bench.rect(36.8, 2.8, 1.35), 1.4), "pin", {
+      at: at(0, engine.wheel, out * 11),
+      up,
+      on: "rods",
+    });
+    print("commit", 7, { at: at(5.5, 21.6, out * 11.8), up, on });
+    add(bench.block(3.4, 6.6, 23, { corner: 1 }), "record", {
+      at: at(out * 28.3, 6.2),
+      on,
+    });
+  }
+  add(bench.block(55, 3, 25, { corner: 1.6 }), "follow", {
+    at: at(0, 11.6),
+    on,
+  });
+  // The tanks beside the boiler, and the cab.
+  const outline: Point[] = [
+    [-16, 13.5],
+    [27, 13.5],
+    [27, 41.4],
+    [8.2, 41.4],
+    [8.2, 29],
+    [-16, 29],
+  ];
+  const window = bench.rect(9.6, 7.8, 1.5, [17.6, 35]);
+  add(
+    bench.slab(bench.polygon(outline, 1.3), 23.6, { holes: [window] }),
+    "follow",
+    { at: at(0, 0, -11.8), up: "z", on },
+  );
+  add(bench.rod(9.8, 30), "follow", { at: at(11, 24.2), up: "-x", on });
+  add(bench.rod(10.8, 8.8, 0.65), "follow", {
+    at: at(-17.6, 24.2),
+    up: "-x",
+    on,
+  });
+  add(bench.rod(7.6, 1.8), "record", { at: at(-26.4, 24.2), up: "-x", on });
+  const chimney: Point[] = [
+    [4, 0],
+    [3.2, 1.8],
+    [3.2, 6],
+    [3.9, 8.4],
+    [5.3, 11],
+    [5.5, 12.4],
+    [5.2, 13],
+    [4, 13],
+    [3.8, 11],
+  ];
+  add(bench.turned(chimney), "follow", { at: at(-22, 33.8), on });
+  const dome: Point[] = [
+    [4.4, 0],
+    [4.4, 3.4],
+    [4, 5.1],
+    [3.2, 6.1],
+    [1.8, 6.9],
+    [0, 7.2],
+  ];
+  add(bench.turned(dome), "follow", { at: at(-6, 33.4), on });
+  // The roof of the cab is a piece of a pipe.
+  const bow = Array.from({ length: 9 }, (_, i) => (60 + 7.5 * i) / 57.3);
+  const cover = [
+    ...bow.map((a): Point => [29.4 * Math.cos(a), 29.4 * Math.sin(a)]),
+    ...bow
+      .toReversed()
+      .map((a): Point => [25.8 * Math.cos(a), 25.8 * Math.sin(a)]),
+  ];
+  const [from, to] = engine.roof;
+  add(bench.slab(cover, to - from), "record", {
+    at: at(from, 15.4),
+    up: "x",
+    on,
+  });
+}
+
+/** The other payment. It is drawn before A's gate, on its way to the reader. */
+function buildCar(bench: Bench) {
+  const { add, joint } = bench;
+  const on = "car";
+  const at = (x: number, y: number, z: number): Vector => [
+    -road.x + x,
+    top + 1.9 + y,
+    car.waits + z,
+  ];
+  joint(on, { at: at(0, 0, 0) });
+  add(bench.block(17, 7, 28, { corner: 4.4, round: 2 }), "second", {
+    at: at(0, 2, 0),
+    on,
+  });
+  const cabin: Point[] = [
+    [-11.6, 7],
+    [6.6, 7],
+    [2.2, 16.4],
+    [-8.4, 16.4],
+  ];
+  add(bench.slab(bench.polygon(cabin, 1.8), 14, { round: 1.4 }), "second", {
+    at: at(7, 0, 0),
+    up: "-x",
+    on,
+  });
+  add(bench.flat(bench.rect(11, 6.6, 1.2)), "record", {
+    at: at(0, 12.2, 4.2),
+    up: [0, 4.4, 9.4],
+    on,
+  });
+  const pane: Point[] = [
+    [-8.4, 9.4],
+    [3.4, 9.4],
+    [0.9, 14.6],
+    [-6.6, 14.6],
+  ];
+  for (const out of [-1, 1]) {
+    const up = out < 0 ? "-x" : "x";
+    const glass = pane.map(([z, y]): Point => [-out * z, y]);
+    add(bench.flat(bench.polygon(glass, 0.8)), "record", {
+      at: at(out * 7, 0, 0),
+      up,
+      on,
+    });
+    for (const z of [-8.4, 8.4])
+      add(bench.rod(3.6, 2.6), "record", { at: at(out * 6.6, 3.6, z), up, on });
+    add(bench.rod(1.7, 1, 0.3), "record", {
+      at: at(out * 5, 5.8, 13.6),
+      up: "z",
+      on,
+    });
+  }
+}

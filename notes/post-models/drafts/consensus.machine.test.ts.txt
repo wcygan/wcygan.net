@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  machine,
+  machines,
+  puck,
+  ring,
+  says,
+  type ConsensusMachine,
+} from "./consensus.machine";
+
+const rest = (one: ConsensusMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(12);
+};
+/** Does several things, and waits after each. */
+const use = (
+  one: ConsensusMachine,
+  ...does: ((one: ConsensusMachine) => void)[]
+) => {
+  for (const act of does) {
+    act(one);
+    rest(one);
+  }
+  return one.now();
+};
+const next = (one: ConsensusMachine) => one.next();
+const write = (one: ConsensusMachine) => one.write();
+const from = (one: ConsensusMachine) => Math.hypot(one.puck.x, one.puck.y);
+const up = (one: ConsensusMachine) =>
+  machines.filter((_, i) => one.pieces[i]!.at === ring.up);
+/** How deep the puck is inside of a piece that is up. */
+const inside = (one: ConsensusMachine) => {
+  const { x, y, height } = one.pose();
+  let deep = 0;
+  one.pieces.forEach(({ at }, i) => {
+    // The edges of both slope, so a piece that has just come up may be below it.
+    if (at < 6 || height > 9) return;
+    for (let off = -30; off <= 30; off += 2) {
+      const angle = (((2 - i) * 72 - 90 + one.dial.at + off) * Math.PI) / 180;
+      for (const radius of [ring.inner, ring.outer]) {
+        const far = Math.hypot(
+          x - radius * Math.cos(angle),
+          y - radius * Math.sin(angle),
+        );
+        deep = Math.max(deep, puck.radius - far);
+      }
+    }
+  });
+  return deep;
+};
+
+describe("the ring", () => {
+  it("opens with three copies, and the gap between them holds the puck", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ next: "C", has: ["A", "B", "C"] });
+    expect(from(one)).toBeLessThan(1);
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({ next: "D", has: ["A", "B", "C"] });
+    expect(one.now().lost).toBeUndefined();
+    // It slid into the gap, and got stuck there.
+    expect(from(one)).toBeGreaterThan(5);
+    expect(from(one)).toBeLessThan(6.5);
+  });
+  it("never loses a write that three machines have", () => {
+    const roll = dice(3);
+    const one = machine();
+    for (let i = 0; i < 300; i += 1) {
+      const what = roll();
+      if (what < 0.5) one.next();
+      else if (what < 0.7) one.turn((roll() - 0.5) * 300);
+      else if (what < 0.8) one.turn();
+      else one.store(3 + Math.floor(roll() * 3));
+      for (let t = roll() * 60; t > 0; t -= 1) {
+        one.step(1 / 60);
+        expect(from(one)).toBeLessThan(6.5);
+      }
+    }
+    one.turn();
+    rest(one);
+    expect(one.now().lost).toBeUndefined();
+  });
+  it("keeps a write of two machines only while one of them leads", () => {
+    const one = machine();
+    expect(use(one, () => one.store(2)).lost).toEqual({
+      leader: "C",
+      missed: ["C", "D", "E"],
+    });
+    expect(use(one, write)).toMatchObject({ next: "C", has: ["C", "D"] });
+    expect(use(one, next)).toMatchObject({ next: "D", has: ["C", "D"] });
+    expect(says(one.now())).toContain("luck");
+    expect(use(one, next).lost).toEqual({
+      leader: "E",
+      missed: ["A", "B", "E"],
+    });
+  });
+  it("makes every machine drop what is lost, and writes it again", () => {
+    const one = machine();
+    use(one, next, () => one.store(2));
+    expect(up(one)).toEqual([]);
+    expect(one.now().has).toEqual([]);
+    // To choose another number is to write it again, too.
+    use(one, () => one.store(4));
+    expect(one.now()).toMatchObject({ writer: "D", again: false });
+    expect(up(one)).toEqual(["A", "B", "D", "E"]);
+    expect(from(one)).toBeLessThan(1);
+  });
+  it("is true and in one piece, whatever the reader does", () => {
+    const roll = dice(11);
+    const one = machine();
+    let losses = 0;
+    for (let i = 0; i < 400; i += 1) {
+      const before = one.now().lost;
+      const what = roll();
+      if (what < 0.6) one.go();
+      else if (what < 0.8) one.store(1 + Math.floor(roll() * 5));
+      else one.next();
+      for (let t = roll() ** 2 * 150; t > 0; t -= 1) {
+        const { x, y } = one.pose();
+        one.step(1 / 120);
+        expect(Math.hypot(one.puck.x - x, one.puck.y - y)).toBeLessThan(8);
+        expect(inside(one)).toBeLessThan(2);
+      }
+      const now = one.now();
+      if (now.lost && !before) losses += 1;
+      // A leader without the write needs three votes, and one is its own.
+      if (now.lost) {
+        expect(now.lost.missed.length).toBeGreaterThanOrEqual(3);
+        expect(now.lost.missed).toContain(now.lost.leader);
+      }
+      expect(says(now)).toMatch(/^[A-Z].*\.$/);
+      expect(says(now).length).toBeLessThanOrEqual(80);
+    }
+    rest(one);
+    expect(losses).toBeGreaterThan(10);
+  });
+});

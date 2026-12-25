@@ -1,0 +1,69 @@
+import { few, keys, machine, ringOutline, sceneOf, type Key } from "./common";
+import { collarOutline, keyhole } from "./common2";
+import type { Point } from "/Users/wcygan/Development/wcygan.net/src/pieces/model/index";
+import type { Bench } from "/Users/wcygan/Development/wcygan.net/src/pieces/model/bench";
+import type { Solid } from "/Users/wcygan/Development/wcygan.net/src/pieces/model/solids";
+export interface State { ages: Record<Key, number[]>; old: Partial<Record<Key, number>>; caps: Key[]; crank?: number }
+export const opening: State = {
+  ages: { avatar: [8], currency: [15.5, 4.5], language: [22.5, 22, 21.5, 9.5], theme: [19.5, 15, 10.5, 6, 1.5], timezone: [17.5, 11.5, 2.5] },
+  old: { theme: 1 }, caps: ["theme", "language", "timezone"],
+};
+export const later: State = {
+  ages: { avatar: [11], currency: [18.5, 7.5], language: [12.5], theme: [22.5, 18, 13.5, 9, 4.5], timezone: [20.5, 14.5, 5.5] },
+  old: { language: 3 }, caps: ["theme", "currency", "timezone"],
+};
+export const o = {
+  p: 48, R: 15, t: 9, reach: 23.6, w: 7.6, hole: 16.2, sill: 4, under: 24, band: 13, wall: 11, end: 42, start: 24,
+  ring: "well" as const, collarPaint: "record" as const, depth: 62, rod: 2.6, rodPaint: "pin" as "pin" | "record" | "board" | "well", spare: 0, rest: 0, first: 24, crank: 16, lean: 25, turn: -12, across: 308, size: [644, 400] as [number, number], at: [2, 52, 0] as [number, number, number],
+};
+export type O = typeof o;
+const twice = (s: Solid): Solid => ({ ...s, positions: s.positions.map((v) => v * 2) });
+export const build = (b: Bench, state: State, c: O) => {
+  const { add } = b;
+  const { p, R, t, reach, w, hole, sill, under } = c;
+  const deck = under + c.band, collar = deck + c.wall;
+  const X = (k: Key) => (keys.indexOf(k) - 2) * p - c.end / 2 + 2;
+  const left = X("avatar") - c.start - 3, right = X("timezone") + c.end + 21;
+  const mid = (left + right) / 2, wide = right - left;
+  const half = (ps: readonly Point[]) => ps.map(([x, y]): Point => [x / 2, y / 2]);
+  const a = 18.2;
+  const arches = keys.map((k): Point[] => [[X(k) - a, sill], [X(k) + a, sill], ...few(a, 0, 180, 18, [X(k), under - a])]);
+  const deep = c.depth - 5;
+  add(b.slab(b.rect(wide - 5, under, 3, [mid, under / 2]), deep, { round: 1.5, holes: arches }), "board", { at: [0, 0, -deep / 2], up: "z" });
+  const holes = keys.map((k) => keyhole(hole + 0.8, w / 2 + 0.6, reach + 1, [X(k), 0], 18));
+  add(b.slab(b.rect(wide, c.depth, 7, [mid, 0]), c.band, { round: 2, holes }), "board", { at: [0, under, 0] });
+  const wall = twice(b.slab(half(collarOutline(22.6, hole, w / 2 + 0.6, 1.8, 44, 24)), c.wall / 2, { round: 0.6 }));
+  const ring = twice(b.slab(half(ringOutline(R, reach, w, 2.4, 36)), (t - 0.2) / 2, { round: 0.69 }));
+  const spin = (age: number) => 270 - (c.first + ((360 - c.first) * age) / 24);
+  for (const k of keys) {
+    const x = X(k);
+    add(wall, c.collarPaint, { at: [x, deck, 0] });
+    add(b.rod(c.rod, collar + 5 * t + 13 - sill, 1.2), c.rodPaint, { at: [x, sill, 0] });
+    if (k === "avatar") {
+      add(b.slab(b.rect(38, 10.4, 3.2), 2.6, { round: 0.8 }), "machine", { at: [x, under + c.band / 2, c.depth / 2 - 0.6], up: "z" });
+      b.print(k, 6.3, { at: [x, under + c.band / 2 + 0.6, c.depth / 2 + 2], up: "z", paint: "record" });
+    } else b.print(k, 6.3, { at: [x, under + c.band / 2 + 0.4, c.depth / 2], up: "z" });
+    state.ages[k].forEach((age, i) => add(ring, c.ring, { at: [x, collar + i * t, 0], spin: spin(age) }));
+    for (let i = 0; i < (state.old[k] ?? 0); i += 1) add(ring, c.ring, { at: [x, sill + i * t, 0], spin: 270 });
+  }
+  const roof: Point[] = [[17.4, 0], [17.8, 1.5], [11.4, 6.2], [7, 11.4], [5, 17], [3.1, 17.2], [3.1, 13], [6, 7], [10.4, 2.4], [13.4, 0]];
+  for (const k of state.caps) add(b.turned(roof, { round: 1 }), "follow", { at: [X(k), collar + state.ages[k].length * t, 0] });
+  const turn = 32 * Math.PI / 180;
+  for (const [text, s] of [["now", -1], ["24 h", 1]] as const)
+    b.print(text, 6.1, { at: [X("language") + s * 22.6 * Math.sin(turn), deck + c.wall / 2, 22.6 * Math.cos(turn)], up: [s * Math.sin(turn), 0, Math.cos(turn)], bend: 22.6 });
+  const cx = X("timezone") + c.end;
+  add(b.rod(c.rod, 16, 1.2), c.rodPaint, { at: [cx, deck, 0] });
+  for (let i = 0; i < c.spare; i += 1) add(b.turned(roof, { round: 1 }), "follow", { at: [cx, deck + i * 5, 0] });
+  add(b.rod(9, 2.4, 0.8), "record", { at: [cx, 22.4, c.depth / 2], up: "z" });
+  b.joint("c", { at: [cx, 22.4, c.depth / 2 + 2.4], axis: "z" });
+  const rad = c.rest * Math.PI / 180;
+  const bar = b.rotated(b.moved(b.rect(9, c.crank + 9, 4.4), [0, c.crank / 2]), c.rest);
+  add(b.slab(bar, 4, { round: 1.2 }), "machine", { at: [cx, 22.4, c.depth / 2 + 2.4], up: "z", on: "c" });
+  const g: Point[] = [[2.6, 0], [2.6, 1.5], [4.2, 2.2], [5.4, 7], [5.2, 12], [3, 15]];
+  add(b.turned(g, { round: 1.8 }), "machine", { at: [cx - Math.sin(rad) * c.crank, 22.4 + Math.cos(rad) * c.crank, c.depth / 2 + 6.2], up: "z", on: "c" });
+};
+export const sceneFor = (state: State, with_: Partial<O> = {}) => {
+  const c = { ...o, ...with_ };
+  return sceneOf((b) => build(b, state, c), { across: c.across, at: c.at, lean: c.lean, turn: c.turn }, c.size);
+};
+export { machine };

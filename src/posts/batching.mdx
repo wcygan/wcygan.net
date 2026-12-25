@@ -9,13 +9,19 @@ imageAlt: A conveyor line of packaged muffins moving through a factory
 imageCaption: A batch of muffins.
 ---
 
-import { Cost } from "./batching";
+import { Idle } from "./batching";
 
-[OpenRouter](https://openrouter.ai/) lets you send [many requests in one batch](https://openrouter.ai/docs/batch-quickstart). Providers use batches to fill idle capacity, so they give a discount, and OpenRouter passes it on. For most models the price is half.
+[OpenRouter](https://openrouter.ai/) lets you send [many requests in one batch](https://openrouter.ai/docs/batch-quickstart). Most providers have 24 hours to answer, and [they pick the moment](https://openrouter.ai/blog/announcements/batch-api/). They use batches to [fill idle capacity](https://blog.doubleword.ai/behind-the-stack-ep-10-batched-endpoints), so they give a discount, and OpenRouter passes it on. For most models the price is half.
 
-Say you classify 10,000 support tickets with [Claude Sonnet 5](https://openrouter.ai/anthropic/claude-sonnet-5), at 1,000 tokens in and 200 tokens out for each one:
+Say you classify 10,000 support tickets with [Claude Sonnet 5](https://openrouter.ai/anthropic/claude-sonnet-5), at 1,000 tokens in and 200 tokens out for each one. Answered right away, that costs $40. In a batch, it costs $20.
 
-<Cost />
+Capacity is idle because far fewer requests come at night. DeepSeek once [published](https://github.com/deepseek-ai/open-infra-index/blob/main/202502OpenSourceWeek/day_6_one_more_thing_deepseekV3R1_inference_system_overview.md) how many of its machines were answering requests over a whole day:
+
+<Idle />
+
+DeepSeek gave its free machines to research and training. It also [charges half](https://api-docs.deepseek.com/quick_start/pricing) outside its busy hours.
+
+Most batches don't have to wait for the night, though: on OpenRouter, [half of them finish within 7 minutes](https://openrouter.ai/blog/announcements/batch-api-update/).
 
 A batch is a list of ordinary requests:
 

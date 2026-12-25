@@ -13,7 +13,7 @@ import { Regions } from "./multi-region-data";
 
 Once upon a time, I had a system design interview at [Adyen](https://www.adyen.com/) and I couldn't clearly articulate the mechanism which routes users between regions.
 
-LinkedIn, where I work, has data centers in Oregon, Texas and Virginia. There is more than one way to decide which of them should answer a request:
+LinkedIn, where I work, has data centers in Oregon, Texas and Virginia. There is more than one way to decide which of them should answer a request. Here, two people in Seattle and New York work on the same account:
 
 <Regions />
 
@@ -25,12 +25,12 @@ LinkedIn's setup [as of 2017](https://www.linkedin.com/blog/engineering/scalabil
 
 ## Home region
 
-The nearest region may not have the latest data yet. With entity routing, every account has a home region that owns it. A request can arrive anywhere, but work for the account is sent home, especially writes.
+A change reaches the other regions a little later, so the nearest one may not have the latest data yet. With entity routing, every account has a home region that owns it. A request can arrive anywhere, but work for the account is sent home, especially writes.
 
 LinkedIn uses this for enterprise products, where many people work on the same data. Its [Entity Routing Service](https://www.linkedin.com/blog/engineering/infrastructure/entity-routing-service-ers-load-test-evolution) sends users on the same contract to one data center, so they don't see stale data from a region that is still catching up.
 
 ## When a region is down
 
-Another region has to take over, but not just any of them. One that is still catching up looks healthy, but it answers with old data.
+Another region has to take over, but not just any of them. One that is still catching up looks healthy, but it answers with old data. And [everyone on the same contract has to move at the same time](https://www.linkedin.com/blog/engineering/infrastructure/entity-routing-service-ers-load-test-evolution), or they would see different versions again.
 
 LinkedIn's 2017 setup gave every member a primary and a secondary data center. When one was marked offline, its traffic moved to the secondaries. The tool that did this, TrafficShift, had a "big red button."

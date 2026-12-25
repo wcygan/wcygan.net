@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  engine,
+  machine,
+  roof,
+  stops,
+  type CommitMachine,
+} from "./distributed-transactions.machine";
+
+const nodes = ["A", "B"] as const;
+const rest = (one: CommitMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(20);
+};
+const send = (one: CommitMachine) => {
+  one.next();
+  rest(one);
+};
+/** The first payment is over, and the coordinator can ask about the next one. */
+const ready = (other: boolean) => {
+  const one = machine();
+  one.pay(other);
+  send(one);
+  send(one);
+  expect(one.now()).toMatchObject({ message: "ask", A: 750, B: 350 });
+  return one;
+};
+
+describe("two-phase commit", () => {
+  it("opens while A waits, and A commits when it hears the decision", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ message: "A", A: 800, B: 350 });
+    one.arrive();
+    while (one.now().A === 800) {
+      expect(one.gates.A.at).toBe(0);
+      expect(one.holds).toBe(false);
+      one.step(1 / 60);
+    }
+    rest(one);
+    expect(one.now()).toMatchObject({ message: "new", A: 750, B: 350 });
+    expect(one.gates.A.down).toBe(false);
+  });
+  it("lets nobody commit until both have voted yes, and then B before A", () => {
+    const one = ready(false);
+    const before = one.now();
+    const seen = new Set<string>();
+    for (let message = 0; message < 3; message += 1) {
+      one.next();
+      while (one.step(1 / 240))
+        for (const node of nodes) {
+          const { at, down } = one.gates[node];
+          if (down && at === 0) seen.add(`${node} votes yes`);
+          if (one.now()[node] !== before[node]) seen.add(`${node} commits`);
+          if (seen.has(`${node} votes yes`) && !down) seen.add(`${node} opens`);
+        }
+    }
+    expect([...seen]).toEqual([
+      "B votes yes",
+      "A votes yes",
+      "B commits",
+      "B opens",
+      "A commits",
+      "A opens",
+    ]);
+  });
+  it("commits nowhere while another payment has A's account", () => {
+    const one = ready(true);
+    const { at } = one.train;
+    for (const node of nodes) {
+      send(one);
+      expect(one.now()).toMatchObject({ message: "ask", no: true });
+      expect(one.now()).toMatchObject({ A: 750, B: 350 });
+      expect(one.train.at).toBe(at);
+      expect(one.gates[node].down).toBe(false);
+    }
+    one.pay(false);
+    rest(one);
+    send(one);
+    expect(one.now()).toMatchObject({ message: "B", no: false });
+  });
+  it("keeps the gate of a yes vote down, whoever pulls at it", () => {
+    const one = ready(false);
+    send(one);
+    one.pay(true);
+    rest(one);
+    for (const node of nodes) {
+      one.pull(node);
+      expect(one.now().pulled).toBe(node);
+      while (one.step(1 / 240)) expect(one.gates[node].at).toBeLessThan(8);
+      expect(one.now()).toMatchObject({ message: "B", A: 750, B: 350 });
+      expect(one.now()).toMatchObject({ holds: false });
+    }
+  });
+  it("breaks no promise, whatever the reader does", () => {
+    const next = dice(7);
+    const one = machine();
+    one.arrive();
+    for (let i = 0; i < 300; i += 1) {
+      const what = next();
+      if (what < 0.5) one.next();
+      else if (what < 0.8) one.pay(!one.other);
+      else one.pull(what < 0.9 ? "A" : "B");
+      for (let left = next() * 1.5; left > 0; left -= 1 / 60) {
+        const from = one.where().at;
+        const closed = nodes.filter((node) => one.gates[node].down);
+        one.step(1 / 60);
+
+        // The engine passes the stops only when both votes are yes.
+        const { at } = one.train;
+        if (at + engine.long > stops - 2 && at - engine.long < stops + 2)
+          expect(one.free).toBe(true);
+        // Only the decision opens a gate, or a no.
+        for (const node of closed)
+          if (!one.gates[node].down)
+            expect(one.no || one.turns(node) === one.rounds + 1).toBe(true);
+        // A gate lies on the car, and never in it.
+        if (one.holds) expect(one.gates.A.at).toBeGreaterThanOrEqual(roof);
+        // Both have paid, or neither has.
+        const { message, busy, A, B } = one.now();
+        if (!busy && (message === "ask" || message === "new"))
+          expect(A + B).toBe(1100);
+        // Nothing jumps.
+        const [x, , z] = one.where().at;
+        expect(Math.hypot(x - from[0], z - from[2])).toBeLessThan(4);
+      }
+    }
+    rest(one);
+    expect(one.now().busy).toBe(false);
+  });
+});

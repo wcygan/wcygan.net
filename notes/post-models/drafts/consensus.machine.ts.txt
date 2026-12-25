@@ -1,0 +1,597 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  smooth,
+  toward,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A puck lies in a ring, on a tray that slopes. The puck is a write. The ring has
+ * five pieces, one for each machine, and a piece stands up if its machine has the
+ * write. The machine at the low side tries to lead.
+ *
+ * With three pieces up, the gap between them is always a bit narrower than the
+ * puck. With two, only the piece that it leans on can hold it. No rule here says
+ * so: the puck slides down, and the pieces are in its way.
+ *
+ * Lengths are in millimeters, and places are on the tray: how far to the right and
+ * how far uphill from the middle of the ring.
+ */
+export const machines = ["A", "B", "C", "D", "E"] as const;
+export type Name = (typeof machines)[number];
+/** More than half of all five, whether they are up or not. */
+const most = 3;
+
+const RAD = Math.PI / 180;
+/** How much of the circle belongs to each machine, in degrees. */
+const share = 360 / machines.length;
+
+export const ring = { inner: 36, outer: 57, slit: 2.6, corner: 2.4, up: 13 };
+/** Its bottom edge is wide and low, so that it still seems to touch the tray. */
+export const puck = { radius: 35.1, high: 10, edge: { wide: 3.6, high: 1.3 } };
+const dial = { radius: 63, high: 9, rim: 5.4 };
+const tray = { inner: 99.5, outer: 106.5, thick: 8, lip: 8 };
+/** From the middle of the tray uphill to the middle of the ring. */
+const above = tray.inner - dial.radius - 1.6;
+
+/** Where the round corners of a piece are, in degrees from its middle. */
+const half = (share - ring.slit) / 2;
+const corners = {
+  near: half - Math.asin(ring.corner / (ring.inner + ring.corner)) / RAD,
+  far: half - Math.asin(ring.corner / (ring.outer - ring.corner)) / RAD,
+};
+/** The edges of the pieces are round. */
+const round = 1.5;
+/**
+ * A piece that comes up under the edge of the puck pushes it away, because both
+ * edges slope. So much of the puck may still be above a piece that is so far up.
+ */
+const under = (up: number) => {
+  const left = Math.max(0, 1 - up / (puck.edge.high + round));
+  return (puck.edge.wide + round) * left ** 2;
+};
+
+/** In a gap of two pieces the puck gets no further than this from the middle. */
+const held = 6.5;
+
+/** How the puck moves. It is a bit slower than a real one, to follow it. */
+const pull = { down: 660, onto: 2400, tips: 3000 };
+const rubs = { always: 1.6, touching: 5, least: 60 };
+/** From the middle of the puck to where its bottom is still flat. */
+const flat = puck.radius - puck.edge.wide / 2;
+
+const polar = (radius: number, angle: number): Point => [
+  radius * Math.cos(angle * RAD),
+  radius * Math.sin(angle * RAD),
+];
+/** The same direction as an angle from -180 to 180. */
+const short = (angle: number) => ((((angle + 180) % 360) + 360) % 360) - 180;
+
+/** A direction, and how far something has to move that way at least. */
+type Push = readonly [x: number, y: number, far: number];
+/** The shortest step that does what every push asks for. */
+function least(pushes: readonly Push[]): Point {
+  let best: Point = [0, 0];
+  let [lacks, long] = [Infinity, Infinity];
+  const look = ([x, y]: Point) => {
+    const lack = Math.max(0, ...pushes.map(([a, b, far]) => far - a * x - b * y)); // prettier-ignore
+    const size = Math.hypot(x, y);
+    const better = lack < 1e-6 ? lacks >= 1e-6 || size < long : lack < lacks;
+    if (better) [best, lacks, long] = [[x, y], lack, size];
+  };
+  // It ends where one push is satisfied, or where two are at once.
+  look(best);
+  pushes.forEach(([a, b, far], i) => {
+    look([a * far, b * far]);
+    for (const [c, d, wide] of pushes.slice(i + 1)) {
+      const cross = a * d - b * c;
+      if (Math.abs(cross) > 1e-6)
+        look([(far * d - wide * b) / cross, (wide * a - far * c) / cross]);
+    }
+  });
+  return best;
+}
+
+export interface Consensus {
+  /** The machine at the low side, which tries to lead. */
+  next: Name;
+  /** How many machines get a write, and which ones have this one. */
+  copies: number;
+  has: readonly Name[];
+  /** The leader that wrote it. */
+  writer: Name;
+  /** Whether it is being written once more. */
+  again: boolean;
+  /** Who was elected when it was lost, and who had missed it. */
+  lost?: { leader: Name; missed: readonly Name[] };
+}
+
+export class ConsensusMachine extends Machine<Consensus> {
+  /** How far the dial has turned, in degrees. At 0, C is at the low side. */
+  readonly dial = new Glide(0, { fast: 125, quick: 540 });
+  /** How far each piece is up. */
+  readonly pieces = machines.map(
+    (_, i) => new Glide(i < most ? ring.up : 0, { fast: 85, quick: 520 }),
+  );
+  /** The middle of the puck, and its speed. */
+  readonly puck = { x: 0, y: puck.radius - ring.inner, vx: 0, vy: 0 };
+  /** How high its bottom is above the tray, and how far it leans over an edge. */
+  readonly #height = { at: dial.high, speed: 0 };
+  readonly #tilt = { at: 0, speed: 0 };
+  /** Whether it lies on the tray. */
+  #fallen = false;
+  /** A hand carries the puck: how it lay before, and which part of the way is done. */
+  #hand?: { height: number; tilt: number; way: Glide };
+  #copies: number = most;
+  /** The leader that wrote it. The others get it in the order of the ring. */
+  #writer = 0;
+  /** How many pieces are up, or on their way. They go one after the other. */
+  #given: number = most;
+  #pause = 0;
+  #again = false;
+  #lost?: { leader: Name; missed: readonly Name[]; seconds: number };
+  /** A hand turns the dial: from where, and how far. */
+  #turned?: { from: number; by: number };
+  /** For how long the puck has been lying still. */
+  #quiet = 1;
+
+  protected greet() {
+    this.next();
+  }
+  /** Lets the next machine try to lead. */
+  next() {
+    this.dial.goal = share * (Math.round(this.dial.goal / share) + 1);
+    this.begin();
+  }
+  /** A hand turns the dial by so many degrees, and lets go when there are none. */
+  turn(by?: number) {
+    if (by === undefined) {
+      this.#turned = undefined;
+      this.dial.goal = share * Math.round(this.dial.at / share);
+    } else this.#turned = { from: this.#turned?.from ?? this.dial.at, by };
+    this.begin();
+  }
+  /** So many machines get the write. If it is lost, it is written again. */
+  store(copies: number) {
+    this.#copies = copies;
+    this.write();
+    this.begin();
+  }
+  /** The new leader writes what was lost once more. */
+  write() {
+    if (!this.#lost) return;
+    this.#lost = undefined;
+    this.#again = true;
+    this.#writer = this.#machine(-90, this.dial.goal);
+    this.#given = 0;
+    this.#carry();
+    this.begin();
+  }
+  /** What the main button does, and the puck as well. */
+  go() {
+    if (this.#lost) this.write();
+    else if (!this.#again) this.next();
+  }
+
+  /** A hand takes the puck back to the middle of the ring. */
+  #carry() {
+    const way = new Glide(0, { fast: 1.15, quick: 5 });
+    way.goal = 1;
+    this.#hand = { height: this.#height.at, tilt: this.#tilt.at, way };
+    this.#fallen = false;
+  }
+
+  /** Where the middle of a piece is on the ring. The low side is at -90 degrees. */
+  #angle(i: number) {
+    return (2 - i) * share - 90 + this.dial.at;
+  }
+  /** The machine whose piece is there. */
+  #machine(angle = -90, turned = this.dial.at) {
+    const i = Math.round((turned - 90 - angle) / share) + 2;
+    return ((i % machines.length) + machines.length) % machines.length;
+  }
+  /** Whether a machine is one of the first so many that get the write. */
+  #among(i: number, many: number) {
+    const after = (i - this.#writer + machines.length) % machines.length;
+    return after < many;
+  }
+
+  protected read(): Consensus {
+    const lost = this.#lost;
+    return {
+      next: machines[this.#machine()]!,
+      copies: this.#copies,
+      has: machines.filter((_, i) => !lost && this.#among(i, this.#copies)),
+      writer: machines[this.#writer]!,
+      again: this.#again,
+      ...(lost && { lost: { leader: lost.leader, missed: lost.missed } }),
+    };
+  }
+
+  protected move(seconds: number) {
+    const before = this.dial.at;
+    const hand = this.#turned;
+    // A hand is faster than the button, but it can't make the dial jump.
+    if (hand) this.dial.put(toward(before, hand.from + hand.by, 300 * seconds));
+    const turns = this.dial.step(seconds) || Boolean(hand);
+    const copies = this.#copy(seconds);
+    if (turns || copies) this.#quiet = 0;
+    if (this.#hand) this.#bring(seconds);
+    else if (this.#quiet < 0.12)
+      this.#slide(seconds, ((this.dial.at - before) / seconds) * RAD);
+    else return false;
+    return true;
+  }
+
+  /** Pieces come up and go down, one machine after the other. */
+  #copy(seconds: number) {
+    if (this.#lost) this.#lost.seconds += seconds;
+    // A leader that missed the write makes the others drop it as well.
+    const dropped = this.#lost && this.#lost.seconds > 1;
+    const goal = this.#lost ? (dropped ? 0 : this.#given) : this.#copies;
+    // If the puck leaves before a piece is up, a hand takes it back. The pieces
+    // wait until it is above them.
+    const late = this.pieces.some(
+      ({ at }, i) => under(at) > 0 && this.#among(i, goal),
+    );
+    const leaves = Math.hypot(this.puck.x, this.puck.y) > held;
+    if (late && leaves && !this.#hand) this.#carry();
+    const waits = this.#hand && this.#hand.way.at < 0.62;
+    if (this.#given === goal) this.#pause = 0;
+    else if (!waits && (this.#pause -= seconds) <= 0) {
+      this.#given += Math.sign(goal - this.#given);
+      this.#pause = 0.11;
+    }
+    let moving = this.#given !== goal || Boolean(this.#lost && this.#given);
+    this.pieces.forEach((piece, i) => {
+      piece.goal = this.#among(i, this.#given) ? ring.up : 0;
+      moving = piece.step(seconds) || moving;
+    });
+    return moving;
+  }
+
+  /** A hand brings the puck: up, over the ring, and down into it. */
+  #bring(seconds: number) {
+    const { height, tilt, way } = this.#hand!;
+    const over = () => 1 - smooth((way.at - 0.14) / 0.66);
+    const before = over();
+    way.step(seconds);
+    const left = before && over() / before;
+    const { x, y } = this.puck;
+    Object.assign(this.puck, { x: x * left, y: y * left, vx: 0, vy: 0 });
+    const up = smooth(way.at / 0.42);
+    const down = smooth((way.at - 0.6) / 0.4);
+    const top = mix(height, dial.high + 21, up);
+    Object.assign(this.#height, { at: mix(top, dial.high, down), speed: 0 });
+    Object.assign(this.#tilt, { at: tilt * (1 - up), speed: 0 });
+    this.#clear();
+    this.#quiet = 0;
+    if (way.at < 1) return;
+    this.#hand = undefined;
+    this.#again = false;
+  }
+
+  /**
+   * How the puck touches a piece: which way that pushes it, and how deep it is in
+   * there. Below 0, so much room is left between them.
+   */
+  #touch(i: number): Push {
+    const { x, y } = this.puck;
+    const middle = this.#angle(i);
+    const far = Math.hypot(x, y) || 1e-9;
+    const off = short(Math.atan2(y, x) / RAD - middle);
+    const inside = far < (ring.inner + ring.outer) / 2;
+    if (inside && Math.abs(off) <= corners.near)
+      return [-x / far, -y / far, far + puck.radius - ring.inner];
+    if (!inside && Math.abs(off) <= corners.far)
+      return [x / far, y / far, ring.outer + puck.radius - far];
+    // Beside it is an end of the piece, with its two round corners.
+    const side = Math.sign(off) || 1;
+    const a = polar(ring.inner + ring.corner, middle + side * corners.near);
+    const b = polar(ring.outer - ring.corner, middle + side * corners.far);
+    const [u, v] = [b[0] - a[0], b[1] - a[1]];
+    const part = clamp(((x - a[0]) * u + (y - a[1]) * v) / (u * u + v * v));
+    const [dx, dy] = [x - a[0] - u * part, y - a[1] - v * part];
+    const long = Math.hypot(dx, dy) || 1e-9;
+    return [dx / long, dy / long, puck.radius + ring.corner - long];
+  }
+  /** Everything that is in the way of the puck. */
+  #walls() {
+    const { x, y } = this.puck;
+    const walls: Push[] = [];
+    this.pieces.forEach(({ at }, i) => {
+      // How far the piece reaches above the bottom of the puck.
+      const top = at + dial.high - this.#height.at;
+      if (!at || top <= 0) return;
+      const [a, b, deep] = this.#touch(i);
+      walls.push([a, b, deep - under(top)]);
+    });
+    const rim = Math.hypot(x, y + above);
+    walls.push([-x / rim, -(y + above) / rim, rim + puck.radius - tray.inner]); // prettier-ignore
+    // From the tray it can't get back onto the dial.
+    const far = Math.hypot(x, y);
+    if (this.#fallen)
+      walls.push([x / far, y / far, dial.radius + puck.radius - far]);
+    return walls;
+  }
+
+  /** Moves the puck out of everything that is in its way, but never with a jump. */
+  #clear() {
+    const { x, y } = this.puck;
+    // The walls are round, so it takes a few steps to get out of all of them.
+    for (let i = 0; i < 4; i += 1) {
+      const [a, b] = least(this.#walls());
+      this.puck.x += a;
+      this.puck.y += b;
+    }
+    const [a, b] = [this.puck.x - x, this.puck.y - y];
+    const part = Math.min(1, 2 / (Math.hypot(a, b) || 1));
+    this.puck.x = x + a * part;
+    this.puck.y = y + b * part;
+  }
+
+  /** The puck slides down the tray, as far as anything lets it. */
+  #slide(seconds: number, turning: number) {
+    const one = this.puck;
+    const { x, y } = one;
+    one.vy -= pull.down * seconds;
+    one.x += one.vx * seconds;
+    one.y += one.vy * seconds;
+    this.#clear();
+    const touches = this.#walls().filter(([, , deep]) => deep > -0.02);
+    const [a, b] = least(
+      touches.map(([u, v]): Push => {
+        // A piece that turns takes the puck along. After a knock it bounces.
+        const [px, py] = [one.x - u * puck.radius, one.y - v * puck.radius];
+        const into = (one.vx + turning * py) * u + (one.vy - turning * px) * v;
+        return [u, v, into < -70 ? -1.18 * into : -into];
+      }),
+    );
+    one.vx += a;
+    one.vy += b;
+    const fast = Math.hypot(one.vx, one.vy);
+    const rub = rubs.always + (touches.length ? rubs.touching : 0);
+    const left = Math.max(0, fast * (1 - rub * seconds) - rubs.least * seconds);
+    one.vx *= left / (fast || 1);
+    one.vy *= left / (fast || 1);
+    const falls = this.#fall(seconds);
+
+    const moved = Math.hypot(one.x - x, one.y - y) / seconds;
+    this.#quiet = moved < 1.5 && !falls ? this.#quiet + seconds : 0;
+    // Once its middle is over the ring, nothing can hold it.
+    if (!this.#lost && Math.hypot(one.x, one.y) > ring.outer) {
+      const leader = machines[this.#machine(Math.atan2(one.y, one.x) / RAD)]!;
+      const missed = machines.filter((_, i) => !this.#among(i, this.#copies));
+      this.#lost = { leader, missed, seconds: 0 };
+    }
+  }
+  /** At the edge of the dial the puck tips over, and then it drops onto the tray. */
+  #fall(seconds: number) {
+    const [height, tilt] = [this.#height, this.#tilt];
+    const over = Math.hypot(this.puck.x, this.puck.y) - dial.radius;
+    if (over >= puck.radius) this.#fallen = true;
+    // It leans from the edge of the dial, where its back still lies, to the tray.
+    const back = dial.high * clamp((puck.radius - over) / (puck.radius - flat));
+    const goal =
+      over > 0 ? Math.asin(back / (flat + Math.min(over, flat))) / RAD : 0;
+    tilt.speed = tilt.at === goal ? 0 : tilt.speed + pull.tips * seconds;
+    tilt.at = toward(tilt.at, goal, tilt.speed * seconds);
+    const lean = tilt.at * RAD;
+    const lowest =
+      over < flat
+        ? dial.high - Math.max(0, over) * Math.tan(lean)
+        : flat * Math.sin(lean);
+    height.speed -= pull.onto * seconds;
+    height.at += height.speed * seconds;
+    if (height.at > lowest) return true;
+    Object.assign(height, { at: lowest, speed: 0 });
+    return tilt.at !== goal;
+  }
+
+  /** Where the puck is, how high above the tray, and which way it leans. */
+  pose() {
+    const { x, y } = this.puck;
+    const far = Math.hypot(x, y) || 1;
+    const lean = this.#tilt.at;
+    return {
+      x,
+      y,
+      height: this.#height.at,
+      pitch: (-y / far) * lean,
+      roll: (x / far) * lean,
+    };
+  }
+}
+
+export const machine = () => new ConsensusMachine();
+
+const list = (names: readonly Name[]) =>
+  [names.slice(0, -1).join(", "), names.at(-1)].filter(Boolean).join(" and ");
+
+export function says({ next, has, writer, again, lost }: Consensus) {
+  if (lost)
+    return `${list(lost.missed)} missed the write, and elected ${lost.leader}. The write is lost.`;
+  if (again) return `${writer} leads now, and writes again.`;
+  const missed = machines.filter((name) => !has.includes(name));
+  if (has.length >= most)
+    return has.includes(next)
+      ? `${next} has the write, so ${next} can lead, and nothing is lost.`
+      : `${next} missed the write. Only ${list(missed)} would vote for ${next}, and it takes ${most} of 5.`;
+  if (!has.includes(next))
+    return `${next} missed the write, and so did ${list(missed.filter((name) => name !== next))}. Together they can elect ${next}.`;
+  if (next !== writer)
+    return `${next} leads and has the write. That was luck: ${list(missed)} missed it.`;
+  return `Only ${list(has)} ${has.length > 1 ? "have" : "has"} the write. The other ${missed.length} can elect a leader without it.`;
+}
+
+// ---- how it looks
+
+/** How steep the tray is, and which way it goes down: degrees to the right of the front. */
+const slope = { steep: 18, way: 42 };
+const view = { turn: -14, lean: 31, at: [-1.6, 34, 0], across: 246 } as const;
+
+const [sin, cos] = [Math.sin(slope.steep * RAD), Math.cos(slope.steep * RAD)];
+const [side, front] = [Math.sin(slope.way * RAD), Math.cos(slope.way * RAD)];
+/** On the tray: out of it, to the right, and uphill. */
+const out: Vector = [sin * side, cos, sin * front];
+const right: Vector = [front, 0, -side];
+const uphill: Vector = [-cos * side, sin, -cos * front];
+/** The middle of the ring, on the floor of the tray, whose lowest edge is on the desk. */
+const height = (tray.outer + above) * sin + tray.thick * cos + 0.4;
+const middle: Vector = [uphill[0] * above, height, uphill[2] * above];
+/** A place on the tray, some way above its floor. */
+const on = (x: number, y: number, up = 0) =>
+  middle.map(
+    (v, k) => v + right[k]! * x + uphill[k]! * y + out[k]! * up,
+  ) as unknown as Vector;
+/** Words lie straight for the reader, not for the slope. */
+const spin = -52;
+
+export const scene: ModelScene<ConsensusMachine> = {
+  label:
+    "A tray that slopes, and on it a ring of five pieces, the machines A to E. A piece stands up if its machine has the write, an orange puck inside the ring. The machine at the low side tries to lead. The puck is too wide for a gap of two pieces, but it slides out through a gap of three, to where the tray says lost.",
+  says,
+  size: [644, 440],
+  view,
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+
+    const channel = dial.radius - dial.rim;
+    const hole = bench.circle(channel + 0.6, [0, above]);
+    const floor = bench.circle(tray.inner + 1);
+    const low = { at: on(0, -above, -tray.thick), up: out };
+    add(
+      bench.slab(floor, tray.thick, { holes: [hole], round: 0 }),
+      "board",
+      low,
+    );
+
+    // The plate in the middle belongs to the tray. Only the ring around it turns.
+    add(bench.rod(ring.inner - 0.4, dial.high + 8.6, 0.6), "board", {
+      at: on(0, 0, -8.6),
+      up: out,
+    });
+
+    joint("dial", { at: on(0, 0), axis: out });
+
+    const { inner, outer, corner: r } = ring;
+    const { near, far } = corners;
+    /** An arc with four round corners, as in `touch`. */
+    const outline = (at: number) => {
+      const bend = (radius: number, off: number, from: number, to: number) =>
+        bench.arc(r, at + from, at + to, polar(radius, at + off)).slice(1);
+      return [
+        ...bench.arc(outer, at - far, at + far),
+        ...bend(outer - r, far, far, half + 90),
+        ...bend(inner + r, near, half + 90, near + 180),
+        ...bench.arc(inner, at + near, at - near).slice(1),
+        ...bend(inner + r, -near, 180 - near, 270 - half),
+        ...bend(outer - r, -far, -90 - half, -far).slice(0, -1),
+      ];
+    };
+    machines.forEach((name, i) => {
+      const angle = (2 - i) * share - 90;
+      const [x, y] = polar(48.6, angle);
+      joint(name, { at: on(x, y, dial.high), axis: out, on: "dial" });
+      const deep = 16.8;
+      add(bench.slab(outline(angle), deep, { round }), "record", {
+        at: on(0, 0, dial.high - deep),
+        up: out,
+        on: name,
+      });
+      // The letter hangs in its piece like a cabin in a Ferris wheel.
+      const letter = `letter ${name}`;
+      joint(letter, { at: on(x, y, dial.high), axis: out, on: name });
+      add(bench.rod(6.9, 0.5, 0.3), "board", {
+        at: on(x, y, dial.high),
+        up: out,
+        on: letter,
+      });
+      print(name, 10.4, {
+        at: on(x, y, dial.high + 0.5),
+        up: out,
+        spin,
+        on: letter,
+      });
+    });
+
+    const flutes = 30;
+    const grip = Array.from({ length: flutes * 6 }, (_, i): Point => {
+      const angle = (i / flutes / 6) * 360;
+      const wave = 0.5 + 0.5 * Math.cos(angle * flutes * RAD);
+      return polar(dial.radius - 1.1 * wave ** 2, angle);
+    });
+    add(
+      bench.slab(grip, dial.high - 0.3, {
+        holes: [bench.circle(channel)],
+        round: 1.1,
+      }),
+      "machine",
+      { at: on(0, 0, 0.3), up: out, on: "dial" },
+    );
+
+    joint("puck", { at: on(0, 0, dial.high), axis: right });
+    joint("roll", { at: on(0, 0, dial.high), axis: uphill, on: "puck" });
+    const { radius, high, edge } = puck;
+    // Its shoulder is round, so that it hides no letter behind it.
+    const profile: Point[] = [
+      [radius - edge.wide, 0],
+      [radius, edge.high],
+      [radius, 4.2],
+      [radius - 3, high - 2],
+      [radius - 7, high],
+    ];
+    const lies = { at: on(0, 0, dial.high), up: out, on: "roll" };
+    add(bench.turned(profile, { round: 3 }), "follow", lies);
+    print("write", 15, { ...lies, at: on(0, 0, dial.high + high), spin });
+
+    // Its rim, and the round block that it stands on, which is cut off at a slant.
+    const rim = bench.ring(tray.outer, tray.inner, tray.thick + tray.lip, 1.5);
+    add(rim, "board", low);
+    const foot = bench.rod(84, 20, 0.6);
+    const { positions } = foot;
+    for (let i = 0; i < positions.length; i += 3) {
+      const down = positions[i]! * side + positions[i + 2]! * front;
+      const top = height - above * sin - tray.thick / cos - (down * sin) / cos;
+      positions[i + 1]! *= Math.max(0.5, top) / 20;
+    }
+    add(foot, "board");
+
+    // A pointer at the low side of the dial, and where the puck goes from there.
+    const pointer = bench.polygon([[-7, -16], [7, -16], [0, 0]], 0.9); // prettier-ignore
+    add(bench.flat(pointer), "print", { at: on(0, -dial.radius - 2), up: out });
+    ["next", "leader"].forEach((word, i) =>
+      print(word, 10.2, {
+        at: on(7.6 - 10.2 * i, -dial.radius - 19 - 8 * i),
+        up: out,
+        spin,
+        align: "left",
+      }),
+    );
+    print("lost", 16, { at: on(-58, -above - 52), up: out, spin });
+  },
+  press: {
+    dial: (one) => one.next(),
+    puck: (one) => one.go(),
+  },
+  twist: { dial: (one, degrees) => one.turn(degrees) },
+  set(rig, one) {
+    return () => {
+      rig.turn("dial", one.dial.at);
+      machines.forEach((name, i) => {
+        rig.slide(name, one.pieces[i]!.at);
+        rig.turn(`letter ${name}`, -one.dial.at);
+      });
+      const { x, y, height: up, pitch, roll } = one.pose();
+      rig.place("puck", on(x, y, up));
+      rig.turn("puck", pitch);
+      rig.turn("roll", roll);
+    };
+  },
+};

@@ -9,16 +9,16 @@ relatedReading: Database Internals
 
 import { Sources } from "~/pieces";
 import { databaseInternals } from "~/lib/database-internals";
-import { LeaderCrash, Overlap } from "./consensus";
+import { Majority } from "./consensus";
 
-Consensus algorithms let several machines agree on a value. [Raft](https://raft.github.io/) uses consensus to give servers one shared log of commands. Servers that apply the same commands in the same order reach the same result.
+Consensus algorithms let several machines agree on a value. [Raft](https://raft.github.io/) uses consensus to give machines one shared log of commands. Machines that apply the same commands in the same order reach the same result.
 
-One server is the leader, chosen by [leader election](/leader-election). It gives each new command a position in its log, then sends copies to the followers. Once a majority has stored an entry [from the leader's current term](https://raft.github.io/raft.pdf#page=8), the leader can commit it. From then on, a crash cannot lose it. An entry that never reached a majority has no such protection.
+One machine is the leader, chosen by [leader election](/leader-election). It gives each new command, such as a write, a position in its log, then sends copies to the followers. Once a majority has stored a write [from the leader's current term](https://raft.github.io/raft.pdf#page=8), the leader can commit it. From then on, a crash cannot lose it. A write that never reached a majority has no such protection: a new leader that missed it [makes the others drop it](https://raft.github.io/raft.pdf#page=7).
 
-<LeaderCrash />
+Why is a majority enough? Among five machines, a leader needs three votes, and at most two can have missed a committed write. The others [refuse to vote for a candidate whose log is behind their own](https://raft.github.io/raft.pdf#page=8). So the next leader always has every committed write.
 
-Why is a majority enough? Any two majorities share at least one server, and [servers refuse to vote for a candidate whose log is behind their own](https://raft.github.io/raft.pdf#page=8). So the next leader always has every committed entry.
+[etcd](https://etcd.io/docs/v3.5/faq/) is a key-value store that uses Raft. Here it runs on five machines. Try cutting the leader's power in the middle of a write:
 
-<Overlap />
+<Majority />
 
 <Sources items={[databaseInternals(14)]} />

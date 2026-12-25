@@ -1,0 +1,525 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Player,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A wooden map with three compasses. Each compass is a person, and its needle shows
+ * which region answers them. All three share one account.
+ *
+ * A needle can't choose: it turns to the nearest magnet. With a magnet on every
+ * region, that depends on where the person is. With a single one, on the account's
+ * home, all three turn there, wherever they are.
+ *
+ * Places on the map are millimeters to the right and up from its middle, and then
+ * above it.
+ */
+
+// ---- the map
+
+const RADIANS = Math.PI / 180;
+/** Albers' equal-area projection, with the usual settings for the United States. */
+const cone = (Math.sin(29.5 * RADIANS) + Math.sin(45.5 * RADIANS)) / 2;
+const start = Math.cos(29.5 * RADIANS) ** 2 + 2 * cone * Math.sin(29.5 * RADIANS); // prettier-ignore
+/** How far a line of latitude is from the point that all of them go around. */
+const around = (north: number) =>
+  (338 * Math.sqrt(start - 2 * cone * Math.sin(north * RADIANS))) / cone;
+const place = (north: number, east: number): Point => {
+  const turn = cone * (east + 96) * RADIANS;
+  return [
+    around(north) * Math.sin(turn),
+    around(37.5) - around(north) * Math.cos(turn),
+  ];
+};
+/** The border with Canada, for every place along it. */
+const border = (x: number) =>
+  around(37.5) - Math.sqrt(around(49) ** 2 - x ** 2);
+
+/**
+ * The lower 48 states, as degrees east and north. Every bay and cape is as wide as
+ * a saw needs it.
+ */
+const LAND =
+  "-124.7,48.5 -122.7,49.1 -116,49 -110,49 -104,49 -98,49 -94.8,49 -92.6,48.4 -89.4,48.1 -92.2,46.7 -90.2,46.6 -88,47.5 -87.2,46.5 -85.2,46.7 -85.4,45.6 -87.6,45.7 -87.9,44 -87.7,41.6 -86.3,41.9 -86.6,43.6 -84.8,45.5 -83.2,45 -83.9,43.8 -82.4,44.1 -82.3,42.7 -83.5,41.5 -81.5,41.4 -79,42.9 -76.2,43.4 -75,45 -71.3,45 -70.4,46.3 -69.3,47.6 -67.8,47.3 -67.8,45.7 -66.8,44.8 -70.5,43.4 -70.8,42.3 -69.7,41.5 -73.8,40.8 -74.3,39.5 -75.3,38.2 -75.9,36.6 -75.3,35.2 -77.8,33.9 -80.9,32 -81.4,30.5 -80,27.2 -80.3,24.9 -81.6,25.7 -82.9,28 -83.6,30 -86,30.3 -88.8,30.4 -89.2,28.8 -91.5,29.5 -94.2,29.7 -97.4,27.9 -97.1,25.6 -99.3,26.4 -100.6,28.8 -102.4,29.9 -103.4,28.8 -104.9,30.2 -106.6,31.8 -108.4,31.4 -111.2,31.3 -114.7,32.5 -117.2,32.5 -118.8,34.1 -120.8,34.7 -122.4,37.4 -124.5,40.4 -124.3,43 -124,46.2";
+
+/**
+ * Each region has a copy of the account's data, and Oregon's is a version behind.
+ * Every place is moved a little, or there is no room for all of them.
+ */
+export const regions = {
+  Oregon: { at: [-102, 35] as Point, version: 18 },
+  Texas: { at: [-8, -23] as Point, version: 19 },
+  Virginia: { at: [71, 9] as Point, version: 19 },
+} as const;
+export type Region = keyof typeof regions;
+export const names = Object.keys(regions) as Region[];
+const newest = Math.max(...names.map((name) => regions[name].version));
+
+export const people = {
+  Seattle: [-88, 64.5] as Point,
+  Denver: [-41, 16] as Point,
+  Chicago: [25, 20] as Point,
+} as const;
+export type Person = keyof typeof people;
+export const everyone = Object.keys(people) as Person[];
+
+// ---- how it moves
+
+const map = { thick: 14, high: 56, tilt: 20 };
+/** How far a region's plate stands out of the map, and how far Texas's sinks. */
+const plate = { radius: 16, high: 6, groove: 1.4, sinks: 7 };
+/** How far a magnet travels while it goes around the top edge of the map. */
+const EDGE = 44;
+/** Under the map is a bar of steel, for the magnets that nobody needs now. */
+const bar = { at: -12, up: 52 };
+const spare = [-33, 0, 33].map((x): Point => {
+  const at = bar.at + x;
+  return [at, 2 * border(at) + EDGE - bar.up];
+});
+
+const far = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+/**
+ * Where a magnet is that went up the map so far. At the top edge it goes around,
+ * and then down again under the map. Its poles always look at the wood.
+ */
+function over([x, up]: Point, lift: number) {
+  const top = border(x);
+  const turned = 180 * clamp((up - top) / EDGE);
+  const out = map.thick / 2 + plate.high - plate.groove + lift;
+  const [s, c] = [Math.sin(turned * RADIANS), Math.cos(turned * RADIANS)];
+  const along = turned < 180 ? Math.min(up, top) : 2 * top + EDGE - up;
+  const at: Vector = [x, along + out * s, out * c - map.thick / 2];
+  return { at, turned };
+}
+
+/** A magnet, and the hand that carries it. */
+class Magnet {
+  #at: Point;
+  #speed: Point = [0, 0];
+  /** Where it still has to go, one after the other. */
+  #way: Point[] = [];
+  /** How far it is above what it stands on. */
+  readonly #lift = new Glide(0, { fast: 240, quick: 1500 });
+
+  constructor(
+    /** The region that it is for, or its place under the map. */
+    public goal: Region | number,
+  ) {
+    this.#at = Magnet.place(goal);
+  }
+  static place(goal: Region | number) {
+    return typeof goal === "number" ? spare[goal]! : regions[goal].at;
+  }
+  get still() {
+    return !this.#way.length && this.#lift.still;
+  }
+  get where() {
+    return over(this.#at, this.#lift.at);
+  }
+  /** How far it would have to go. */
+  far(goal: Region | number) {
+    return far(this.#at, Magnet.place(goal));
+  }
+  carry(goal: Region | number) {
+    this.goal = goal;
+    const to = Magnet.place(goal);
+    const under = ([x, up]: Point) => up > border(x);
+    // It goes straight over the edge, and to the side only on the map.
+    const [x] = under(to) ? to : this.#at;
+    const edge: Point = [x, border(x) - 4];
+    this.#way = under(to) === under(this.#at) ? [to] : [edge, to];
+  }
+  /** `sunk` is how far the plate has sunk that it stands on. */
+  step(seconds: number, sunk: number) {
+    const [next, last] = [this.#way[0], this.#way.at(-1)];
+    if (!next || !last) {
+      this.#lift.goal = -sunk;
+      // It goes down with its plate, and doesn't follow it.
+      if (this.#lift.still || this.#lift.at <= 0) this.#lift.put(-sunk);
+      return this.#lift.step(seconds);
+    }
+    const near = far(this.#at, next);
+    const left = near + (next === last ? 0 : far(next, last));
+    const most = Math.min(165, Math.sqrt(2 * 480 * left));
+    const change = this.#speed.map(
+      (speed, k) => ((next[k]! - this.#at[k]!) / near) * most - speed,
+    );
+    const part = Math.min(1, (720 * seconds) / Math.hypot(...change));
+    const step = (k: 0 | 1) => {
+      const speed = this.#speed[k] + change[k]! * part;
+      return [speed, this.#at[k] + speed * seconds] as const;
+    };
+    const [[a, x], [b, up]] = [step(0), step(1)];
+    [this.#speed, this.#at] = [[a, b], [x, up]]; // prettier-ignore
+    if (near < (next === last ? 0.2 : 16)) this.#way.shift();
+    if (!this.#way.length) [this.#speed, this.#at] = [[0, 0], next];
+    // Low around the edge, and higher over the needles.
+    const high = this.where.turned ? 6 : 15;
+    this.#lift.goal = Math.min(high, left * 1.5);
+    this.#lift.step(seconds);
+    return true;
+  }
+}
+
+export interface Now {
+  /** Whether each person asks the nearest region, and not the account's home. */
+  near: boolean;
+  /** Whether Texas is down. */
+  down: boolean;
+  /** Whether a magnet is still on its way. */
+  moving: boolean;
+}
+
+export class RegionsMachine extends Machine<Now> {
+  near = false;
+  down = false;
+  readonly magnets = [new Magnet("Texas"), new Magnet(0), new Magnet(2)];
+  readonly needles: Record<Person, Swing>;
+  /** How far the plate of Texas has sunk. */
+  readonly plate = new Glide(0, { fast: 70 });
+  readonly #player = new Player();
+
+  constructor() {
+    super();
+    const needle = (person: Person) =>
+      new Swing(this.#pull(person)!, { stiff: 70, loose: 0.74 });
+    this.needles = {
+      Seattle: needle("Seattle"),
+      Denver: needle("Denver"),
+      Chicago: needle("Chicago"),
+    };
+  }
+
+  protected greet() {
+    this.lose(true);
+  }
+  /** Everyone asks the nearest region, or the account's home. */
+  ask(near: boolean) {
+    this.near = near;
+    this.#player.play(this.#change());
+    this.begin();
+  }
+  /** Texas goes down, or comes back. */
+  lose(down: boolean) {
+    this.down = down;
+    this.#player.play(this.#change());
+    this.begin();
+  }
+  /** Turns a needle away. It can't stay there. */
+  push(person: Person) {
+    this.needles[person].speed += 760;
+    this.begin();
+  }
+
+  /** The regions that answer for the account. */
+  answers(): Region[] {
+    const up = names.filter((name) => name !== "Texas" || !this.down);
+    if (this.near) return up;
+    // The account lives in Texas. Only a region with every change can take over.
+    const whole = up.filter((name) => regions[name].version === newest);
+    return [whole.includes("Texas") ? "Texas" : whole[0]!];
+  }
+  /** First the plate moves, with whatever stands on it, and then the magnets. */
+  *#change(): Script {
+    this.plate.goal = this.down ? plate.sinks : 0;
+    yield () => this.plate.still;
+    const wanted: (Region | number)[] = this.answers();
+    const free = () => this.magnets.filter(({ goal }) => !wanted.includes(goal));
+    const empty = () => wanted.filter((goal) => !this.magnets.some((m) => m.goal === goal)); // prettier-ignore
+    for (const region of empty()) {
+      free().sort((a, b) => a.far(region) - b.far(region))[0]!.carry(region);
+      yield 0.12;
+    }
+    wanted.push(...spare.keys());
+    for (const magnet of free()) {
+      const near = (a: Region | number, b: Region | number) => magnet.far(a) - magnet.far(b); // prettier-ignore
+      magnet.carry(empty().sort(near)[0]!);
+      yield 0.12;
+    }
+  }
+
+  /** Where the nearest magnet pulls a needle, counterclockwise from the right. */
+  #pull(person: Person) {
+    const [x, y] = people[person];
+    let [nearest, angle] = [Infinity, undefined as number | undefined];
+    for (const { where } of this.magnets) {
+      // One that is stuck to the steel behind the map pulls nothing else.
+      if (where.turned > 90) continue;
+      const [right, up, above] = where.at;
+      const far = Math.hypot(right - x, up - y, above);
+      if (far >= nearest) continue;
+      nearest = far;
+      angle = Math.atan2(up - y, right - x) / RADIANS;
+    }
+    return angle;
+  }
+  protected read(): Now {
+    return {
+      near: this.near,
+      down: this.down,
+      moving: this.#player.busy || this.magnets.some((magnet) => !magnet.still),
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    moving = this.plate.step(seconds) || moving;
+    for (const magnet of this.magnets) {
+      const sunk = magnet.goal === "Texas" ? this.plate.at : 0;
+      moving = magnet.step(seconds, sunk) || moving;
+    }
+    for (const person of everyone) {
+      const needle = this.needles[person];
+      const pull = this.#pull(person) ?? needle.at;
+      // The short way around.
+      needle.goal = needle.at + ((((pull - needle.at) % 360) + 540) % 360) - 180; // prettier-ignore
+      moving = needle.step(seconds) || moving;
+    }
+    return moving;
+  }
+}
+
+export const machine = () => new RegionsMachine();
+
+// ---- how it looks
+
+const [sine, cosine] = [
+  Math.sin(map.tilt * RADIANS),
+  Math.cos(map.tilt * RADIANS),
+];
+/** Out of the map, and down along it, toward the reader. */
+const out: Vector = [0, cosine, sine];
+const front: Vector = [0, -sine, cosine];
+/** Where a place on the tilted map is, and so far above it. */
+const on = ([x, y]: Point, above = 0): Vector => [
+  x,
+  map.high + y * sine + above * cosine,
+  -y * cosine + above * sine,
+];
+const compass = { radius: 16, face: 2.4, needle: 6.9 };
+/** A horseshoe: from its middle to its outside and its inside, and how it stands. */
+const shoe = { outer: 12, inner: 5.3, legs: 13.6, poles: 6, thick: 7.6 };
+
+type Bench = Parameters<NonNullable<ModelScene<never>["build"]>>[0];
+type Solid = ReturnType<Bench["ball"]>;
+
+/** Half a needle, which points to the right. It has a ridge, so it catches the light. */
+function half(long: number, wide: number): Solid {
+  const [edge, ridge] = [1, 2.1];
+  const [a, b, tip] = [[0, wide], [0, -wide], [long, 0]] as const; // prettier-ignore
+  const solid: Solid = { positions: [], normals: [], corners: [] };
+  const face = (...points: readonly (readonly [Point, number])[]) => {
+    const [p, q, r] = points.map(([[x, y], up]) => [x, up, -y]) as [
+      number[],
+      number[],
+      number[],
+    ];
+    const [u, v] = [q, r].map((to) => to.map((n, k) => n - p[k]!));
+    const faces = [0, 1, 2].map((k) => {
+      const [i, j] = [(k + 1) % 3, (k + 2) % 3];
+      return u![i]! * v![j]! - u![j]! * v![i]!;
+    });
+    const size = Math.hypot(...faces);
+    const first = solid.positions.length / 3;
+    points.forEach(([[x, y], up], i) => {
+      solid.positions.push(x, up, -y);
+      solid.normals.push(...faces.map((n) => n / size));
+      if (i > 1) solid.corners.push(first, first + i - 1, first + i);
+    });
+  };
+  const middle = [0, 0] as const;
+  face([a, edge], [middle, ridge], [tip, edge]);
+  face([b, edge], [tip, edge], [middle, ridge]);
+  face([a, 0], [a, edge], [tip, edge], [tip, 0]);
+  face([b, 0], [tip, 0], [tip, edge], [b, edge]);
+  face([a, 0], [tip, 0], [b, 0]);
+  face([a, 0], [b, 0], [b, edge], [middle, ridge], [a, edge]);
+  return solid;
+}
+
+export const scene: ModelScene<RegionsMachine> = {
+  label:
+    "A wooden map of the United States. Compasses in Seattle, Denver and Chicago are three people who share one account. Plates in Oregon, Texas and Virginia are regions, with the version of the data that each one has: 18, 19 and 19. Every needle turns to the nearest magnet, and one stands on Texas, the home of the account.",
+  says({ near, down, moving }) {
+    if (near && down)
+      return moving
+        ? "Texas is down, so its people ask the next nearest region."
+        : "Texas is down. Denver now asks Oregon, and goes back from version 19 to 18.";
+    if (near)
+      return moving
+        ? "Every region answers, so each person asks the nearest."
+        : "Everyone asks the nearest region. Seattle gets version 18, the others 19.";
+    if (down)
+      return moving
+        ? "Texas is down. The account needs a region with every change."
+        : "Texas is down, so everyone asks Virginia. Oregon is one version behind.";
+    return moving
+      ? "The home of this account is Texas."
+      : "This account lives in Texas, so everyone asks there, even Seattle.";
+  },
+  size: [644, 432],
+  view: { turn: 16, lean: 30, at: [8, 56, 0], across: 260 },
+  names: everyone.map((text) => {
+    const [x, y, z] = on(people[text], compass.needle);
+    return { text, at: [x, y + 15, z] };
+  }),
+  build(bench) {
+    const { add, print, joint } = bench;
+    const land = LAND.split(" ").map((pair) => {
+      const [east, north] = pair.split(",").map(Number) as [number, number];
+      return place(north, east);
+    });
+    const hole = bench.circle(plate.radius + 0.6, regions.Texas.at);
+    const wood = { round: 1.8, holes: [hole] };
+    add(bench.slab(bench.polygon(land, 5), map.thick, wood), "board", {
+      at: on([0, 0], -map.thick),
+      up: out,
+    });
+    const foot: Point[] = [
+      [34, 0],
+      [34, 4.4],
+      [22, 7.4],
+      [9.4, 12],
+      [6, 22],
+      [6, 48],
+    ];
+    add(bench.turned(foot, { round: 2 }), "board", { at: [-6, 0, -12] });
+
+    for (const name of names) {
+      const { at, version } = regions[name];
+      const [x, y] = at;
+      const texas = name === "Texas";
+      if (texas) {
+        const collar = bench.ring(plate.radius + 2.8, plate.radius + 0.5, 1.4, 0.6); // prettier-ignore
+        add(collar, "record", { at: on(at), up: out });
+        joint(name, { at: on(at), axis: out });
+      }
+      // The plate of Texas is a button, and goes down into the wood.
+      const deep = texas ? 3 : 0;
+      const how = { up: out, ...(texas ? { on: name } : {}) };
+      // A magnet stands in its groove, behind the version.
+      const groove = bench.rect(2 * shoe.outer + 0.8, shoe.thick + 0.8, 1.4);
+      const high = plate.high + deep;
+      const place = { at: on(at, -deep), ...how };
+      add(
+        bench.slab(bench.circle(plate.radius), high, {
+          round: 0.9,
+          holes: [groove],
+        }),
+        texas ? "machine" : "record",
+        place,
+      );
+      add(
+        bench.slab(groove, high - plate.groove, { round: 0.05 }),
+        "well",
+        place,
+      );
+      print(`v${version}`, 8.4, {
+        at: on([x, y - 9.8], plate.high),
+        paint: texas ? "record" : "print",
+        ...how,
+      });
+      const beside = { Oregon: 5, Texas: -4, Virginia: -6 }[name];
+      print(name, 7.6, {
+        at: on([x + beside, y - (texas ? 25.5 : 24)]),
+        up: out,
+      });
+    }
+
+    for (const person of everyone) {
+      const at = people[person];
+      const { radius, face, needle } = compass;
+      const up = { up: out };
+      add(bench.ring(radius, radius - 1.8, 4.2, 0.7), "pin", {
+        at: on(at),
+        ...up,
+      });
+      add(bench.rod(radius - 1.7, face, 0.1), "record", { at: on(at), ...up });
+      for (let i = 0; i < 12; i += 1) {
+        const mark = i % 3 ? bench.rect(0.6, 1.8) : bench.rect(1.1, 2.8);
+        add(bench.flat(bench.moved(mark, [0, radius - 4])), "pin", {
+          at: on(at, face),
+          spin: i * 30,
+          ...up,
+        });
+      }
+      add(bench.rod(1.1, needle - face + 0.3, 0.3), "pin", {
+        at: on(at, face),
+        ...up,
+      });
+      joint(person, { at: on(at, needle), axis: out });
+      const floats = { at: on(at, needle), up: out, on: person };
+      add(half(15.6, 3), "follow", floats);
+      add(half(15.6, 3), "pin", { ...floats, spin: 180 });
+      const cap: Point[] = [
+        [2.4, 0],
+        [2.4, 2.6],
+        [1.3, 3.6],
+        [0, 3.8],
+      ];
+      add(bench.turned(cap, { round: 0.6 }), "pin", floats);
+    }
+
+    const { outer, inner, legs, poles, thick } = shoe;
+    const bow: Point[] = [
+      [inner, poles],
+      [outer, poles],
+      ...bench.arc(outer, 0, 180, [0, legs]),
+      [-outer, poles],
+      [-inner, poles],
+      ...bench.arc(inner, 180, 0, [0, legs]),
+    ];
+    const pole = bench.rect(outer - inner, poles + 0.1, 0.8);
+    // On a plate it stands behind the number.
+    const back = thick / 2;
+    [0, 1, 2].forEach((i) => {
+      const name = `magnet${i}`;
+      const [x, y] = regions.Texas.at;
+      const at = on([x, y], plate.high - plate.groove);
+      joint(name, { at, axis: "x" });
+      const how = { up: front, on: name };
+      add(bench.slab(bow, thick, { round: 0.9 }), "follow", {
+        at: on([x, y + back], plate.high - plate.groove),
+        ...how,
+      });
+      for (const side of [-1, 1])
+        add(bench.slab(pole, thick, { round: 0.7 }), "pin", {
+          at: on(
+            [x + (side * (outer + inner)) / 2, y + back],
+            plate.high - plate.groove + poles / 2,
+          ),
+          ...how,
+        });
+    });
+    for (const [x, up] of shelf) {
+      const [, y] = over([x, up], 0).at;
+      add(bench.block(28, plate.high - plate.groove, 12), "pin", {
+        at: on([x, y], -map.thick),
+        up: [0, -cosine, -sine],
+      });
+    }
+  },
+  press: {
+    Texas: (one) => one.lose(!one.down),
+    Seattle: (one) => one.push("Seattle"),
+    Denver: (one) => one.push("Denver"),
+    Chicago: (one) => one.push("Chicago"),
+  },
+  set(rig, one) {
+    return () => {
+      rig.slide("Texas", -one.plate.at);
+      for (const person of everyone) rig.turn(person, one.needles[person].at);
+      one.magnets.forEach(({ where: { at, turned } }, i) => {
+        rig.place(`magnet${i}`, on([at[0], at[1]], at[2]));
+        rig.turn(`magnet${i}`, -turned);
+      });
+    };
+  },
+};

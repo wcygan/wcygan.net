@@ -1,76 +1,337 @@
+import { Choice } from "~/pieces";
+import { Bar, Playhead, Ruler, Screen } from "~/pieces/screen";
 import {
-  column,
-  line,
-  move,
-  note,
-  onPhone,
-  over,
-  Picture,
-  px,
-  scale,
-  touch,
-  union,
-  type Point,
-  type Scene,
-} from "~/pieces";
-import type { Paint } from "~/pieces/tokens";
+  Spot,
+  Stage,
+  useServer,
+  type Box,
+  type Live,
+  type Tools,
+} from "~/pieces/server";
 
-const rows = 10;
-/** Milliseconds: one small trip, and one trip for all the rows. */
-const [small, large] = [25, 35];
+/** Milliseconds: one small trip, and the trip for all ten orders. */
+const [trip, large] = [25, 35];
+const most = 10;
+const end = most * trip;
+const words = ["", "one", "two", "three", "four", "five"];
+const word = (n: number) => words[n] ?? (n === most ? "ten" : String(n));
 
-/** A line that goes from the app to the database and back, once for each trip. */
-function trips(count: number, takes: number, paint: Paint) {
-  const phone = onPhone();
-  const at = scale(0, rows * small, px(phone ? 268 : 540));
-  const deep = px(phone ? 46 : 56);
-  const [app, database] = [touch(), deep - touch()];
-  const turns = Array.from(
-    { length: count * 2 + 1 },
-    (_, i): Point => [at((takes * i) / (count * 2)), i % 2 ? database : app],
+/** How long the one query takes. For one order, it is the same as in the loop. */
+const allAtOnce = (n: number) => trip + ((n - 1) * (large - trip)) / (most - 1);
+const idsOf = (n: number) => Array.from({ length: n }, (_, i) => 101 + i);
+
+type Place = "first" | "next" | "batch" | "loop" | "both";
+interface State extends Live<Place> {
+  /** The time since both functions began, in milliseconds. */
+  now: number;
+  /** How many orders they ask for. */
+  n: number;
+}
+const same = (n: number) =>
+  n === 2
+    ? "For two orders, the loop takes 50\u00a0ms instead of 26."
+    : `The same query ran ${word(n)} times, and brought one order each time.`;
+const done: State = {
+  lines: [],
+  flights: [],
+  busy: false,
+  now: end,
+  n: most,
+  focus: "loop",
+  says: same(most),
+};
+const fresh: State = {
+  ...done,
+  now: 0,
+  focus: null,
+  says: "Two functions will ask for the same ten orders.",
+};
+
+function useRace() {
+  const { state, set, run, stop } = useServer<Place, State>(done);
+
+  const until = (
+    { over }: Tools<Place>,
+    from: number,
+    to: number,
+    pace: number,
+  ) => over((to - from) * pace, (at) => set({ now: from + (to - from) * at }));
+
+  const race = (n: number) =>
+    run(async (tools) => {
+      const { look } = tools;
+      const batch = allAtOnce(n);
+      set({ now: 0.1, n });
+      if (n === 1) {
+        await look("both", "Both functions ask for order 101, and wait.");
+        await until(tools, 0.1, trip, 90);
+        await look(
+          "both",
+          "With one order, both make one trip. Each further order adds one to the loop.",
+          0,
+        );
+        return;
+      }
+      await look("first", "The loop asks for order 101, and waits.");
+      await until(tools, 0.1, trip, 90);
+      set({ now: trip + 0.1 });
+      await look(
+        "next",
+        "It asks for order 102 with the same query, and waits again.",
+        2000,
+      );
+      await until(tools, trip + 0.1, batch, 90);
+      await look(
+        "batch",
+        `After ${Math.round(batch)}\u00a0ms, the one query has brought ${n === 2 ? "both" : `all ${word(n)}`} orders.`,
+        2800,
+      );
+      set({
+        focus: "loop",
+        says:
+          n === 2
+            ? "The loop has one, and waits for the other."
+            : "The loop has one, and goes on, one order at a time.",
+      });
+      await until(tools, batch, n * trip, 42);
+      await look("loop", same(n), 0);
+    });
+
+  const again = () => {
+    stop();
+    set(fresh);
+  };
+  return { state, race, again, play: () => void race(most), stop };
+}
+
+interface Layout {
+  width: number;
+  height: number;
+  /** Where time runs, from 0 to 250 ms. */
+  chart: Box;
+  /** Where the number of queries stands. */
+  queries: number;
+  /** How many orders there is room for on one line of the large query. */
+  fit: number;
+}
+const wide: Layout = {
+  width: 644,
+  height: 390,
+  chart: { x: 16, y: 66, w: 612, h: 310 },
+  queries: 118,
+  fit: most,
+};
+const narrow: Layout = {
+  width: 342,
+  height: 430,
+  chart: { x: 16, y: 66, w: 310, h: 350 },
+  queries: 114,
+  fit: 5,
+};
+/** The first trip, the space from one to the next, and how high its bar is. */
+const row = { y: 102, step: 22, h: 14 };
+/** How wide one letter of a query is, and the space from one order to the next. */
+const [letter, apart] = [7.2, 38];
+
+/** The orders that a query asks for. One that has arrived is orange. */
+function Orders({
+  ids,
+  x,
+  y,
+  back,
+  after,
+}: {
+  ids: readonly number[];
+  x: number;
+  y: number;
+  back: boolean;
+  /** What stands after the last one. */
+  after?: string;
+}) {
+  return ids.map((id, i) => {
+    const left = x + i * apart;
+    const sign = i < ids.length - 1 ? "," : after;
+    return (
+      <g key={id}>
+        {back ? (
+          <Bar hot box={{ x: left - 3, y: y - 12, w: 3 * letter + 6, h: 16 }}>
+            <text {...{ x: left, y }}>{id}</text>
+          </Bar>
+        ) : (
+          <text className="tick" data-clear="" {...{ x: left, y }}>
+            {id}
+          </text>
+        )}
+        {sign && (
+          <text className="tick" x={left + 3 * letter + 2.5} y={y}>
+            {sign}
+          </text>
+        )}
+      </g>
+    );
+  });
+}
+
+function Trace({ l, state }: { l: Layout; state: State }) {
+  const { now, n, focus } = state;
+  const { chart, fit } = l;
+  const [left, right] = [chart.x, chart.x + chart.w];
+  const at = (ms: number) => left + (ms / end) * chart.w;
+  const total = n * trip;
+  const batch = allAtOnce(n);
+  const ids = idsOf(n);
+  const bar = (from: number, to: number, y: number) => (
+    <Bar
+      box={{ x: at(from), y, w: at(Math.min(now, to)) - at(from), h: row.h }}
+    />
   );
-  const sides = ["app", "database"].map((name, i) =>
-    union(
-      line(
-        [
-          [0, i * deep],
-          [at(rows * small), i * deep],
-        ],
-        { weight: 1, opacity: 0.6 },
-      ),
-      move(note(name, { quiet: true, align: "end" }), -px(12), i * deep),
-    ),
+
+  const trips = ids.map((id, i) => {
+    const [from, to] = [i * trip, (i + 1) * trip];
+    const w = 14 * letter + 3;
+    // What it asks for is after the bar, or before it where there is no room.
+    const x = at(to) + 8 + w <= right ? at(to) + 8 : at(from) - 8 - w;
+    const y = row.y + i * row.step;
+    const box: Box = {
+      x: Math.min(at(from), x),
+      y: y + 1,
+      w: at(to) - at(from) + 8 + w,
+      h: row.h - 2,
+    };
+    return { id, from, to, x, y, box };
+  });
+  const last = trips.at(-1)!;
+  const asked = trips.filter(({ from }) => from < now);
+
+  // The other function follows, however many trips there are.
+  const head = last.y + row.h + 32;
+  const lines = Array.from({ length: Math.ceil(n / fit) }, (_, i) =>
+    ids.slice(i * fit, (i + 1) * fit),
   );
-  return union(
-    ...sides,
-    line(turns, { arrow: true, round: 0, paint, weight: 2 }),
+  const what = at(batch) + 8;
+  const beside = lines.length === 1;
+  const list = {
+    y: head + 11,
+    /** Its orders are beside its first words, or below them. */
+    x: what + (beside ? 13 * letter + 3 : 3),
+    down: beside ? 0 : 20,
+  };
+  const loop: Box = {
+    x: left,
+    y: row.y + 1,
+    w: Math.max(...trips.map(({ box }) => box.x + box.w)) - left,
+    h: last.y + row.h - row.y - 2,
+  };
+  const all: Box = {
+    x: left,
+    y: list.y + 1,
+    w: list.x + Math.min(n, fit) * apart - 4 - left,
+    h: row.h - 2 + list.down * lines.length,
+  };
+  const spots: Record<Place, Box> = {
+    first: trips[0]!.box,
+    next: (trips[1] ?? last).box,
+    batch: all,
+    loop,
+    both: { ...all, y: loop.y, h: all.y + all.h - loop.y },
+  };
+  const functions = [
+    { name: "n_plus_one", y: row.y - 13, count: asked.length, time: total },
+    { name: "batch_query", y: head, count: now > 0 ? 1 : 0, time: batch },
+  ];
+  return (
+    <>
+      <Screen
+        box={{ x: 0, y: 0, w: l.width, h: l.height }}
+        title="SELECT id, total FROM orders"
+        code
+        note="arrived"
+      />
+      <Bar hot box={{ x: right - 65, y: 16, w: 12, h: 12 }} />
+      <Ruler
+        box={chart}
+        marks={[0, 50, 100, 150, 200, 250].map((ms) => [
+          ms / end,
+          ms ? String(ms) : "0 ms",
+        ])}
+      />
+      {now > 0 && now < total && (
+        <Playhead x={at(now)} y={chart.y} h={chart.h} />
+      )}
+      {functions.map(({ name, y, count, time }) => (
+        <g key={name}>
+          <text className="title" data-code="" data-clear="" x={left} y={y}>
+            {name}
+          </text>
+          <text className="aside" data-clear="" x={l.queries} y={y}>
+            <tspan className="tally">{count}</tspan>
+            {count === 1 ? " query" : " queries"}
+          </text>
+          <text
+            className="aside"
+            data-clear=""
+            x={right}
+            y={y}
+            textAnchor="end"
+          >
+            <tspan className="tally">{Math.min(now, time).toFixed(0)}</tspan>
+            {" ms"}
+          </text>
+        </g>
+      ))}
+      {asked.map(({ id, from, to, x, y }) => (
+        <g key={id}>
+          {bar(from, to, y)}
+          <text className="tick" data-clear="" x={x} y={y + 11}>
+            WHERE id =
+          </text>
+          <Orders
+            ids={[id]}
+            x={x + 11 * letter + 1}
+            y={y + 11}
+            back={now >= to}
+          />
+        </g>
+      ))}
+      {now > 0 && (
+        <>
+          {bar(0, batch, list.y)}
+          <text className="tick" data-clear="" x={what} y={list.y + 11}>
+            WHERE id IN (
+          </text>
+          {lines.map((some, i) => (
+            <Orders
+              key={i}
+              ids={some}
+              x={list.x}
+              y={list.y + 11 + list.down * (i + 1)}
+              back={now >= batch}
+              after={i === lines.length - 1 ? ")" : ","}
+            />
+          ))}
+        </>
+      )}
+      <Spot box={focus && spots[focus]} />
+    </>
   );
 }
-const race =
-  (done: number): Scene =>
-  () =>
-    column(
-      [
-        over(
-          trips(done, done * small, "machine"),
-          note(`One by one: ${done} of ${rows} rows, ${done * small} ms`),
-          10,
-        ),
-        over(
-          trips(1, large, "follow"),
-          note(`All at once: ${rows} of ${rows} rows, ${large} ms`, {
-            paint: "follow",
-          }),
-          10,
-        ),
-      ],
-      { gap: 0.6 },
-    );
-const scenes = [2, 4, 6, 8, 10].map(race);
 
-export const Trips = () => (
-  <Picture
-    scene={scenes}
-    label="Asking for ten rows one by one takes ten trips to the database and 250 milliseconds. Asking for all ten at once takes one trip and 35 milliseconds."
-  />
-);
+/** The traces of a loop with a query in it, and of one query for everything. */
+export function Trips() {
+  const { race, ...live } = useRace();
+  return (
+    <Stage<Place, State, Layout>
+      label="The traces of two functions on one scale of time: ten queries of 25 milliseconds, one after the other, and one query of 35 milliseconds"
+      live={live}
+      layouts={{ wide, narrow }}
+      draw={(l) => <Trace l={l} state={live.state} />}
+    >
+      <Choice
+        label="Orders to get"
+        value={live.state.n}
+        options={[1, 2, 5, 10]}
+        onChange={(n) => void race(n)}
+      />
+    </Stage>
+  );
+}

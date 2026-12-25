@@ -1,0 +1,604 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Player,
+  smooth,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A well. The stones in its bucket are what the question asks for, the wheel that the
+ * cord hangs on is the design, and pulls are its price.
+ *
+ * Every pull is as strong and as long as the others. On a wheel that is twice as large
+ * it lifts twice as much, half as far. So the smallest wheel that moves the bucket is
+ * the best one, until there is one more stone in it.
+ */
+export const wheels = ["small", "medium", "large"] as const;
+export type Wheel = (typeof wheels)[number];
+
+/** Millimeters from the middle of the axle to the cord, and to the rope on the drum. */
+const radius = { small: 12, medium: 24, large: 36 } as const;
+const drum = 10;
+/** Degrees. The catch holds the drum at every tooth, and at the sixth the bucket is up. */
+const tooth = 24;
+const top = 6 * tooth;
+const radians = Math.PI / 180;
+
+/** A pull is just long enough to bring the bucket up with the small wheel. */
+const stroke = top * radians * radius.small;
+/** How strong it is, when a stone weighs 1. */
+const strength = 1.1;
+/** The law of the lever: how many stones a wheel can lift. */
+export const lifts = (wheel: Wheel) =>
+  Math.floor((strength * radius[wheel]) / drum);
+/** How far the ring comes down when the drum doesn't turn. */
+const slack = 4.5;
+
+export interface Job {
+  /** The design. */
+  wheel: Wheel;
+  /** What the question asks for: stones in the bucket. */
+  stones: number;
+  /** How far they are up, in sixths of the way. */
+  risen: number;
+  /** Whether the last pull didn't move them. */
+  stuck: boolean;
+  /** Whether the reader has chosen another design since the last pull. */
+  changed: boolean;
+  /** How many pulls one, two and three stones took. */
+  took: number[];
+  /** They are up, and the bucket goes down again for what is asked next. */
+  done: boolean;
+}
+
+export class WellMachine extends Machine<Job> {
+  // The page opens in the middle of a question. One stone came up with the small
+  // wheel, and the medium one has pulled two of them halfway.
+  wheel: Wheel = "medium";
+  stones = 2;
+  risen = 3;
+  stuck = false;
+  changed = false;
+  took = [1, 1, 0];
+  done = false;
+
+  /** Degrees that the drum has turned. */
+  turned = this.risen * tooth;
+  /** How far the ring is pulled down, and whether that turns the wheels. */
+  readonly ring = new Glide(0, { fast: 90, quick: 650 });
+  turning = false;
+  /** The wheel that the cord hangs on, and its way to the next one, from 0 to 1. */
+  on = this.wheel;
+  next = this.wheel;
+  readonly way = new Glide(0, { fast: 2.6, quick: 14 });
+  /** Where the second and the third stone are: 0 on the rim, and 1 in the bucket. */
+  readonly ways = [1, 0].map((at) => new Glide(at, { fast: 2.8, quick: 13 }));
+  /** How many stones there is room for in the bucket. They move aside for the next one. */
+  readonly room = new Glide(this.stones, { fast: 4.5, quick: 40 });
+  /** Whether the catch is open, and whether the rope is loose. */
+  readonly catch = new Glide(0, { fast: 8, quick: 90 });
+  readonly loose = new Glide(0, { fast: 6, quick: 60 });
+
+  readonly #hand = new Player();
+  readonly #well = new Player();
+  /** Pulls that are still to come. */
+  #asked = 0;
+  /** Where the pull brings the ring, unless the reader still holds it further up. */
+  #goal = 0;
+  #held = Infinity;
+  /** Where the drum was when this pull began to turn it. */
+  #from: number | undefined;
+  #falls = 0;
+
+  protected greet() {
+    this.pull();
+  }
+  pull() {
+    if (!this.done) this.#asked = Math.min(this.#asked + 1, 3);
+    this.#go();
+  }
+  /** Hangs the cord on this wheel. On the one that has it already, it pulls. */
+  use(wheel: Wheel) {
+    if (wheel === this.wheel) return this.pull();
+    this.wheel = wheel;
+    this.changed = true;
+    this.stuck = false;
+    this.#go();
+  }
+  /** The reader pulls the ring down by hand. When they let go, it goes on by itself. */
+  drag(moved?: number) {
+    if (moved === undefined) this.#held = Infinity;
+    else if (this.#held < Infinity) this.#held = Math.max(0, -moved);
+    else if (moved < 0) {
+      this.#held = -moved;
+      return this.pull();
+    }
+    this.begin();
+  }
+
+  #go() {
+    if (!this.#hand.busy) this.#hand.play(this.#work());
+    this.begin();
+  }
+  /** Does all that was asked, one thing after the other. */
+  *#work(): Script {
+    for (;;)
+      if (this.on !== this.wheel) yield* this.#hang();
+      else if (this.#asked) yield* this.#pull();
+      else return;
+  }
+  *#hang(): Script {
+    this.next = this.wheel;
+    this.way.goal = 1;
+    yield () => this.way.still;
+    this.on = this.next;
+    this.way.put(0);
+  }
+  *#bring(goal: number): Script {
+    this.#goal = goal;
+    yield () => this.ring.at === goal;
+  }
+  *#pull(): Script {
+    this.#asked -= 1;
+    if (this.stones > lifts(this.on)) {
+      // The cord gets tight, and nothing turns. More pulls don't help.
+      this.#asked = 0;
+      this.turning = false;
+      yield* this.#bring(slack);
+      // The reader may have chosen another wheel meanwhile.
+      this.stuck = this.on === this.wheel;
+      if (this.#held === Infinity) {
+        yield* this.#bring(1);
+        yield* this.#bring(slack);
+      }
+    } else {
+      this.turning = true;
+      this.stuck = false;
+      const left = (top - this.turned) * radians * radius[this.on];
+      this.#from = this.turned;
+      yield* this.#bring(Math.min(stroke, left));
+      this.#from = undefined;
+      this.turned = Math.round(this.turned);
+      // The first pull for one stone begins to count again.
+      if (this.stones === 1 && !this.risen) this.took = [0, 0, 0];
+      this.took = this.took.map((n, i) => (i === this.stones - 1 ? n + 1 : n));
+      this.risen = this.turned / tooth;
+      this.changed = this.on !== this.wheel;
+      if (this.turned === top) {
+        this.#asked = 0;
+        this.done = true;
+        this.#well.play(this.#ask());
+      }
+    }
+    yield () => this.#held === Infinity;
+    yield* this.#bring(0);
+  }
+  /** The bucket goes down, and gets one more stone. After three, there is one again. */
+  *#ask(): Script {
+    const [second, third] = this.ways as [Glide, Glide];
+    yield 0.55;
+    // As long as the ring is down, the wheels hold the drum.
+    yield () => this.ring.at === 0;
+    this.catch.goal = 1;
+    yield () => this.turned === 0;
+    this.catch.goal = 0;
+    this.loose.goal = 1;
+    if (this.stones === 3) {
+      yield 0.12;
+      third.goal = 0;
+      yield 0.2;
+      second.goal = 0;
+      yield () => second.at < 0.5;
+      this.room.goal = 1;
+      yield () => second.still;
+    } else {
+      this.room.goal = this.stones + 1;
+      yield 0.12;
+      const more = this.stones === 1 ? second : third;
+      more.goal = 1;
+      yield () => more.still;
+    }
+    this.stones = (this.stones % 3) + 1;
+    this.risen = 0;
+    this.changed = this.stuck = this.done = false;
+    this.loose.goal = 0;
+  }
+
+  protected read(): Job {
+    const { wheel, stones, risen, stuck, changed, took, done } = this;
+    return { wheel, stones, risen, stuck, changed, took, done };
+  }
+  protected move(seconds: number) {
+    // While the reader holds the ring, nothing happens until they move it.
+    let moving = this.#hand.step(seconds) && this.#held === Infinity;
+    moving = this.#well.step(seconds) || moving;
+    this.ring.goal = Math.min(this.#goal, this.#held);
+    const { ring, way, ways, room, loose } = this;
+    for (const part of [ring, way, ...ways, room, this.catch, loose])
+      moving = part.step(seconds) || moving;
+    if (this.#from !== undefined) {
+      const turned = ring.at / radius[this.on] / radians;
+      this.turned = Math.max(this.turned, this.#from + turned);
+    }
+    if (this.catch.goal) {
+      this.#falls = Math.min(this.#falls + 1300 * seconds, 420);
+      this.turned = Math.max(0, this.turned - this.#falls * seconds);
+    } else this.#falls = 0;
+    return moving;
+  }
+}
+
+export const machine = () => new WellMachine();
+
+const words = "no one two three four five six seven eight nine".split(" ");
+const many = (count: number, what: string) =>
+  `${words[count]} ${what}${count === 1 ? "" : "s"}`;
+/** With a capital letter. */
+const first = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+
+function says({ wheel, stones, risen, stuck, changed, took, done }: Job) {
+  const can = lifts(wheel);
+  const those = first(many(stones, "stone"));
+  if (done) return `${those} came up in ${many(took[stones - 1]!, "pull")}.`;
+  const most = `The ${wheel} design can lift ${many(can, "stone")}.`;
+  if (stuck) return `${most} ${first(words[stones]!)} are too heavy for it.`;
+  if (risen) {
+    const far = ["a third of the way", "halfway", "two thirds of the way", "almost all the way"][risen - 2]!; // prettier-ignore
+    const left = Math.ceil((6 - risen) / (6 / can));
+    return `${those} ${stones === 1 ? "is" : "are"} ${far} up. The ${wheel} design ${
+      stones > can ? "can't lift them" : `needs ${many(left, "more pull")}`
+    }.`;
+  }
+  if (changed) {
+    const far = ["all the way with one", "halfway with each", "a third of the way with each"][can - 1]!; // prettier-ignore
+    return stones > can
+      ? `${most} The question asks for ${words[stones]}.`
+      : `The ${wheel} design lifts ${many(stones, "stone")} ${far} pull.`;
+  }
+  // What the last bucket took. It had one stone less, or all three.
+  const last = stones === 1 ? 3 : stones - 1;
+  const [lifted, pulls] = [first(many(last, "stone")), took[last - 1]!];
+  if (last < 3)
+    return pulls > last
+      ? `${lifted} took ${many(pulls, "pull")}. The ${wheels[last - 1]} design needs ${words[last]}.`
+      : `${lifted} came up in ${many(pulls, "pull")}. Now the question asks for ${words[stones]}.`;
+  const all = took.reduce((sum, n) => sum + n);
+  return all > 6
+    ? `All three buckets took ${many(all, "pull")}. The right design each time needs six.`
+    : "All three buckets took six pulls. That is the fewest possible.";
+}
+
+// ---- what it looks like
+
+const wall = { out: 54, in: 41.5, row: 10.5, cap: 5 } as const;
+const rim = 2 * wall.row + wall.cap;
+const post = 49.5;
+const axle = 72;
+/** The middle of each wheel. */
+const lane = { small: -102, medium: -82.5, large: -63 } as const;
+/** From the axle down to the ring, and the size of the ring. */
+const hang = 18;
+const ring = 9.2;
+/** The bucket stands on the ground of the well. Its rope goes up behind the drum. */
+const pail = { ground: 1.4, high: 23, floor: 15.2, z: -drum };
+const bail = { y: 18.6, wide: 20, high: 15 };
+const polar = (far: number, angle: number): Point => [
+  far * Math.cos(angle * radians),
+  far * Math.sin(angle * radians),
+];
+/** Where one, two and three stones lie in it. */
+const heaps: readonly (readonly Point[])[] = [
+  [[0, 0]],
+  [
+    [-8.2, 0],
+    [8.2, 0],
+  ],
+  [
+    [-8.2, -4.6],
+    [8.2, -4.6],
+    [0, 9.4],
+  ],
+];
+/** Where a stone lies when there is room for so many, or else its first place. */
+const spot = (i: number, room: number) => heaps[Math.max(room - 1, i)]![i]!;
+/** Where the second and the third one wait on the rim. */
+const seats = [64, 35].map((angle) => polar(47.6, angle));
+
+export const scene: ModelScene<WellMachine> = {
+  label:
+    "A small well with a roof, and a bucket on a rope. Three wheels sit on its axle: a small, a medium and a large one. A black ring hangs on a cord from one of them, and pulling it lifts the bucket. The wheel is the design, and the orange stones in the bucket are what the question asks for.",
+  says,
+  size: [644, 440],
+  view: { turn: -25, lean: 23, at: [-22, 49.5, 0], across: 212 },
+  names: [{ text: "design", at: [-105, 106, 0] }],
+  build(bench) {
+    const { add, joint, slab, polygon } = bench;
+    const soft = { round: 0.65 };
+    /** A circle with few corners. */
+    const round = (far: number, corners: number) =>
+      Array.from({ length: corners }, (_, i) =>
+        polar(far, (i / corners) * 360),
+      );
+
+    // Two rows of blocks that were cut by hand, and a rim.
+    const uneven = [1.2, -2.4, 3, -0.8, 2.2, -3.2, 0.6, 2.8, -1.8, 1.6, -2.6];
+    const each = 360 / uneven.length;
+    const odd = (k: number) => uneven[k % uneven.length]!;
+    for (const row of [0, 1])
+      uneven.forEach((_, i) => {
+        const seam = (k: number) => (k + row / 2) * each + odd(k + row * 5);
+        const [from, to] = [seam(i) + 0.55, seam(i + 1) - 0.55];
+        const out = wall.out + odd(i * 5 + row) / 8;
+        const outline = [
+          polar(wall.in, from),
+          polar(out, from),
+          polar(out + 0.6, (from + to) / 2),
+          polar(out, to),
+          polar(wall.in, to),
+        ];
+        add(slab(polygon(outline, 1.3), wall.row - 0.5, soft), "board", {
+          at: [0, row * wall.row + 0.25, 0],
+        });
+      });
+    const holes = [round(wall.in - 2, 44)];
+    add(
+      slab(round(wall.out + 2, 56), wall.cap, { round: 0.69, holes }),
+      "record",
+      { at: [0, 2 * wall.row, 0] },
+    );
+    add(slab(round(wall.in + 1, 30), 1.2, { round: 0 }), "pin");
+
+    // Two posts, and a roof of boards that lie over each other.
+    const eave = { y: axle + 17, z: 26, pitch: 35 };
+    const [cos, sin] = polar(1, eave.pitch);
+    const ridge = eave.y + (eave.z * sin) / cos;
+    for (const x of [-post, post]) {
+      const high = eave.y + 4 - rim;
+      add(bench.block(9, high, 10, { corner: 1.6, ...soft }), "board", {
+        at: [x, rim, 0],
+      });
+      const gable: Point[] = [
+        [4 - eave.z, eave.y + 2.4],
+        [eave.z - 4, eave.y + 2.4],
+        [0, ridge - 1.2],
+      ];
+      add(slab(polygon(gable, 1), 5, soft), "board", {
+        at: [x - 2.5, 0, 0],
+        up: "x",
+      });
+    }
+    const wide = (eave.z / cos + 2.5) / 3;
+    const board = slab(bench.rect(112, wide + 2.4, 1.6), 3, soft);
+    const [flat, steep] = polar(1, eave.pitch - 5);
+    for (const side of [1, -1])
+      for (const row of [0, 1, 2]) {
+        const far = (row + 0.5) * wide - 2.5;
+        const y = eave.y + far * sin + 1.2 * cos;
+        const z = eave.z - far * cos + 1.2 * sin;
+        add(board, "well", {
+          at: [0, y, side * z],
+          up: [0, flat, side * steep],
+        });
+      }
+    add(slab(round(2.5, 16), 112, soft), "well", {
+      at: [-56, ridge + 3.2, 0],
+      up: "x",
+    });
+
+    // The drum on its axle. The rope goes around it three times, which look the same
+    // when it turns.
+    const across = (x: number) => ({ at: [x, axle, 0], up: "x" }) as const;
+    joint("drum", { at: [0, axle, 0], axis: "x" });
+    add(slab(round(3.4, 16), 169, soft), "pin", { ...across(-110), on: "drum" }); // prettier-ignore
+    add(slab(polygon(round(drum - 0.7, 8), 1.4), 80, soft), "board", {
+      ...across(-41),
+      on: "drum",
+    });
+    const turns = Array.from({ length: 3 * 16 + 1 }, (_, i): Vector => {
+      const [z, y] = polar(drum, i * 22.5);
+      return [(i / 16) * -2.5, axle + y, -z];
+    });
+    add(bench.tube(turns, 1.1), "pin");
+    joint("rope");
+    add(slab(round(1.1, 10), 100, { round: 0 }), "pin", { on: "rope" });
+
+    // The catch. Its weight holds its nose behind a tooth. Each tooth that passes
+    // pushes it down, but back it can't go.
+    const teeth = Array.from({ length: 360 / tooth }, (_, i) => [
+      polar(13.2, 5 + i * tooth),
+      polar(17.4, 8 + i * tooth),
+    ]).flat();
+    add(slab(teeth, 3.6, { round: 0.4 }), "board", {
+      ...across(40.3),
+      on: "drum",
+    });
+    const pivot = [42.2, axle - 21, 2.5] as const;
+    add(slab(round(1.6, 12), 7, { round: 0.4 }), "pin", {
+      at: [39.4, pivot[1], pivot[2]],
+      up: "x",
+    });
+    joint("catch", { at: pivot, axis: "x" });
+    const nose: Point[] = [
+      [-15, -25],
+      [-1.5, -24.4],
+      [3.5, -21],
+      [6.5, -15.9],
+      [4.7, -13],
+      [1.4, -18],
+      [-4, -18.8],
+      [-15, -22],
+    ];
+    add(slab(nose, 3, soft), "pin", { ...across(40.7), on: "catch" });
+    add(slab(round(3.6, 16), 4.6, { round: 1 }), "pin", {
+      at: [39.9, axle - 23.5, 15.5],
+      up: "x",
+      on: "catch",
+    });
+
+    // Three wheels, and a cord on the one that is used.
+    for (const [wheel, spokes, gap, corners] of [
+      ["small", 0, 0, 28],
+      ["medium", 5, 9, 48],
+      ["large", 6, 6, 60],
+    ] as const) {
+      const [x, r] = [lane[wheel], radius[wheel] - 1];
+      joint(wheel, { at: [x, axle, 0], axis: "x" });
+      const each = 360 / spokes;
+      const holes = spokes
+        ? Array.from({ length: spokes }, (_, i) => {
+            const [from, to] = [i * each + gap, (i + 1) * each - gap];
+            const middle = (from + to) / 2;
+            const near =
+              wheel === "large"
+                ? [polar(9.5, to - 7), polar(9.5, from + 7)]
+                : [polar(10, middle)];
+            const far = [
+              polar(r - 5, from),
+              polar(r - 4.4, middle),
+              polar(r - 5, to),
+            ];
+            return polygon([...near, ...far], 2);
+          })
+        : Array.from({ length: 5 }, (_, i) =>
+            bench.moved(round(1.7, 10), polar(6.4, i * 72)),
+          );
+      add(slab(round(r, 28), 10, { holes, ...soft }), "record", {
+        ...across(x - 5),
+        on: wheel,
+      });
+      // Its two edges keep the cord on it.
+      const edge = slab(round(r + 2.8, corners), 2.5, {
+        holes: [round(r - 2, 12)],
+        ...soft,
+      });
+      for (const side of [-5, 2.5])
+        add(edge, "record", { ...across(x + side), on: wheel });
+      const cord = `cord ${wheel}`;
+      joint(cord, { at: [x, axle, 0], axis: "x" });
+      const loop = round(radius[wheel], 28).map(
+        ([y, z]): Vector => [x, axle + y, z],
+      );
+      add(bench.tube(loop, 1.1, { closed: true }), "pin", { on: cord });
+    }
+    joint("line");
+    add(slab(round(1.1, 10), 100, { round: 0 }), "pin", { on: "line" });
+    joint("ring");
+    const loop = round(ring, 28).map(([x, y]): Vector => [x, y, 0]);
+    add(bench.tube(loop, 2.4, { closed: true }), "machine", { on: "ring" });
+
+    // The bucket. Its floor is high, so that the stones look over its edge.
+    joint("bucket");
+    const { high, floor } = pail;
+    const side: Point[] = [
+      [13.8, 0],
+      [19.6, high - 0.8],
+      [19, high],
+      [18.2, high],
+      [17.6, high - 0.7],
+      [16.4, floor],
+    ];
+    add(bench.turned([...side, [0, floor]]), "record", { on: "bucket" });
+    for (const [y, r] of [
+      [3.4, 15.9],
+      [14.8, 18.8],
+    ] as const) {
+      const holes = [round(r - 1.8, 20)];
+      add(slab(round(r, 36), 2.7, { holes, ...soft }), "pin", {
+        at: [0, y, 0],
+        on: "bucket",
+      });
+    }
+    joint("bail", { at: [0, bail.y, 0], axis: "x", on: "bucket" });
+    const handle = Array.from({ length: 19 }, (_, i): Vector => {
+      const [x, y] = polar(1, i * 10);
+      return [bail.wide * x, bail.y + bail.high * y, 0];
+    });
+    add(bench.tube(handle, 1), "pin", { on: "bail" });
+    for (const side of [-1, 1])
+      add(slab(round(1.8, 10), 3, { round: 0.4 }), "pin", {
+        at: [side * (bail.wide - 1.6), bail.y, 0],
+        up: side > 0 ? "x" : "-x",
+        on: "bail",
+      });
+
+    const cut = [
+      polar(8.3, 10),
+      polar(7.4, 75),
+      polar(8.1, 130),
+      polar(7.5, 200),
+      polar(8.3, 255),
+      polar(7.3, 315),
+    ];
+    const stone = slab(polygon(cut, 2.4), 11.2, { round: 1.55 });
+    for (const [i, spin] of [15, 80, 145].entries()) {
+      joint(`stone ${i}`);
+      add(stone, "follow", { spin, on: `stone ${i}` });
+    }
+  },
+  press: {
+    ring: (one) => one.pull(),
+    small: (one) => one.use("small"),
+    medium: (one) => one.use("medium"),
+    large: (one) => one.use("large"),
+  },
+  pull: { ring: (one, moved) => one.drag(moved) },
+  set(rig, one) {
+    return () => {
+      const height = pail.ground + one.turned * radians * drum;
+      rig.turn("drum", one.turned);
+      rig.place("bucket", [0, height, pail.z]);
+      // When the rope is loose, the bail leans back, out of the way of the stones.
+      const lean = 34 * smooth(one.loose.at);
+      const [up, back] = polar(bail.high, lean);
+      rig.turn("bail", -lean);
+      rig.span(
+        "rope",
+        [0, height + bail.y + up, pail.z - back],
+        [0, axle, pail.z],
+      );
+      // The nose rides up on a tooth, and falls behind it.
+      const part = (one.turned % tooth) / tooth;
+      const rides = part < 0.8 ? part / 0.8 : clamp((0.92 - part) * 8);
+      rig.turn("catch", -Math.max(19 * rides, 27 * one.catch.at));
+
+      const room = Math.min(Math.floor(one.room.at), 2);
+      for (const i of [0, 1, 2]) {
+        const [x, z] = [0, 1].map((k) =>
+          mix(spot(i, room)[k]!, spot(i, room + 1)[k]!, one.room.at - room),
+        ) as [number, number];
+        const inside: Vector = [x, height + pail.floor, pail.z + z];
+        const seat = seats[i - 1] ?? [0, 0];
+        const far = smooth(one.ways[i - 1]?.at ?? 1);
+        rig.place(`stone ${i}`, [
+          mix(seat[0], inside[0], far),
+          mix(rim, inside[1], far) + 60 * far * (1 - far),
+          mix(seat[1], inside[2], far),
+        ]);
+      }
+
+      const { on, next, way } = one;
+      const over = smooth(way.at);
+      const x = mix(lane[on], lane[next], over);
+      const y = axle - hang - one.ring.at;
+      const z = mix(radius[on], radius[next], over) + 60 * over * (1 - over);
+      // On its way to another wheel, the ring takes only a short end of the cord along.
+      const loose = clamp(5 * Math.min(way.at, 1 - way.at));
+      rig.span("line", [x, y + 1, z], [x, mix(axle, y + 4, loose), z]);
+      rig.place("ring", [x, y - ring, z]);
+      const turned = one.turning ? one.ring.at / radius[on] / radians : 0;
+      for (const wheel of wheels) {
+        rig.turn(wheel, turned);
+        // The cord goes into the wheel that it leaves, and comes out of the next one.
+        const out =
+          wheel === on ? 1 - way.at * 5 : wheel === next ? way.at * 5 - 4 : 0;
+        rig.size(`cord ${wheel}`, out > 0 ? mix(0.88, 1, clamp(out)) : 0);
+      }
+    };
+  },
+};

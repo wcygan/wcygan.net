@@ -10,13 +10,11 @@ imageCaption: "Cleaning up a mess."
 ---
 
 import { Sources } from "~/pieces";
-import { Loop, Repair } from "./reconciliation";
+import { Repair } from "./reconciliation";
 
 If your data gets into a messy state, you can reconcile it. A job runs every hour or every day, compares the database with data you trust, and sends a repair for each record that is wrong.
 
-<Repair />
-
-A repair may arrive twice, so it has to be idempotent: applying it again changes nothing. "Set it to 31" is safe to repeat. "Add 18" is not.
+A repair [may arrive twice](https://kafka.apache.org/41/design/design/#message-delivery-semantics), so it has to be idempotent: applying it again changes nothing. "Set the stock to 31" is safe to repeat. "Add 18" is not.
 
 ## One way to build it
 
@@ -24,7 +22,9 @@ A repair may arrive twice, so it has to be idempotent: applying it again changes
 
 [Change data capture](/change-data-capture) closes the loop. [Debezium](https://debezium.io/) streams the repaired rows back to the lake, so the next run no longer finds them.
 
-<Loop />
+Here the lake has the stock of five products twice: the data you trust, and a copy of MySQL's table.
+
+<Repair />
 
 <Sources
   items={[

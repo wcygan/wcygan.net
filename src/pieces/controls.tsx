@@ -14,10 +14,16 @@ export interface ButtonProps extends Omit<
   kind?: "main" | "other";
   /** The button stays down while it works. Say what it is doing in its text. */
   working?: boolean;
+  /** Its longest text, if that changes. It keeps that width, so nothing moves. */
+  room?: string;
+  /** It only plays the steps again. With reduced motion there are none, so it goes. */
+  replays?: boolean;
 }
 export function Button({
   kind = "main",
   working = false,
+  room,
+  replays,
   type = "button",
   onClick,
   ...rest
@@ -28,6 +34,8 @@ export function Button({
       type={type}
       className="pieces-button"
       data-kind={kind}
+      data-room={room}
+      data-replays={replays || undefined}
       aria-disabled={working || undefined}
       aria-busy={working || undefined}
       onClick={working ? undefined : onClick}

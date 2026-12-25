@@ -1,0 +1,587 @@
+import {
+  Glide,
+  Machine,
+  mix,
+  Path,
+  Player,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * Four equal hot-air balloons on poles. A balloon is a machine, and it can lift only so
+ * much. A box under it holds a third of the accounts, and a peg in a box is a query that
+ * reads it.
+ *
+ * The first balloon carries all three boxes: the partitions of one database. The others
+ * carry one such box each: the shards. A query puts a peg in the same boxes of both. So
+ * the key decides how many pegs a query needs, and the number of balloons decides how
+ * low they hang.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const letters = ["A", "B", "C"] as const;
+export type Letter = (typeof letters)[number];
+/** So many pegs pull a balloon down to the ground. */
+export const most = 6;
+
+export interface Running {
+  /** How many queries are running. The last one is orange. */
+  queries: number;
+  /** Whether that one names the key. */
+  named: boolean;
+  /** Whether the machine with all the partitions stands on the ground. */
+  full: boolean;
+  /** The fewest and the most queries that a shard works on. */
+  least: number;
+  most: number;
+}
+
+const RADIANS = Math.PI / 180;
+
+/** The ground: a part of a ring, with its ends toward the reader. */
+const base = {
+  high: 12,
+  x: 8,
+  radius: 470,
+  deep: 50,
+  front: 25,
+  half: 17.4,
+  corner: 19,
+} as const;
+/** How far toward the reader the ground is at some place, compared to its middle. */
+const curve = (x: number) => (x - base.x) ** 2 / (2 * base.radius);
+/** Every box is the same, whatever carries it. */
+const box = { wide: 18.6, deep: 16.6, wall: 1.7, high: 13, floor: 1.6 };
+const pitch = box.wide + box.wall;
+const deep = box.deep + 2 * box.wall;
+/** From the edge of a box up to its balloon. */
+const cords = 24;
+/** How far one peg pulls a balloon down. */
+const step = 9.5;
+const top = most * step;
+/** The pole stands behind the boxes, and ends inside the balloon at every height. */
+const pole = { back: deep / 2 + 3, thick: 1.8 };
+const peg = { high: 20, foot: 2.9, head: 4.1 };
+const cup = { x: -47, z: 13, high: 14, wide: 13.4, hole: 9 };
+
+/** A balloon with what it carries. */
+const balloon = (x: number, ...parts: Letter[]) => ({ x, z: curve(x), parts });
+export const balloons = [
+  balloon(-95, ...letters),
+  ...letters.map((letter, i) => balloon(-17 + 65 * i, letter)),
+];
+/** From the middle of a balloon to one of its boxes. */
+const aside = (parts: readonly Letter[], letter: Letter) =>
+  (parts.indexOf(letter) - (parts.length - 1) / 2) * pitch;
+/** The places in a box, in the order they are taken: to the right, and forward. */
+const places: readonly Point[] = [
+  [-4.5, -2.8],
+  [4.5, -2.8],
+  [0, 4.6],
+];
+
+/** A peg flies from the cup, 0, to its box, 1. */
+const flight = (at: number) => new Glide(at, { fast: 1.5, quick: 7 });
+
+interface Box {
+  name: string;
+  on: number;
+  letter: Letter;
+  x: number;
+  z: number;
+  /** How many older queries read it, and where their pegs are. */
+  old: number;
+  rest: Glide;
+  /** Where the peg of the last query is. */
+  last: Glide;
+}
+
+export class BalloonMachine extends Machine<Running> {
+  // The page opens with three queries, one for each part.
+  queries = 3;
+  named = true;
+  /** The part with the rows that the last query asks for. */
+  letter: Letter = "B";
+  readonly boxes: readonly Box[] = balloons.flatMap(({ x, z, parts }, on) =>
+    parts.map((letter): Box => {
+      const last = letter === this.letter;
+      return {
+        name: `${on ? "shard" : "partition"} ${letter}`,
+        on,
+        letter,
+        x: x + aside(parts, letter),
+        z,
+        old: last ? 0 : 1,
+        rest: flight(1),
+        last: flight(last ? 1 : 0),
+      };
+    }),
+  );
+  /** How high each balloon is above the ground. */
+  readonly heights = balloons.map(
+    (_, on) =>
+      new Swing(this.#rest(on), { stiff: 70, loose: 0.66, low: 0, high: top }),
+  );
+  readonly cup = new Glide(0, { fast: 40 });
+  readonly #player = new Player();
+  /** Queries that the reader has asked for, and that haven't started. */
+  #asked = 0;
+
+  protected greet() {
+    this.send();
+  }
+  send() {
+    this.#asked = Math.min(this.#asked + 1, 2);
+    if (!this.#player.busy) this.#player.play(this.#work());
+    this.begin();
+  }
+  /** Asks the same query with the key, or without it. */
+  name(named: boolean) {
+    this.named = named;
+    this.begin();
+  }
+
+  *#work(): Script {
+    while (this.#asked) {
+      this.cup.goal = -2.5;
+      yield 0.1;
+      this.cup.goal = 0;
+      yield () => this.#settled;
+      if (this.load(0) >= most) {
+        // There is no room for one more, so the others have to end first.
+        this.queries = 0;
+        yield () => this.#settled;
+        for (const one of this.boxes) one.old = 0;
+        yield 0.3;
+      }
+      for (const one of this.boxes)
+        if (one.last.at === 1) {
+          one.old += 1;
+          one.rest.put(1);
+          one.last.put(0);
+        }
+      this.#asked -= 1;
+      this.queries += 1;
+      this.letter = letters[(letters.indexOf(this.letter) + 1) % 3]!;
+    }
+  }
+
+  /** Whether the last query has to read a part. */
+  #reads(letter: Letter) {
+    return this.queries > 0 && (!this.named || letter === this.letter);
+  }
+  /** Whether every peg is where it belongs. */
+  get #settled() {
+    return this.boxes.every(
+      ({ letter, old, rest, last }) =>
+        last.at === Number(this.#reads(letter)) &&
+        (!old || rest.at === Number(this.queries > 0)),
+    );
+  }
+  /** How many pegs a balloon carries. */
+  load(on: number) {
+    return this.boxes
+      .filter((one) => one.on === on)
+      .reduce(
+        (sum, { old, rest, last }) =>
+          sum + (rest.at === 1 ? old : 0) + (last.at === 1 ? 1 : 0),
+        0,
+      );
+  }
+  #rest(on: number) {
+    return Math.max(0, most - this.load(on)) * step;
+  }
+
+  protected read(): Running {
+    const shards = [1, 2, 3].map((on) => this.load(on));
+    return {
+      queries: this.queries,
+      named: this.named,
+      full: this.load(0) >= most,
+      least: Math.min(...shards),
+      most: Math.max(...shards),
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    for (const one of this.boxes) {
+      this.#aim(one, one.last, this.#reads(one.letter));
+      if (one.old) this.#aim(one, one.rest, this.queries > 0);
+    }
+    const before = balloons.map((_, on) => this.load(on));
+    for (const { rest, last } of this.boxes)
+      for (const way of [rest, last]) moving = way.step(seconds) || moving;
+    this.heights.forEach((height, on) => {
+      height.goal = this.#rest(on);
+      // A peg knocks on the floor of its box when it lands.
+      if (this.load(on) > before[on]!) height.speed -= 30;
+      moving = height.step(seconds) || moving;
+    });
+    return this.cup.step(seconds) || moving;
+  }
+  /** Sends a peg on its way. They go one after the other, or they would touch. */
+  #aim({ on }: Box, way: Glide, there: boolean) {
+    const goal = Number(there);
+    if (way.goal === goal) return;
+    const waits =
+      way.still &&
+      this.boxes.some(
+        (one) =>
+          !one.on === !on &&
+          [one.rest, one.last].some(
+            (other) => !other.still && Math.abs(other.at - way.at) < 0.16,
+          ),
+      );
+    if (!waits) way.goal = goal;
+  }
+
+  /** The floor of a box, or somewhere on the way there from the cup. */
+  where({ on, x, z }: Box, way: number, [right, back]: Point): Vector {
+    const under = base.high + this.heights[on]!.at;
+    const over = Math.max(under + box.high, base.high + cup.high) + 2.5;
+    const lane = cup.x + (right || back ? (on ? 4.4 : -4.4) : 0);
+    const [toX, toZ] = [x + right, z + back];
+    const path = new Path(
+      [
+        [lane, 1, cup.z],
+        [lane, over, cup.z],
+        [mix(lane, toX, 0.5), over + 12, z + 27],
+        [x + right * 0.4, over + 1, z + 25],
+        [x + right * 0.4, over, toZ],
+        [toX, under + box.floor, toZ],
+      ],
+      12,
+    );
+    return path.at(way * path.long);
+  }
+}
+
+export const machine = () => new BalloonMachine();
+
+// ---- what it looks like
+
+/**
+ * The skin of a balloon: a cone that goes over into a ball, and bulges between its
+ * seams, so it can't be turned on a lathe.
+ */
+function skin(seams: number, deep: number) {
+  const { wide, mouth, cut } = shape;
+  const [sin, cos] = [Math.sin(cut * RADIANS), Math.cos(cut * RADIANS)];
+  /** Its side from the mouth to the crown: `[radius, height]`, and where it leads. */
+  const side: [Point, Point][] = [
+    [
+      [0, 0],
+      [1, 0],
+    ],
+    [
+      [mouth, 0],
+      [1, 0],
+    ],
+  ];
+  for (const t of [0, 0.34, 0.67])
+    side.push([
+      [mix(mouth, wide * cos, t), (shape.middle - wide * sin) * t],
+      [sin, cos],
+    ]);
+  for (let i = 0; i <= 13; i += 1) {
+    const angle = mix(-cut, 90, i / 13) * RADIANS;
+    const [s, c] = [Math.sin(angle), Math.cos(angle)];
+    const flat = s > 0 ? shape.flat : 1;
+    side.push([
+      [i < 13 ? wide * c : 0, shape.middle + wide * s * flat],
+      [-s, i < 13 ? c * flat : 0],
+    ]);
+  }
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const corners: number[] = [];
+  const pieces = 3;
+  for (let i = 0; i < seams * (pieces + 1); i += 1) {
+    const part = (i % (pieces + 1)) / pieces;
+    const gore = Math.floor(i / (pieces + 1)) - 0.5;
+    const angle = ((gore + part) / seams) * 2 * Math.PI;
+    const [s, c] = [Math.sin(angle), Math.cos(angle)];
+    const bulge = 1 - deep * (2 * part - 1) ** 2;
+    const turns = (-deep * 4 * (2 * part - 1) * seams) / (2 * Math.PI) / bulge;
+    side.forEach(([[r, y], [out, up]], row) => {
+      positions.push(r * bulge * c, y, -r * bulge * s);
+      const way = [up * (c + turns * s), -out * bulge, up * (-s + turns * c)];
+      const long = Math.hypot(...way);
+      normals.push(...way.map((v) => v / long));
+      if (part === 1 || row + 1 === side.length) return;
+      const [a, b] = [i * side.length + row, (i + 1) * side.length + row];
+      if (r) corners.push(a, b, b + 1);
+      if (side[row + 1]![0][0]) corners.push(a, b + 1, a + 1);
+    });
+  }
+  return { positions, normals, corners };
+}
+/** The ball is cut at an angle below its middle, and flatter at its crown. */
+const shape = {
+  wide: 31,
+  mouth: 8.5,
+  cut: 38,
+  flat: 0.95,
+  get middle() {
+    const { wide, mouth, cut } = this;
+    const [sin, cos] = [Math.sin(cut * RADIANS), Math.cos(cut * RADIANS)];
+    return wide * sin + ((wide * cos - mouth) * cos) / sin;
+  },
+};
+
+const view = {
+  turn: -11,
+  lean: 20,
+  at: [8, 79, 0],
+  across: 312,
+} as const;
+
+export const scene: ModelScene<BalloonMachine> = {
+  label:
+    "Four equal hot-air balloons on poles. Each is a machine, and hangs lower the more it carries. The first one carries three boxes, A, B and C: the partitions of one database. The others carry one such box each: the shards. A peg in a box is a query that reads it, and the pegs of the last query are orange.",
+  says({ queries, named, full, least, most }) {
+    if (!queries) return "Every query is done, so all 4 machines are free.";
+    if (full)
+      return least === most && most < queries
+        ? `${queries} queries fill the machine with 3 partitions. Each shard has only ${most}.`
+        : `${queries} queries fill the machine with 3 partitions. Every shard still has room.`;
+    return named
+      ? `Query ${queries} names the key, so it reads 1 of 3 partitions, or 1 of 3 shards.`
+      : `Query ${queries} doesn't name the key, so it reads all 3 partitions, or all 3 shards.`;
+  },
+  size: [644, 440],
+  view,
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+
+    // ---- the ground, with a hole for the cup
+    const { radius, front, half, corner } = base;
+    const middle: Point = [base.x, -(radius + front)];
+    /** A place on the ground: how far from the middle of its curve, and where along it. */
+    const polar = (r: number, angle: number): Point => [
+      middle[0] + r * Math.sin(angle * RADIANS),
+      middle[1] + r * Math.cos(angle * RADIANS),
+    ];
+    const between = (from: number, to: number, count: number) =>
+      Array.from({ length: count + 1 }, (_, i) => mix(from, to, i / count));
+    const wall = 0.2;
+    /** A round corner: its middle, and the direction it begins in. */
+    const bend = (r: number, side: 1 | -1, from: number) => {
+      const angle = side * (half - corner / r / RADIANS);
+      const [x, y] = polar(r, angle);
+      return between(from, from + 90, 9).map((way): Point => {
+        const turned = (way - angle) * RADIANS;
+        return [x + corner * Math.cos(turned), y + corner * Math.sin(turned)];
+      });
+    };
+    const near = radius + corner;
+    const far = radius + base.deep - corner;
+    const inside = half - corner / near / RADIANS;
+    const outside = half - corner / far / RADIANS;
+    const outline = [
+      ...between(-inside, inside, 56).slice(1, -1).map((angle) => polar(radius, angle)),
+      ...bend(near, 1, -90),
+      ...bend(far, 1, 0),
+      ...between(outside, -outside, 28).slice(1, -1).map((angle) => polar(radius + base.deep, angle)),
+      ...bend(far, -1, 90),
+      ...bend(near, -1, 180),
+    ];
+    add(
+      bench.slab(outline, base.high, {
+        round: 1.5,
+        holes: [bench.circle(cup.wide + 0.7, [cup.x, -cup.z])],
+      }),
+      "board",
+    );
+    for (const [text, angle] of [
+      ["partitions", -11.3],
+      ["shards", 4.9],
+    ] as const) {
+      const [s, c] = [Math.sin(angle * RADIANS), Math.cos(angle * RADIANS)];
+      print(text, 7, {
+        at: [
+          base.x + (radius - wall) * s,
+          base.high / 2,
+          radius + front - (radius - wall) * c,
+        ],
+        up: [-s, 0, c],
+        bend: wall - radius,
+      });
+    }
+
+    // ---- the cup that the pegs come from
+    joint("query", { at: [cup.x, base.high, cup.z] });
+    const { wide, hole, high } = cup;
+    const side: Point[] = [
+      [wide, -9],
+      [wide, high - 3.2],
+      [wide - 1, high - 1],
+      [wide - 2.6, high],
+      [hole + 1, high - 0.6],
+      [hole, high - 2.4],
+      [hole, -9],
+      [wide, -9],
+    ];
+    add(bench.turned(side), "machine", {
+      at: [cup.x, base.high, cup.z],
+      on: "query",
+    });
+    const [s, c] = [Math.sin(view.turn * RADIANS), Math.cos(view.turn * RADIANS)];
+    print("query", 6.4, {
+      at: [cup.x + wide * s, base.high + 6, cup.z + wide * c],
+      up: [s, 0, c],
+      bend: wide,
+      paint: "record",
+      on: "query",
+    });
+
+    // ---- the balloons, on the ground
+    const envelope = skin(16, 0.08);
+    const lip = bench.turned([
+      [6, -1.4],
+      [9.3, -1.2],
+      [9.9, 0],
+      [9.3, 1.2],
+      [7, 1.4],
+    ]);
+    const crown = bench.turned([
+      [4.6, -1.2],
+      [4.6, 0.6],
+      [3.6, 1.5],
+      [0, 2],
+    ]);
+    const boss = bench.turned([
+      [5.4, 0],
+      [5.4, 1.6],
+      [4.4, 2.6],
+      [1.6, 3.2],
+    ]);
+    const few = (r: number, count: number, at?: Point) =>
+      bench.polygon(
+        Array.from({ length: count }, (_, i): Point => {
+          const angle = ((i + 0.5) / count) * 2 * Math.PI;
+          return [r * Math.cos(angle), r * Math.sin(angle)];
+        }),
+      );
+    const guide = bench.slab(few(4, 14), 5, {
+      round: 0.6,
+      holes: [few(pole.thick + 0.3, 10)],
+    });
+    /** A quarter of a circle, for the corner of a basket. */
+    const round = (x: number, y: number, from: number) =>
+      [0, 30, 60, 90].map((way): Point => {
+        const angle = (from + way) * RADIANS;
+        return [x + 2.6 * Math.cos(angle), y + 2.6 * Math.sin(angle)];
+      });
+    balloons.forEach(({ x, z, parts }, i) => {
+      const behind = z - pole.back;
+      const y = base.high;
+      const mouth = y + box.high + cords;
+      const crownAt = shape.middle + shape.wide * shape.flat;
+      const on = `balloon ${i}`;
+      joint(on, { at: [x, y, z] });
+      add(
+        bench.slab(few(pole.thick, 16), top + mouth + 6.5 - y, { round: 0 }),
+        "board",
+        { at: [x, y, behind] },
+      );
+      add(boss, "board", { at: [x, y, behind] });
+      const paint = { on } as const;
+      add(guide, "record", { at: [x, y + 4.5, behind], ...paint });
+      add(envelope, "record", { at: [x, mouth, z], ...paint });
+      add(lip, "record", { at: [x, mouth, z], ...paint });
+      add(crown, "record", { at: [x, mouth + crownAt, z], ...paint });
+
+      const w = parts.length * pitch + box.wall;
+      const holes = parts.map((letter) =>
+        bench.rect(box.wide, box.deep, 1.6, [aside(parts, letter), 0]),
+      );
+      // A groove shows where there is a wall between two boxes.
+      const [right, back] = [w / 2, deep / 2];
+      const grooves = parts
+        .slice(1)
+        .map((_, k) => (k + 1 - parts.length / 2) * pitch);
+      const groove = (at: number, side: 1 | -1): Point[] => [
+        [at - side * 0.9, -side * back],
+        [at, -side * (back - 0.8)],
+        [at + side * 0.9, -side * back],
+      ];
+      const around = [
+        ...grooves.flatMap((at) => groove(at, 1)),
+        ...round(right - 2.6, 2.6 - back, -90),
+        ...round(right - 2.6, back - 2.6, 0),
+        ...grooves.toReversed().flatMap((at) => groove(at, -1)),
+        ...round(2.6 - right, back - 2.6, 90),
+        ...round(2.6 - right, 2.6 - back, 180),
+      ];
+      add(bench.slab(around, box.high, { round: 0.6, holes }), "record", {
+        at: [x, y, z],
+        ...paint,
+      });
+      add(bench.block(w - 1, box.floor, deep - 1, { corner: 2.2, round: 0.3 }), "record", { at: [x, y, z], ...paint }); // prettier-ignore
+      for (const letter of parts)
+        print(letter, 8.4, {
+          at: [x + aside(parts, letter), y + box.high / 2, z + deep / 2],
+          up: "z",
+          ...paint,
+        });
+      for (const right of [-1, 1])
+        for (const near of [-1, 1]) {
+          const from: Vector = [
+            x + right * (w / 2 - 0.9),
+            y + box.high - 0.5,
+            z + near * (deep / 2 - 0.9),
+          ];
+          // A wide basket hangs from the shoulders of its balloon.
+          const to: Vector =
+            parts.length > 1
+              ? [x + right * 22.4, mouth + 20.4, z + near * 9.2]
+              : [x + right * 8.7, mouth, z + near * 4];
+          add(bench.tube([from, to], 0.6), "record", paint);
+        }
+    });
+
+    // ---- the pegs
+    const one = bench.turned([
+      [peg.foot, 0],
+      [peg.head, peg.high - 1.3],
+      [peg.head - 0.4, peg.high - 0.45],
+      [peg.head - 1.2, peg.high],
+      [0, peg.high + 0.1],
+    ]);
+    for (const { name } of machine().boxes) {
+      for (const count of [1, 2]) {
+        joint(`${name} ${count}`);
+        for (const [right, back] of places.slice(0, count))
+          add(one, "pin", { at: [right, 0, back], on: `${name} ${count}` });
+      }
+      joint(`${name} last`);
+      add(one, "follow", { on: `${name} last` });
+    }
+  },
+  press: { query: (one) => one.send() },
+  set(rig, one) {
+    return () => {
+      rig.slide("query", one.cup.at);
+      one.heights.forEach(({ at }, i) => rig.slide(`balloon ${i}`, at));
+      for (const box of one.boxes) {
+        const { name, old, rest, last } = box;
+        for (const count of [1, 2]) {
+          const seen = old === count && rest.at > 0;
+          rig.show(`${name} ${count}`, seen);
+          if (seen)
+            rig.place(`${name} ${count}`, one.where(box, rest.at, [0, 0]));
+        }
+        rig.show(`${name} last`, last.at > 0);
+        const place = places[old] ?? [0, 0];
+        if (last.at > 0)
+          rig.place(`${name} last`, one.where(box, last.at, place));
+      }
+    };
+  },
+};

@@ -9,13 +9,15 @@ tags: [Databases, Architecture, Performance]
 import { Sources } from "~/pieces";
 import { RowsRead, Search } from "./database-indexing";
 
-InnoDB, the engine MySQL uses by default, keeps the rows of a table in [pages](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_page), sorted by [primary key](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_primary_key). In a table of people that is their ID, so finding ID 9 is quick. Finding Zoe is not. The rows aren't sorted by name, so MySQL has to read all of them. That is a [full table scan](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_full_table_scan).
+InnoDB, the engine MySQL uses by default, keeps the rows of a table in [pages](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_page), sorted by [primary key](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_primary_key). In a table of people that is their ID, so finding ID 29 is quick. Finding Zoe is not. The rows aren't sorted by name, so MySQL has to read all of them. That is a [full table scan](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_full_table_scan).
 
-A [secondary index](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html) on `name` is a smaller list, sorted by name, which holds each person's name and ID. MySQL finds Zoe in the index, gets ID 9, and looks up that ID in the table.
+A [secondary index](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html) on `name` is a smaller list, sorted by name, which holds each person's name and ID. MySQL finds Zoe in the index, gets ID 29, and looks up that ID in the table, which has the rest of her row.
+
+Both are [B-trees](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_b_tree). The page at the top says where the other pages start, so MySQL opens only the one it needs. Here, those top pages are already in memory, and everything else comes from the drive. A real page is [16 KB](https://dev.mysql.com/doc/refman/8.4/en/innodb-physical-structure.html) and holds many more rows than these three:
 
 <Search />
 
-Both are [B-trees](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_b_tree). The page at the top says where the other pages start, so MySQL opens only the one it needs. If a query asks for nothing but `name` and `id`, it can stop at the index, which is then called a [covering index](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_covering_index).
+This query also wants her city, so it has to open the table. One that asks for nothing but `name` and `id` can stop at the index, which is then called a [covering index](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_covering_index).
 
 Indexes aren't free. They take up space, and every insert has to add an entry to each of them.
 

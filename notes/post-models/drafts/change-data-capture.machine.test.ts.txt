@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  ceiling,
+  machine,
+  plan,
+  readers,
+  room,
+  scene,
+  type LadderMachine,
+} from "./change-data-capture.machine";
+
+const rest = (one: LadderMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(8);
+};
+const opened = () => {
+  const one = machine();
+  one.arrive();
+  rest(one);
+  return one;
+};
+/** What the signs say: read off how far they are turned in the picture. */
+const words = (one: LadderMachine) => {
+  const turned: Record<string, number> = {};
+  const rig = {
+    turn: (name: string, degrees: number) => void (turned[name] = degrees),
+    slide: () => {},
+    place: () => {},
+    show: () => {},
+  } as unknown as Parameters<typeof scene.set>[0];
+  scene.set(rig, one)();
+  return ["database", ...readers].map((name) =>
+    plan(Math.round(turned[name]! / 180)),
+  );
+};
+const says = (one: LadderMachine) => scene.says(one.now());
+
+describe("the ladder", () => {
+  it("opens with search behind, while the cache falls onto the newest change", () => {
+    const one = machine();
+    const sentence =
+      "The database says pro. Search is 3 changes behind and still says free.";
+    expect(words(one)).toEqual(["pro", "free", "pro"]);
+    expect(says(one)).toBe(sentence);
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({ search: 3, cache: 0, running: false });
+    expect(words(one)).toEqual(["pro", "free", "pro"]);
+    expect(says(one)).toBe(sentence);
+  });
+  it("turns search over once for each change that it missed", () => {
+    const one = opened();
+    const seen = [one.search.read];
+    one.run(true);
+    while (one.step(1 / 60))
+      if (one.search.read !== seen.at(-1)) seen.push(one.search.read);
+    expect(seen).toEqual([4, 5, 6, 7]);
+    expect(words(one)).toEqual(["pro", "pro", "pro"]);
+  });
+  it("shows the right word by luck when search misses an even number", () => {
+    const one = opened();
+    one.change();
+    rest(one);
+    expect(words(one)).toEqual(["free", "free", "free"]);
+    expect(says(one)).toBe(
+      "Search also says free, but only by luck. It is 4 changes behind.",
+    );
+  });
+  it("lets search go on before the list loses the change that it needs", () => {
+    const one = opened();
+    for (let behind = 4; behind < room; behind += 1) {
+      one.change();
+      rest(one);
+      expect(one.now()).toMatchObject({ search: behind, running: false });
+    }
+    one.change();
+    // It can't be stopped now.
+    one.run(false);
+    expect(one.now()).toMatchObject({ running: true, full: true });
+    rest(one);
+    expect(one.now()).toMatchObject({ search: 0, cache: 0, running: true });
+    expect(new Set(words(one)).size).toBe(1);
+  });
+  it("stays true whatever the reader does", () => {
+    const next = dice(5);
+    const one = machine();
+    // Here nobody stops search. The other crank has to be just as quick.
+    const free = machine();
+    free.run(true);
+    const now = () =>
+      readers.map((name) => ({
+        read: one[name].read,
+        ...one[name].where(one.crank.at),
+      }));
+    let before = now();
+    for (let i = 0; i < 400; i += 1) {
+      const what = next();
+      if (what < 0.5) for (const each of [one, free]) each.change();
+      else if (what < 0.9) one.run(!one.running);
+      for (let t = next() * 40; t > 0; t -= 1) {
+        for (const each of [one, free]) each.step(1 / 60);
+        expect(one.crank.at).toBe(free.crank.at);
+        const after = now();
+        after.forEach(({ read, turned, y }, n) => {
+          // Nobody reads a change that isn't written, skips one, or jumps.
+          if (turned > read * 180)
+            expect(one.crank.at - read).toBeGreaterThanOrEqual(1);
+          expect(read).toBeLessThanOrEqual(one.crank.at);
+          expect([0, 1]).toContain(read - before[n]!.read);
+          expect(Math.abs(turned - before[n]!.turned)).toBeLessThan(17);
+          expect(one.crank.at - read).toBeLessThan(room);
+          expect(y + 11).toBeLessThan(ceiling);
+        });
+        before = after;
+      }
+      if (i % 20) continue;
+      rest(one);
+      rest(free);
+      before = now();
+      // A sign that has read everything says the same as the database.
+      const [database, ...signs] = words(one);
+      readers.forEach((name, n) => {
+        const behind = one.now()[name];
+        expect(signs[n] === database).toBe(behind % 2 === 0);
+        if (name === "cache" || one.running) expect(behind).toBe(0);
+      });
+    }
+  });
+});

@@ -1,0 +1,660 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Player,
+  smooth,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A Ferris wheel. Its six cabins are the places where a provider can run requests,
+ * and each holds one peg. At the bottom they pass two gates: full price, then half
+ * price.
+ *
+ * Blue pegs are people who can't wait. One that asks stands up in its hole, and gets
+ * on at the next stop. Four orange pegs are your batch, 2,500 requests each. When a
+ * cabin reaches them, somebody has taken it, or nobody wanted it.
+ */
+export const crowds = ["nobody", "some", "everyone"] as const;
+export type Crowd = (typeof crowds)[number];
+
+/** Requests for each orange peg. */
+const each = 2500;
+
+export interface Hour {
+  /** Who asks at full price. */
+  crowd: Crowd;
+  /** Orange pegs that wait, and that are done. The others are riding. */
+  line: number;
+  answered: number;
+  /**
+   * What happened last: at the gate for half price your batch had to wait or got a
+   * place, a new batch came, or the reader chose another crowd.
+   */
+  news: "waits" | "runs" | "batch" | "crowd" | "";
+  /** How many cabins in a row were taken when they came to your gate. */
+  taken: number;
+  /** Whether it already has to turn once more after this. */
+  again: boolean;
+}
+
+const cabins = 6;
+/** From the axle to the pins that the cabins hang on. */
+const far = 62;
+/** From a pin down to where a peg stands. */
+const seat = 28;
+/** The height of the base. The lowest cabin passes just above it. */
+const floor = 11;
+const axle = floor + 1.8 + 2 + seat + far;
+/** All pegs and cabins are this far in front of the wheel. */
+const lane = 17;
+/** The place of a pin after some stops. At 0 it is at the first gate, and at 1 at the next. */
+const pin = (stop: number): Point => {
+  const angle = ((stop - 0.5) * 2 * Math.PI) / cabins;
+  return [far * Math.sin(angle), axle - far * Math.cos(angle)];
+};
+/** Both gates are as high as the cabins that stop at them. */
+const gate = pin(0)[1] - seat;
+const base = { radius: 60, z: 6 } as const;
+const tray = { radius: 46.5, deep: 3.4 } as const;
+/** From the middle to the near end of both steps, and to the first one in line. */
+const step = { near: 47, z: 17, deep: 39 } as const;
+const line = (spot: number): Vector => [73.5 + spot * 16.5, gate, lane];
+/** Where the blue pegs live, the ones nearest to the gate first. */
+const holes: readonly Point[] = [
+  [-73, 25.6],
+  [-80, 8.4],
+  [-93, 25.6],
+  [-100, 8.4],
+  [-113, 25.6],
+];
+/** How deep a peg is in its hole when it needs nothing, and when it asks. */
+const deep = { rest: 13.4, asks: 2.6 } as const;
+
+interface Place {
+  in: "cabin" | "line" | "tray" | "hole";
+  spot: number;
+}
+interface Peg {
+  /** Where it is, or where it is going. */
+  at: Place;
+  /** Where it was picked up, how it leaned there, and whether it was in a cabin. */
+  from: Vector;
+  leant: number;
+  rode: boolean;
+  /** How high it is carried, and how far around toward the reader. */
+  high: number;
+  aside: number;
+  /** Its part of the way from there: 1 is there. Below 0 it is still to begin. */
+  way: number;
+  seconds: number;
+}
+/** A blue peg. */
+interface Other extends Peg {
+  readonly hole: number;
+  asks: boolean;
+  /** 1 when it has stood up. */
+  up: Swing;
+}
+const peg = (at: Place): Peg => ({
+  at,
+  from: [0, 0, 0],
+  leant: 0,
+  rode: false,
+  high: 0,
+  aside: 0,
+  way: 1,
+  seconds: 1,
+});
+
+export class WheelMachine extends Machine<Hour> {
+  crowd: Crowd = "some";
+  /** How far the wheel has turned, in stops. */
+  readonly wheel = new Glide(0, { fast: 1.75, quick: 6 });
+  /** How each cabin swings, in degrees. */
+  readonly swings = Array.from(
+    { length: cabins },
+    () => new Swing(0, { stiff: 220, loose: 0.86 }),
+  );
+  /** In the order in which they ride. */
+  readonly batch: readonly Peg[];
+  /** The one that had an answer longest ago is the first. */
+  others: Other[];
+  #news: Hour["news"] = "waits";
+  #taken = 1;
+  /** Whether it was asked to go on while it was busy. */
+  #again = false;
+  #cranked = 0;
+  /** How often the wheel has stopped. */
+  #stops = 0;
+  readonly #player = new Player();
+
+  constructor() {
+    super();
+    // The page opens in the middle: every other cabin is taken by somebody who can't
+    // wait, and so is the one at your gate. Half of your batch is on its way.
+    const inCabin = (spot: number): Place => ({ in: "cabin", spot });
+    this.batch = [
+      peg(inCabin(4)),
+      peg(inCabin(2)),
+      peg({ in: "line", spot: 0 }),
+      peg({ in: "line", spot: 1 }),
+    ];
+    const other = (hole: number, cabin?: number): Other => ({
+      ...peg(cabin === undefined ? { in: "hole", spot: hole } : inCabin(cabin)),
+      hole,
+      asks: false,
+      up: new Swing(0, { stiff: 420, loose: 0.4, low: 0 }),
+    });
+    this.others = [other(0), other(3), other(2, 5), other(1, 3), other(4, 1)];
+  }
+
+  protected greet() {
+    this.go();
+  }
+  /** Turns the wheel by one cabin. When your batch is done, it brings a new one instead. */
+  go() {
+    if (this.#player.busy) this.#again = true;
+    else this.#player.play(this.#work(true));
+    this.begin();
+  }
+  /** The reader takes the handle and turns it, as far as so many degrees. */
+  crank(turned?: number) {
+    if (turned === undefined) this.#cranked = 0;
+    else if (turned > this.#cranked * 60 + 15) {
+      this.#cranked += 1;
+      this.go();
+    }
+  }
+  ask(crowd: Crowd) {
+    this.crowd = crowd;
+    this.#news = "crowd";
+    this.#ask();
+    if (!this.#player.busy) this.#player.play(this.#work(false));
+    this.begin();
+  }
+  /** Somebody touched a blue peg. */
+  touch(hole: number) {
+    const one = this.others.find((other) => other.hole === hole)!;
+    if (one.at.in === "cabin") this.go();
+    else this.ask(this.crowd === "everyone" ? "nobody" : "everyone");
+  }
+
+  #cabin(stop: number): Place {
+    const spot = (((stop - this.#stops) % cabins) + cabins) % cabins;
+    return { in: "cabin", spot };
+  }
+  /** Who is in the cabin at a stop, or on the way there. */
+  #rider<P extends Peg>(pegs: readonly P[], stop: number) {
+    const { spot } = this.#cabin(stop);
+    return pegs.find(({ at }) => at.in === "cabin" && at.spot === spot);
+  }
+  #count = (place: Place["in"]) =>
+    this.batch.filter(({ at }) => at.in === place).length;
+  #done = () => this.#count("tray") === this.batch.length;
+  /** Every peg is where it belongs, so the wheel may turn. */
+  #landed = () => [...this.batch, ...this.others].every((p) => p.way === 1);
+
+  /** Does what was asked of it, and then what was asked meanwhile. */
+  *#work(go: boolean): Script {
+    for (;;) {
+      const running = !this.#done();
+      if (go) yield* running ? this.#turn() : this.#renew();
+      // While the wheel stands still, somebody may have asked, or need nothing any more.
+      yield* this.#hurry();
+      if (this.#count("line") && this.#free()) {
+        this.#load();
+        yield this.#landed;
+      }
+      // The reader should see the end of a batch before the next one comes.
+      go = this.#again && !(running && this.#done());
+      this.#again = false;
+      if (!go) return;
+    }
+  }
+  *#turn(): Script {
+    this.#ask();
+    this.wheel.goal += 1;
+    yield () => this.wheel.still;
+    this.#stops += 1;
+    const [done, other] = [
+      this.#rider(this.batch, 0),
+      this.#rider(this.others, 0),
+    ];
+    const spot = this.#count("tray");
+    if (done) this.#carry(done, { in: "tray", spot }, { aside: 4 });
+    if (other) {
+      const front = holes[other.hole]![1] > lane;
+      const aside = front ? 17 : 0;
+      this.#carry(other, { in: "hole", spot: other.hole }, { aside });
+      this.others = [...this.others.filter((one) => one !== other), other];
+    }
+    this.#load();
+    // Whoever gets on next waits until this one is out of the way.
+    if (other) yield 0.4;
+    yield* this.#hurry();
+    yield this.#landed;
+  }
+  /** Four pegs come from the tray to the end of the line, the farthest one first. */
+  *#renew(): Script {
+    this.#news = "batch";
+    this.#taken = 0;
+    for (const one of this.batch) {
+      const { spot } = one.at;
+      const later = 0.13 * (this.batch.length - 1 - spot);
+      this.#carry(one, { in: "line", spot }, { high: 9, aside: 14, later });
+    }
+    yield this.#landed;
+    yield 0.2;
+  }
+
+  /** Who needs an answer now. When only some do, it is one for every other cabin. */
+  #ask() {
+    const home = this.others.filter(({ at, way }) => at.in === "hole" && way === 1); // prettier-ignore
+    const taken = this.#rider(this.others, 0);
+    const some = { nobody: 0, some: taken ? 0 : 1, everyone: home.length };
+    home.forEach((other, i) => {
+      other.asks = i < some[this.crowd];
+      other.up.goal = other.asks ? 1 : 0;
+    });
+  }
+  /** The gate for full price. The cabin there is empty, because its rider is done. */
+  *#hurry(): Script {
+    const next = this.others.find(({ asks }) => asks);
+    if (!next || this.#rider([...this.others, ...this.batch], 0)) return;
+    next.asks = false;
+    this.#carry(next, this.#cabin(0));
+    yield this.#landed;
+  }
+  /**
+   * Whether the cabin at the gate for half price is there for your batch: it is empty,
+   * and nobody who can't wait is left when one of them has got the cabin before it.
+   */
+  #free() {
+    if (this.#rider([...this.others, ...this.batch], 1)) return false;
+    const asking = this.others.filter(({ asks }) => asks).length;
+    return asking <= (this.#rider(this.others, 0) ? 0 : 1);
+  }
+  /** The gate for half price. The first in line gets on, or all of them wait. */
+  #load() {
+    const waiting = this.batch.filter(({ at }) => at.in === "line");
+    if (!waiting.length) this.#news = "";
+    else if (this.#free()) {
+      this.#news = "runs";
+      this.#taken = 0;
+      waiting.forEach((one, i) => {
+        if (!i) return this.#carry(one, this.#cabin(1));
+        const later = 0.1 + i * 0.07;
+        this.#carry(one, { in: "line", spot: i - 1 }, { later });
+      });
+    } else {
+      this.#news = "waits";
+      this.#taken = this.#rider(this.others, 1) ? this.#taken + 1 : 0;
+    }
+  }
+  /** Picks a peg up and brings it somewhere, as a hand would. */
+  #carry(one: Peg, at: Place, { high = 25, aside = 0, later = 0 } = {}) {
+    one.from = this.where(one);
+    one.leant = this.leans(one);
+    one.rode = one.at.in === "cabin";
+    one.high = high;
+    one.aside = aside;
+    one.at = at;
+    const to = this.#place(one);
+    const long = Math.hypot(to[0] - one.from[0], to[2] - one.from[2]);
+    one.seconds = 0.36 + long * 0.003;
+    one.way = -later / one.seconds;
+  }
+
+  protected read(): Hour {
+    return {
+      crowd: this.crowd,
+      line: this.#count("line"),
+      answered: this.batch.filter((p) => p.at.in === "tray" && p.way === 1)
+        .length,
+      news: this.#news,
+      taken: this.#taken,
+      again: this.#again,
+    };
+  }
+  protected move(seconds: number) {
+    const before = this.wheel.speed;
+    let moving = this.#player.step(seconds);
+    moving = this.wheel.step(seconds) || moving;
+    const around = (2 * Math.PI) / cabins;
+    const speed = this.wheel.speed * around;
+    const push = ((this.wheel.speed - before) / seconds) * around;
+    this.swings.forEach((swing, i) => {
+      // A cabin stays behind when its pin moves off to a side.
+      const angle = (i + this.wheel.at - 0.5) * around;
+      const aside = far * (push * Math.cos(angle) - speed ** 2 * Math.sin(angle)); // prettier-ignore
+      swing.goal = clamp((-aside / 9810) * (180 / Math.PI) * 1.3, -9, 9);
+      if (!speed && Math.abs(swing.at) < 0.08 && Math.abs(swing.speed) < 1.2)
+        swing.put(0);
+      moving = swing.step(seconds) || moving;
+    });
+    for (const one of [...this.batch, ...this.others]) {
+      if (one.way < 1) {
+        one.way = Math.min(1, one.way + seconds / one.seconds);
+        // It lands in its cabin, and pushes it a little.
+        if (one.way === 1 && one.at.in === "cabin")
+          this.swings[one.at.spot]!.speed += one.from[0] < 0 ? 26 : -26;
+        moving = true;
+      }
+    }
+    for (const { up } of this.others) moving = up.step(seconds) || moving;
+    return moving;
+  }
+
+  /** Where a peg stands when it is in its place. */
+  #place(one: Peg): Vector {
+    const { in: place, spot } = one.at;
+    if (place === "line") return line(spot);
+    if (place === "tray") {
+      const angle = ((spot - 1.5) * 24 * Math.PI) / 180;
+      return [
+        tray.radius * Math.sin(angle),
+        floor - tray.deep,
+        base.z + tray.radius * Math.cos(angle),
+      ];
+    }
+    if (place === "hole") {
+      const [x, z] = holes[spot]!;
+      const { up } = one as Other;
+      return [x, gate - mix(deep.rest, deep.asks, up.at), z];
+    }
+    const [x, y] = pin(spot + this.wheel.at);
+    const angle = (this.swings[spot]!.at * Math.PI) / 180;
+    return [x + seat * Math.sin(angle), y - seat * Math.cos(angle), lane];
+  }
+  /** Where a peg is now: also on its way up, over and down again. */
+  where(one: Peg): Vector {
+    const to = this.#place(one);
+    if (one.way === 1) return to;
+    const [way, { from }] = [Math.max(0, one.way), one];
+    // In line it only moves up.
+    const slides = one.at.in === "line" && from[1] === to[1];
+    const over = slides ? smooth(way) : smooth((way - 0.18) / 0.62);
+    const x = mix(from[0], to[0], over);
+    const z = mix(from[2], to[2], over) + one.aside * 4 * over * (1 - over);
+    if (slides) return [x, to[1], z];
+    const top = Math.max(from[1], to[1], gate) + one.high;
+    const y =
+      from[1] +
+      (top - from[1]) * smooth(way / 0.34) -
+      (top - to[1]) * smooth((way - 0.61) / 0.39);
+    // The hoop of a cabin leans back, so a peg gets in and out from the front.
+    const near = (one.rode ? 1 - over : 0) + (one.at.in === "cabin" ? over : 0);
+    return [x, y, z + 6 * near * smooth((y - gate - 4) / 14)];
+  }
+  /** Degrees. A peg leans with its cabin. */
+  leans(one: Peg) {
+    const swing = one.at.in === "cabin" ? this.swings[one.at.spot]!.at : 0;
+    if (one.way === 1) return swing;
+    return (
+      one.leant * (1 - smooth(one.way / 0.3)) +
+      swing * smooth((one.way - 0.6) / 0.4)
+    );
+  }
+}
+
+export const machine = () => new WheelMachine();
+
+const count = (pegs: number) => (pegs * each).toLocaleString("en-US");
+
+export const scene: ModelScene<WheelMachine> = {
+  label:
+    "A Ferris wheel with six cabins, each for one peg. They pass two gates: full price first, then half price. Blue pegs with a hat are people who can't wait, and they get on at the first gate. Four orange pegs are your batch of 10,000 requests, and they get the cabins that are left.",
+  says({ crowd, line, answered, news, taken }) {
+    const yours = line === 4 ? "all your" : `${count(line)} of your`;
+    if (news === "crowd")
+      return {
+        nobody: "Nobody else asks now, so a batch gets every free place.",
+        some: "Others ask now and then. They can't wait, so they go first.",
+        everyone: "Everyone asks at once. They can't wait, so they go first.",
+      }[crowd];
+    if (answered === 4)
+      return "All 10,000 requests are answered, for $20 instead of $40.";
+    if (news === "batch")
+      return "10,000 new requests are in line. The provider picks when each one runs.";
+    if (news === "waits" && taken > 1)
+      return `${taken} places in a row were taken. Your requests wait longer, for the same price.`;
+    if (news === "waits")
+      return crowd === "everyone"
+        ? `Everyone asks at once, so ${yours} requests wait. They still cost half.`
+        : `Somebody who can't wait took the next place, so ${yours} requests wait.`;
+    if (news === "runs")
+      return {
+        nobody:
+          "Nobody else asks, so your batch runs right away. It still costs half.",
+        some: "Nobody else wanted the next place, so 2,500 of your requests run there.",
+        everyone:
+          "One place was left over, so 2,500 of your requests run there.",
+      }[crowd];
+    return answered
+      ? `${count(answered)} of your requests are answered. The other ${count(4 - answered)} are running.`
+      : "All 10,000 requests are running, each one by itself.";
+  },
+  size: [644, 440],
+  view: { turn: -17, lean: 24, at: [4, 73, 10], across: 294 },
+  names: [
+    { text: "can't wait", at: [-110, gate + 31, 10] },
+    { text: "your batch", at: [113, gate + 31, lane] },
+  ],
+  build(bench) {
+    const { add, print, joint } = bench;
+
+    // The base, with a tray for the answered ones along its front.
+    const groove = (gap: number) =>
+      bench.sector(37 + gap, 56 - gap, -137 + gap, -43 - gap, 8);
+    const middle: Vector = [0, 0, base.z];
+    add(
+      bench.slab(bench.circle(base.radius), floor, {
+        round: 0.69,
+        holes: [groove(0)],
+      }),
+      "board",
+      { at: middle },
+    );
+    add(bench.slab(groove(0.3), floor - tray.deep, { round: 0 }), "well", {
+      at: middle,
+    });
+    print("answered", 6.4, {
+      at: [0, floor / 2, base.z + base.radius],
+      up: "z",
+      bend: base.radius,
+    });
+
+    // A step for each gate. The first one has a hole for every blue peg.
+    const [left, right] = [81, 87];
+    const [xLeft, xRight] = [-step.near - left / 2, step.near + right / 2];
+    add(
+      bench.slab(bench.rect(left, step.deep, 10), gate, {
+        round: 0.69,
+        holes: holes.map(([x, z]) =>
+          bench.circle(7.8, [x - xLeft, step.z - z]).filter((_, i) => i % 2),
+        ),
+      }),
+      "record",
+      { at: [xLeft, 0, step.z] },
+    );
+    add(
+      bench.slab(bench.rect(left - 6, step.deep - 3, 4), gate - deep.rest, {
+        round: 0,
+      }),
+      "well",
+      { at: [xLeft, 0, step.z] },
+    );
+    add(
+      bench.slab(bench.rect(right, step.deep, 10), gate, { round: 0.69 }),
+      "record",
+      { at: [xRight, 0, step.z] },
+    );
+    const front = step.z + step.deep / 2;
+    print("full price", 7.8, { at: [xLeft, gate / 2 - 0.4, front], up: "z" });
+    print("half price", 7.8, { at: [xRight, gate / 2 - 0.4, front], up: "z" });
+
+    // The stand, in the shape of an A.
+    const legs: Point[] = [
+      [-53, floor],
+      [-40, floor],
+      [-27.3, 42],
+      [27.3, 42],
+      [40, floor],
+      [53, floor],
+      [9, axle + 11],
+      [-9, axle + 11],
+    ];
+    const gap: Point[] = [
+      [-22.7, 53],
+      [22.7, 53],
+      [7, axle - 14],
+      [-7, axle - 14],
+    ];
+    add(
+      bench.slab(bench.polygon(legs, 4.5), 9, {
+        holes: [bench.polygon(gap, 4)],
+        round: 0.69,
+      }),
+      "board",
+      { at: [0, 0, -19], up: "z" },
+    );
+    add(bench.rod(5, 12, 0), "pin", { at: [0, axle, -18], up: "z" });
+
+    // The wheel, with a handle.
+    joint("wheel", { at: [0, axle, 0], axis: "z" });
+    const wheel = { up: "z", on: "wheel" } as const;
+    add(bench.ring(far + 4.5, far - 4.5, 7, 0.65), "record", {
+      at: [0, axle, -4],
+      ...wheel,
+    });
+    for (const angle of [30, 90, 150]) {
+      const [x, y] = [
+        Math.sin((angle * Math.PI) / 180),
+        Math.cos((angle * Math.PI) / 180),
+      ];
+      const long = far - 3;
+      add(bench.rod(2.4, 2 * long, 0), "record", {
+        at: [-x * long, axle - y * long, -0.5],
+        up: [x, y, 0],
+        on: "wheel",
+      });
+    }
+    const hub: Point[] = [
+      [13, 0],
+      [13, 10],
+      [12, 11],
+      [0, 11],
+    ];
+    add(bench.turned(hub), "record", { at: [0, axle, -6], ...wheel });
+    bench.crank("crank", { at: [0, axle, 5], arm: 24, on: "wheel" });
+    add(bench.rod(6.5, 6, 0.69), "machine", {
+      at: [0, axle, 5],
+      up: "z",
+      on: "crank",
+    });
+
+    // A cabin is a cup on a hoop. It leans back to its pin, so a peg can get in from
+    // above.
+    const back = 7;
+    const bolt: Point[] = [
+      [1.8, 0],
+      [1.8, back + 0.8],
+      [3, back + 0.8],
+      [3, back + 1.7],
+      [2.4, back + 2.2],
+    ];
+    const cup: Point[] = [
+      [8.4, 0],
+      [9.2, 0.8],
+      [10.6, 8.6],
+      [9.4, 8.6],
+      [8.2, 2],
+      [0, 2],
+    ];
+    for (let i = 0; i < cabins; i += 1) {
+      const [x, y] = pin(i);
+      const [name, low] = [`cabin${i}`, y - seat + 5.4];
+      add(bench.turned(bolt), "pin", { at: [x, y, 1], ...wheel });
+      joint(name, { at: [x, y, lane], axis: "z", on: "wheel" });
+      add(bench.turned(cup), "record", {
+        at: [x, y - seat - 2, lane],
+        on: name,
+      });
+      const hoop = Array.from({ length: 15 }, (_, k): Vector => {
+        const angle = (k / 14) * Math.PI;
+        const [c, s] = [Math.cos(angle), Math.sin(angle)];
+        const up = s ** 0.85;
+        return [
+          x + 10 * Math.sign(c) * Math.abs(c) ** 0.75,
+          mix(low, y + 2.6, up),
+          mix(lane, back + 0.6, up),
+        ];
+      });
+      add(bench.tube(hoop, 0.95), "record", { on: name });
+    }
+
+    // Everybody has the same body. Those who can't wait came with their hat on.
+    const body: Point[] = [
+      [7.3, 0],
+      [7.1, 8.6],
+      [5.9, 12.4],
+      [3.7, 14.1],
+    ];
+    const head = (...angles: number[]) =>
+      angles.map((angle): Point => {
+        const turn = (angle * Math.PI) / 180;
+        return [5.8 * Math.cos(turn), 18.4 + 5.8 * Math.sin(turn)];
+      });
+    const hat: Point[] = [
+      [7.2, 19.9],
+      [7.2, 20.7],
+      [4.8, 21],
+      [4.5, 23.3],
+      [3, 24.5],
+      [0, 24.8],
+    ];
+    const plain = [...body, ...head(-31, -10, 10, 30, 50, 70, 90)];
+    const hatted = [...body, ...head(-31, -8, 15), ...hat];
+    for (const [name, paint, side, many] of [
+      ["batch", "follow", plain, 4],
+      ["other", "second", hatted, holes.length],
+    ] as const)
+      for (let i = 0; i < many; i += 1) {
+        joint(`${name}${i}`, { axis: "z" });
+        add(bench.turned(side), paint, { on: `${name}${i}` });
+      }
+  },
+  press: {
+    // The cabins and the handle are on the wheel.
+    wheel: (one) => one.go(),
+    crank: (one) => one.go(),
+    ...Object.fromEntries(
+      holes.map((_, i) => [`other${i}`, (one: WheelMachine) => one.touch(i)]),
+    ),
+    ...Object.fromEntries(
+      [0, 1, 2, 3].map((i) => [`batch${i}`, (one: WheelMachine) => one.go()]),
+    ),
+  },
+  twist: { crank: (one, turned) => one.crank(turned) },
+  set(rig, one) {
+    const put = (name: string, peg: Peg) => {
+      rig.place(name, one.where(peg));
+      rig.turn(name, one.leans(peg));
+    };
+    return () => {
+      const angle = (one.wheel.at * 360) / cabins;
+      rig.turn("wheel", angle);
+      rig.turn("crank", -60);
+      one.swings.forEach(({ at }, i) => rig.turn(`cabin${i}`, at - angle));
+      one.batch.forEach((peg, i) => put(`batch${i}`, peg));
+      for (const other of one.others) put(`other${other.hole}`, other);
+    };
+  },
+};

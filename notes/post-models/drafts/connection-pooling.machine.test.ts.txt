@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  holes,
+  kinds,
+  machine,
+  scene,
+  touches,
+  type Peg,
+  type PoolMachine,
+} from "./connection-pooling.machine";
+
+/** Lets it come to rest, which must not take long. */
+const rest = (one: PoolMachine, look = () => {}) => {
+  for (let i = 0; one.step(1 / 60); i += 1) {
+    expect(i).toBeLessThan(1200);
+    look();
+  }
+};
+const round = (one: PoolMachine) => {
+  one.work();
+  rest(one);
+};
+const inHole = (peg: Peg) => peg.state === "hops" || peg.state === "held";
+const holders = (one: PoolMachine) => one.pegs.filter(inHole);
+
+describe("the pool", () => {
+  it("opens with every connection held, and a round of work frees none", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ slow: 4, waiting: 3, stuck: false });
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({
+      slow: 4,
+      waiting: 3,
+      through: 0,
+      stuck: true,
+      working: false,
+    });
+  });
+  it("gives the first connection that comes back to the next in line", () => {
+    const one = machine();
+    round(one);
+    const line = one.pegs
+      .filter((peg) => peg.state === "line")
+      .sort((a, b) => a.x.at - b.x.at);
+    const served = new Set<Peg>();
+    one.work();
+    rest(one, () => {
+      for (const peg of holders(one)) {
+        if (peg.kind === "slow") continue;
+        expect(peg.hole).toBe(0);
+        served.add(peg);
+      }
+    });
+    expect([...served].map(({ name }) => name)).toEqual(
+      line.map(({ name }) => name),
+    );
+    expect(one.now()).toMatchObject({ slow: 3, done: 1, through: 3 });
+  });
+  it("keeps a slow query on its connection for six rounds, and a lookup for one", () => {
+    const one = machine();
+    for (let i = 0; i < 3; i += 1) {
+      // A press while the CPU works is one more round.
+      one.work();
+      round(one);
+    }
+    expect(one.now().slow).toBe(0);
+    one.add();
+    rest(one);
+    for (let i = 0; i < 6; i += 1) {
+      expect(one.now().slow).toBe(1);
+      round(one);
+      expect(one.now()).toMatchObject({ waiting: 0, through: 3 });
+    }
+    expect(one.now().slow).toBe(0);
+  });
+  it("lets no lookup in while slow queries hold every connection, whatever the reader does", () => {
+    for (const seed of [1, 2, 3]) {
+      const next = dice(seed);
+      const one = machine();
+      const before = new Map(one.pegs.map((peg) => [peg, peg.state]));
+      for (let i = 0; i < 300; i += 1) {
+        if (next() < 0.6) one.work();
+        else one.add();
+        for (let left = next() * 1.5; left > 0; left -= 1 / 60) {
+          one.step(1 / 60);
+          const now = one.now();
+          const taken = holders(one);
+          // One query at a time on each connection.
+          expect(new Set(taken.map((peg) => peg.hole)).size).toBe(taken.length);
+          const slow = taken.filter((peg) => peg.kind === "slow");
+          expect(now.slow).toBe(slow.length);
+          if (now.slow === holes.length) expect(now.waiting).toBe(3);
+          // It says that each of them got CPU time.
+          if (now.stuck)
+            for (const peg of slow) expect(peg.blows).toBeGreaterThan(0);
+          for (const peg of one.pegs) {
+            // It gives its connection back only when it is done.
+            if (before.get(peg) === "held" && peg.state !== "held")
+              expect(peg.blows).toBe(kinds[peg.kind].blows);
+            before.set(peg, peg.state);
+          }
+          const says = scene.says(now);
+          expect(says).toMatch(/^[A-Z0-9].*\.$/);
+          expect(says.length).toBeLessThanOrEqual(80);
+        }
+      }
+      rest(one);
+      expect(one.now().working).toBe(false);
+    }
+  });
+  it("lifts the mallet over every peg that it passes", () => {
+    const next = dice(9);
+    const one = machine();
+    for (let i = 0; i < 6000; i += 1) {
+      const what = next();
+      if (what < 0.02) one.work();
+      else if (what < 0.03) one.add();
+      one.step(1 / 60);
+      for (const peg of holders(one)) {
+        const beside = Math.abs(holes[peg.hole]! - one.along.at);
+        if (peg.state === "held" && beside < 25)
+          expect(one.arm.at).toBeGreaterThan(touches(peg.top) - 0.01);
+      }
+    }
+  });
+});

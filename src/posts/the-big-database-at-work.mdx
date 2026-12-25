@@ -7,13 +7,7 @@ tags: [Databases, MySQL, Performance]
 ---
 
 import { Sources } from "~/pieces";
-import {
-  ActiveData,
-  Depth,
-  Hardware,
-  HitRate,
-  Regions,
-} from "./the-big-database-at-work";
+import { Depth, HitRate, Regions } from "./the-big-database-at-work";
 
 At work, we run a [multi-primary](https://en.wikipedia.org/wiki/Multi-master_replication) MySQL system with roughly 20 billion rows across six tables and 14.8 TiB of stored data. The system spans three regions, each with one primary and two local replicas, with replication pipelines connecting the system.
 
@@ -21,17 +15,13 @@ The tables aren't partitioned, and the system isn't sharded. Yet, our queries ar
 
 <Regions />
 
-Each instance has 32 cores and about 238 GiB of RAM. InnoDB's [buffer pool](https://dev.mysql.com/doc/refman/9.7/en/innodb-buffer-pool.html) is a RAM cache for data and index pages. Ours is 100 GiB: less than 1% of the stored dataset. The disk is about 75% full, with roughly 6.1 TiB free.
-
-<Hardware />
+Each instance has 32 cores, which are about 5% busy on average, and about 238 GiB of RAM. InnoDB's [buffer pool](https://dev.mysql.com/doc/refman/9.7/en/innodb-buffer-pool.html) is a RAM cache for data and index pages. Ours is 100 GiB: less than 1% of the stored dataset. The disk is about 75% full, with roughly 6.1 TiB free.
 
 ## The active data fits in memory
 
 Most rows stop changing after about two weeks. Of the rows changed in the last week, 99.96% were created in the last 12 days. Older rows remain available, but this workload rarely reads or updates them.
 
 Two weeks of recent rows, together with the upper levels of every index, are estimated to occupy about 33–56 GiB. These are the routing pages that point lookups repeatedly visit, plus the recent row and index pages those lookups reach. This dataset fits comfortably in memory _without_ pushing the limits of the 100 GiB buffer pool. The remaining 14+ TiB of data sits dormant on disk.
-
-<ActiveData />
 
 Our primary-key IDs increase over time, so recent rows tend to occupy nearby pages in InnoDB's [clustered index](https://dev.mysql.com/doc/refman/9.7/en/innodb-index-types.html), which stores rows in primary-key order. Repeated reads keep the useful pages hot while most older history stays on disk.
 

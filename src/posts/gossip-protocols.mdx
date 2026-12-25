@@ -9,16 +9,19 @@ tags: [Distributed Systems]
 
 import { Sources } from "~/pieces";
 import { databaseInternals } from "~/lib/database-internals";
-import { Rounds } from "./gossip-protocols";
+import { Gossip } from "./gossip-protocols";
 
 A [gossip protocol](https://en.wikipedia.org/wiki/Gossip_protocol#:~:text=A%20gossip%20protocol%20or%20epidemic%20protocol%20is%20a%20procedure%20or%20process%20of%20computer%20peer%2Dto%2Dpeer%20communication%20that%20is%20based%20on%20the%20way%20epidemics%20spread.) spreads
-information through repeated exchanges between peers. A node chooses another
-node, shares what it knows, and the recipient can pass that information along.
-It's similar to [how disease spreads during an epidemic](https://en.wikipedia.org/wiki/Epidemic#:~:text=rapid%20spread%20of%20disease%20to%20a%20large%20number%20of%20hosts%20in%20a%20given%20population%20within%20a%20short%20period%20of%20time).
+information through repeated exchanges between peers. A machine picks another at
+random, the two share what they know, and both can pass it on. It's similar to [how disease spreads during an epidemic](https://en.wikipedia.org/wiki/Epidemic#:~:text=rapid%20spread%20of%20disease%20to%20a%20large%20number%20of%20hosts%20in%20a%20given%20population%20within%20a%20short%20period%20of%20time).
 
-<Rounds />
+In [Cassandra](https://cassandra.apache.org/doc/stable/cassandra/architecture/overview.html), nodes gossip once a second about [membership, heartbeats, and other cluster metadata](https://cassandra.apache.org/doc/stable/cassandra/architecture/dynamo.html#gossip). A new node can introduce itself to a seed node, which will gossip to its peers, introducing them to the new node.
 
-In [Cassandra](https://cassandra.apache.org/doc/stable/cassandra/architecture/overview.html), nodes gossip about [membership, heartbeats, and other cluster metadata](https://cassandra.apache.org/doc/stable/cassandra/architecture/dynamo.html#gossip). A new node can introduce itself to a seed node, which will gossip to its peers, introducing them to the new node.
+Below is a simulated run. 10.0.0.8 joins seven Cassandra 5 nodes, and its seed is 10.0.0.1. A line turns orange once `nodetool gossipinfo` on that node lists `/10.0.0.8`.
+
+<Gossip />
+
+In the same simulation, twice as many nodes need less than one more second. After the first exchange, any one of them can crash, and the rest still hear the news.
 
 In the code, [`GossipTask.run`](https://github.com/apache/cassandra/blob/81b458017d8aef6e7dcd91d3f31d651bdad1aaa8/src/java/org/apache/cassandra/gms/Gossiper.java#L337-L385)
 starts a gossip exchange, and

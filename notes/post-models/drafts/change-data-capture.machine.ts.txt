@@ -1,0 +1,505 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  Path,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * An old wooden toy: signs that tumble down a ladder. The drum at its foot is the
+ * database. One turn of the crank turns the sign of the database over and pushes out
+ * the next rung, never one without the other. So every rung is one change to a plan,
+ * and the newest one is at the bottom.
+ *
+ * Search and the cache are signs too, with "free" on one side and "pro" on the other.
+ * A sign has an open slot at both ends. It swings around a rung, and its other end
+ * falls onto the next one. It can't skip a rung, and each one turns it over once.
+ * Nothing else ever changes its word.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const readers = ["search", "cache"] as const;
+export type Plan = "free" | "pro";
+/** A person starts at free, and every change turns that around. */
+export const plan = (changes: number): Plan => (changes % 2 ? "pro" : "free");
+
+/** From one rung to the next, and the radius of a rung. */
+const gap = 20;
+const rung = 2.4;
+/** Two plates, with a slot between them at the top and at the bottom. */
+const sign = { wide: 68, thick: 9.4, plate: 2.1, slot: 6.4, loose: 1.4 };
+/** So long that it just passes the next rung, and then falls onto it. */
+const long = gap - 2 * rung + sign.slot - sign.loose;
+/** From the rung it swings around to its middle. */
+const near = rung + long / 2 - sign.slot;
+
+const drum = { radius: 26, up: 23, half: 132 };
+/**
+ * The top of the drum. A sign that has swung around the newest rung stands on it
+ * before it can fall off that rung. So no sign can be ahead of the database.
+ */
+const lid = 48.8;
+/** How high a rung is. The newest is at 1, and the next one waits in the drum at 0. */
+const height = (place: number) => lid - rung - sign.loose + place * gap;
+/** How many changes the list keeps. Older ones are gone, in the hood. */
+export const room = 6;
+const hood = { radius: 10.4, up: height(room + 1) - 1.3 };
+/** No sign fits into the hood. */
+export const ceiling = hood.up - hood.radius;
+const lanes = { search: -52, cache: 52 } as const;
+const post = 93;
+/** Rungs that go around and around, and take turns. An even number keeps their colors. */
+const rungs = 8;
+
+/** How a sign falls over: slower than in life, so that the eye can follow. */
+const tumble = {
+  pull: 3600,
+  starts: 45,
+  goesOn: 215,
+  falls: 1100,
+  knocks: 130,
+};
+/**
+ * The wire that holds search. It turns around its foot, beside the left post, and
+ * `far` is its reach. Search can fall past it when it is less closed than `clear`.
+ */
+const wire = { x: -post - 3.6, z: 9, far: 15.2, radius: 1.7, clear: 0.36 };
+
+const RADIANS = Math.PI / 180;
+const sin = (angle: number) => Math.sin(angle * RADIANS);
+const cos = (angle: number) => Math.cos(angle * RADIANS);
+const angle = (sine: number) => Math.asin(sine) / RADIANS;
+
+/** A copy of the plan that follows the list. */
+class Reader {
+  /** How far it has turned over the next rung. At 180, it has read that change. */
+  tip = 0;
+  speed = 0;
+  /** How high its middle is while it is upright, and how fast it falls. */
+  up: number;
+  #fall = 0;
+  /** It knocks against the drum when it gets there. */
+  readonly rock = new Swing(0, { stiff: 260, loose: 0.72, high: 0 });
+
+  /** `read` is how many changes it has read: the rungs it has turned over. */
+  constructor(
+    public read: number,
+    written: number,
+  ) {
+    this.up = this.#floor(written);
+  }
+  /** Where it stands: on the next rung, or on the drum if that isn't out. */
+  #floor(written: number) {
+    return Math.max(height(written - this.read) + near, lid + long / 2);
+  }
+  /** `most` is as far as it can tip over before the wire stops it. */
+  step(seconds: number, written: number, most: number) {
+    const before = this.tip;
+    const moving = this.rock.step(seconds);
+    if (!this.tip) {
+      const floor = this.#floor(written);
+      this.#fall += tumble.falls * seconds;
+      this.up = Math.max(floor, this.up - this.#fall * seconds);
+      if (this.up > floor) return true;
+      this.#fall = 0;
+      if (written - this.read < 1) return moving;
+      this.speed = Math.max(this.speed, tumble.starts);
+    }
+    // It stands on its rung like a pencil on its tip.
+    this.speed += tumble.pull * sin(this.tip) * seconds;
+    this.tip += this.speed * seconds;
+    if (this.tip >= most) {
+      this.tip = most;
+      this.speed = 0;
+      return moving || before !== most;
+    }
+    if (this.tip < 180) return true;
+    // The other end is over the next rung now, or on the drum.
+    this.up = height(written - this.read) - near;
+    this.read += 1;
+    this.tip = 0;
+    this.speed = tumble.goesOn;
+    if (written - this.read < 1) {
+      this.speed = 0;
+      this.rock.speed = -tumble.knocks;
+    }
+    return true;
+  }
+  /** Its middle, and how far it has turned over in all. */
+  where(written: number) {
+    const { tip, read, up } = this;
+    if (tip)
+      return {
+        y: height(written - read) + near * cos(tip),
+        z: near * sin(tip),
+        turned: read * 180 + tip,
+      };
+    // It hangs on the last rung that it has read.
+    const rock = this.rock.at;
+    return {
+      y: up + near * (1 - cos(rock)),
+      z: -near * sin(rock),
+      turned: read * 180 + rock,
+    };
+  }
+}
+
+export interface Reading {
+  /** What the database says. */
+  plan: Plan;
+  /** How many changes each reader still has to read. */
+  search: number;
+  cache: number;
+  running: boolean;
+  /** Whether search reads what it missed, and whether the list made it do so. */
+  catching: boolean;
+  full: boolean;
+}
+
+export class LadderMachine extends Machine<Reading> {
+  /** How often the crank has gone around: the changes that the database has made. */
+  readonly crank = new Glide(7, { fast: 1.4, quick: 5 });
+  readonly search = new Reader(4, 7);
+  readonly cache = new Reader(6, 7);
+  /** At 1, the wire is in front of search. */
+  readonly wire = new Glide(1, { fast: 4.5 });
+  running = false;
+  #catching = false;
+  #full = false;
+  /** The page opens in the middle of a fall. Seconds until that goes on. */
+  #pause = Infinity;
+
+  constructor() {
+    super();
+    this.search.tip = this.#most();
+    this.cache.tip = 122;
+  }
+
+  /** The cache lands on the newest change. Search stays where it was stopped. */
+  protected greet() {
+    this.#starts(0.5);
+  }
+  /** With less movement, the page shows where that fall ends. */
+  override settle() {
+    this.#pause = 0;
+    super.settle();
+  }
+  #starts(pause = 0) {
+    this.#pause = pause;
+    this.begin();
+  }
+
+  /** The crank goes around once more. It never waits for a reader. */
+  change() {
+    if (this.crank.goal - this.crank.at < 3) this.crank.goal += 1;
+    if (!this.#catching) this.#full = false;
+    if (this.running) this.#starts();
+    else this.run(false);
+  }
+  /** Search can't stop when the list is about to lose the change that it needs next. */
+  run(running: boolean) {
+    const behind = this.crank.goal - this.search.read;
+    this.running = running || behind >= room;
+    this.#full = this.running && !running;
+    this.#catching = this.running && behind > 0;
+    this.#starts();
+  }
+
+  /** How far the wire lets search tip over. */
+  #most() {
+    if (this.wire.at < wire.clear) return Infinity;
+    const out = wire.z - wire.radius - sign.thick / 2;
+    const reach = out + wire.far * sin(90 * (1 - this.wire.at));
+    return angle(reach / (near + long / 2));
+  }
+
+  protected read(): Reading {
+    const written = Math.round(this.crank.at);
+    return {
+      plan: plan(written),
+      search: written - this.search.read,
+      cache: written - this.cache.read,
+      running: this.running,
+      catching: this.#catching,
+      full: this.#full,
+    };
+  }
+
+  protected move(seconds: number) {
+    if (this.#pause > 0) {
+      this.#pause -= seconds;
+      return this.#pause < Infinity;
+    }
+    let moving = this.crank.step(seconds);
+    const written = this.crank.at;
+
+    // The wire can't close while search is in its way.
+    const { tip, rock } = this.search;
+    const away = tip < 25 && tip <= this.#most() && rock.at > -2;
+    this.wire.goal = this.running ? 0 : away ? 1 : wire.clear - 0.02;
+    moving = this.wire.step(seconds) || moving;
+    moving = this.search.step(seconds, written, this.#most()) || moving;
+    moving = this.cache.step(seconds, written, Infinity) || moving;
+    if (readers.every((name) => this[name].read === this.crank.goal))
+      this.#catching = false;
+    return moving;
+  }
+}
+
+export const machine = () => new LadderMachine();
+
+const many = (changes: number) =>
+  changes === 1 ? "1 change" : `${changes} changes`;
+
+export const scene: ModelScene<LadderMachine> = {
+  label:
+    "A white drum on its side, which is the database, with a crank and a sign that says free or pro. A ladder comes out of its top, and each rung is one change to the plan. Two more signs, for search and the cache, tumble down the ladder and turn over at every rung. A wire can hold search, and then the ladder carries it up.",
+  says({ plan: now, search, cache, running, catching, full }) {
+    const old: Plan = now === "pro" ? "free" : "pro";
+    if (!running) {
+      if (!search)
+        return "Search has stopped. So far, it has read every change.";
+      return search % 2
+        ? `The database says ${now}. Search is ${many(search)} behind and still says ${old}.`
+        : `Search also says ${now}, but only by luck. It is ${many(search)} behind.`;
+    }
+    if (full)
+      return catching
+        ? `The list keeps only ${room} changes, so search has to go on now.`
+        : `The list keeps only ${room} changes, so search had to go on. All three say ${now}.`;
+    if (catching)
+      return "Search is catching up. Each change that it missed turns it over once.";
+    if (search || cache)
+      return "The database wrote the change down. Search and the cache read it there.";
+    return `Search and the cache have read every change. All three say ${now}.`;
+  },
+  size: [644, 440],
+  view: { turn: 14, lean: 18, at: [8, 94, 0], across: 325 },
+  names: [],
+  build(bench) {
+    const { add, print, joint, arc, slab, rect } = bench;
+    const { radius: r, up } = drum;
+    /** What lies along the rungs. You see its outline from its end: [front, up]. */
+    const lying = (
+      outline: readonly Point[],
+      from: number,
+      to: number,
+      round = 0,
+      paint: "board" | "well" = "board",
+    ) =>
+      add(slab(outline, Math.abs(to - from), { round }), paint, {
+        at: [Math.max(from, to), 0, 0],
+        up: "-x",
+      });
+
+    // ---- the drum. It stands on a flat side, and its ends are wider.
+    const foot = (radius: number) => -angle(up / radius);
+    const disc = (radius: number) =>
+      arc(radius, foot(radius), 180 - foot(radius), [0, up]);
+    for (const side of [-1, 1]) {
+      lying(disc(r + 2.5), side * drum.half, side * (drum.half - 10), 2.4);
+      lying(disc(r), side * (drum.half - 5), side * (post + 4));
+    }
+
+    // Between the posts it has a slot at the top, where the rungs come out.
+    const slit = { half: 3, deep: 14 };
+    const beside = angle(slit.half / r);
+    const around = (from: number): Point[] => [
+      ...arc(r, from, 90 - beside, [0, up]),
+      [slit.half, up + r - slit.deep],
+      [-slit.half, up + r - slit.deep],
+      ...arc(r, 90 + beside, 180 - foot(r), [0, up]),
+    ];
+    const half = sign.wide / 2 + 3;
+    for (const side of [-1, 1]) {
+      lying(around(foot(r)), side * (post + 8), side * half, 0.6);
+      const wall = rect(0.4, 12, 0, [side * (slit.half - 0.2), lid - 6.3]);
+      lying(wall, -post, post, 0, "well");
+    }
+
+    // And in the middle it has a window for its own sign.
+    const own = { up: 20.5, z: 18.2 };
+    const [low, high, back] = [own.up - 11.6, own.up + 11.6, 5.8];
+    const surface = (y: number) => angle((y - up) / r);
+    lying(
+      [
+        ...arc(r, foot(r), surface(low), [0, up]),
+        [back, low],
+        [back, high],
+        ...around(surface(high)),
+      ],
+      -half - 3,
+      half + 3,
+    );
+    const lining: Point[] = [
+      [back, low],
+      ...arc(r - 0.6, surface(low), surface(high), [0, up]),
+      [back, high],
+    ];
+    for (const side of [-1, 1])
+      lying(lining, side * half, side * (half - 0.3), 0, "well");
+    for (const wall of [
+      rect(0.3, high - low, 0, [back + 0.15, own.up]),
+      rect(15, 0.3, 0, [back + 7.5, low + 0.15]),
+      rect(17, 0.3, 0, [back + 8.5, high - 0.15]),
+    ])
+      lying(wall, -half, half, 0, "well");
+    print("database", 10.8, {
+      at: [-79.5, up + r * sin(4), r * cos(4)],
+      up: [0, sin(4), cos(4)],
+      roll: r,
+    });
+
+    // ---- the posts, each with a groove for the rungs, and the hood
+    for (const side of [-1, 1]) {
+      const groove = angle(2.9 / 6);
+      const outline: Point[] = [
+        ...arc(6, groove, 360 - groove),
+        [0.6, -2.9],
+        [0.6, 2.9],
+      ];
+      add(
+        slab(bench.rotated(outline, side < 0 ? 0 : 180), hood.up - lid, {
+          round: 0.3,
+        }),
+        "board",
+        { at: [side * post, lid - 3, 0] },
+      );
+    }
+    const pole = (radius: number) => bench.circle(radius, [0, hood.up]);
+    for (const side of [-1, 1]) {
+      lying(
+        pole(hood.radius + 1.6),
+        side * (post + 11),
+        side * (post + 5),
+        1.6,
+      );
+      lying(pole(hood.radius), side * (post + 6), side * (post - 0.6));
+    }
+    lying(
+      [
+        ...arc(hood.radius, -70, 250, [0, hood.up]),
+        [-3.2, hood.up + 5],
+        [3.2, hood.up + 5],
+      ],
+      -post - 1,
+      post + 1,
+    );
+    for (const name of readers)
+      print(name, 9.8, {
+        at: [
+          lanes[name],
+          hood.up + hood.radius * sin(12),
+          hood.radius * cos(12),
+        ],
+        up: [0, sin(12), cos(12)],
+        roll: hood.radius,
+      });
+
+    // ---- the rungs: orange for a change to pro, and gray for one to free
+    for (let i = 0; i < rungs; i += 1) {
+      joint(`rung${i}`, { at: [0, lid, 0], axis: "y" });
+      add(
+        bench.rod(rung, 2 * post - 2, 0.6),
+        plan(i) === "pro" ? "follow" : "well",
+        { at: [1 - post, lid, 0], up: "x", on: `rung${i}` },
+      );
+    }
+
+    // ---- the signs
+    const token = (name: string, [x, y, z]: Vector) => {
+      joint(name, { at: [x, y, z], axis: "x" });
+      const { thick, plate, wide, slot } = sign;
+      const face = slab(rect(wide, long, 9), plate, { round: 0.7 });
+      const inner = rect(wide - 6, long - 2 * slot, 3);
+      const core = slab(inner, thick - 2 * plate, { round: 0.1 });
+      const front = z + thick / 2;
+      const behind = z - thick / 2;
+      add(face, "record", { at: [x, y, front - plate], up: "z", on: name });
+      add(core, "record", { at: [x, y, behind + plate], up: "z", on: name });
+      add(face, "follow", { at: [x, y, behind], up: "z", on: name });
+      print("free", 13.6, { at: [x, y + 0.1, front], up: "z", on: name });
+      // It is upright when the sign has turned over.
+      print("pro", 13.6, {
+        at: [x, y - 1.8, behind],
+        up: "-z",
+        spin: 180,
+        on: name,
+      });
+    };
+    token("database", [0, own.up, own.z]);
+    add(bench.rod(1.8, 2 * half, 0), "pin", {
+      at: [-half, own.up, own.z],
+      up: "x",
+      on: "database",
+    });
+    for (const name of readers) token(name, [lanes[name], 100, 0]);
+
+    // ---- the wire that holds search, with a lever at its foot
+    const { x, z } = wire;
+    add(bench.rod(5, 8), "pin", { at: [x, lid - 6, z] });
+    const hub = lid + 5.6;
+    bench.lever("stop", {
+      at: [x, hub, z],
+      axis: "y",
+      long: 22,
+      lean: 180,
+      thick: 2.2,
+    });
+    const bent = new Path(
+      [
+        [x, hub, z],
+        [x, hub + 7.4, z],
+        [x + wire.far, hub + 7.4, z],
+        [x + wire.far, hood.up - 20.4, z],
+        [x, hood.up - 20.4, z],
+        [x, hood.up - 7.4, z],
+      ],
+      4,
+    );
+    add(bench.tube(bent.points, wire.radius), "pin", { on: "stop" });
+    // Its other end turns in an arm, which begins beside the groove of the post.
+    const reach = Math.hypot(z, x + post);
+    const way = Math.atan2(-z, x + post) / RADIANS;
+    const arm = rect(reach, 7.4, 3.6, [reach / 2 + 3.7, 0]);
+    add(slab(bench.rotated(arm, way), 4.6), "board", {
+      at: [-post, hood.up - 15.4, 0],
+    });
+
+    // ---- the crank
+    add(bench.rod(8, 2.4), "board", { at: [drum.half, up, 0], up: "x" });
+    bench.crank("crank", { at: [drum.half + 2.4, up, 0], up: "x", arm: 17 });
+  },
+  // Nobody can change the signs of search and the cache by hand.
+  press: {
+    crank: (one) => one.change(),
+    database: (one) => one.change(),
+    stop: (one) => one.run(!one.running),
+  },
+  set(rig, one) {
+    return () => {
+      const written = one.crank.at;
+      rig.turn("crank", 360 * written);
+      rig.turn("database", 180 * written);
+      const next = Math.floor(written) + 1;
+      for (let i = 0; i < rungs; i += 1) {
+        // The last change with this number, or the next one.
+        const change = next - ((((next - i) % rungs) + rungs) % rungs);
+        const place = written - change + 1;
+        // Nobody sees a rung in the drum or in the hood.
+        rig.show(`rung${i}`, place > 0.003 && place < room + 1.05);
+        rig.slide(`rung${i}`, height(place) - lid);
+      }
+      for (const name of readers) {
+        const { y, z, turned } = one[name].where(written);
+        rig.place(name, [lanes[name], y, z]);
+        rig.turn(name, turned);
+      }
+      rig.turn("stop", -90 * (1 - clamp(one.wire.at)));
+    };
+  },
+};

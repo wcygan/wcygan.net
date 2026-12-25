@@ -1,0 +1,23 @@
+import { useState } from "react";
+import { Button } from "~/pieces";
+import { Model } from "~/pieces/model";
+import { machine, scene, trusted } from "./reconciliation.machine";
+import still from "./reconciliation.still.webp";
+
+export function Repair() {
+  const [one] = useState(machine);
+  return (
+    <Model machine={one} scene={scene} still={still}>
+      {({ value, coming }) => (
+        <>
+          <Button working={coming} onClick={() => one.set()}>
+            Set it to 31
+          </Button>
+          <Button room="Start again" onClick={() => one.add()}>
+            {value > trusted ? "Start again" : "Add 18"}
+          </Button>
+        </>
+      )}
+    </Model>
+  );
+}

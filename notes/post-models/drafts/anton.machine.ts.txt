@@ -1,0 +1,595 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  Path,
+  Player,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A house without a door. The drawer in its basement is the connection to Cloudflare.
+ * Its only handle is inside and its other end is smooth, so nobody outside can open
+ * it: the basement has to push it out first. The cup is a request. It rides in, and
+ * the answer comes back in the same drawer.
+ *
+ * The drawer lies on three wheels, one on each computer. Two are enough to move it, so
+ * one computer can fall over. Never two: the last one would have no majority, and the
+ * cluster could not carry on.
+ *
+ * The machine knows nothing of the network. While it is `asking`, somebody else sends
+ * the real request, and tells it `answered` or `failed`.
+ */
+export interface Basement {
+  /**
+   * What happens now. The drawer waits at its place, moves to it, or first brings back
+   * a cup. A cup is sent, and then it was answered, got no answer, or was only played.
+   */
+  doing:
+    | "waits"
+    | "moves"
+    | "returns"
+    | "sends"
+    | "answered"
+    | "failed"
+    | "played";
+  asking: boolean;
+  /** How many milliseconds the real answer took. */
+  took: number;
+  /** Whether the basement wants the drawer to be out. */
+  open: boolean;
+  /** Whether one of the computers fell over. */
+  down: boolean;
+}
+
+/** In millimeters. The drawer comes out of the wall on the right of the basement. */
+const wall = 32;
+const floor = 15;
+const ground = 75;
+const front = 32;
+/** How far the drawer slides, and the line it slides on. It lies on the wheels. */
+const reach = 52;
+const lane = 13;
+const tray = 42;
+/** Where the cup stands in it. The ends of the drawer are as high as the cup. */
+const bottom = tray + 3;
+const brim = bottom + 20;
+/** Where the arm holds the cup, how far up, and the post that carries the arm. */
+const spot = wall + 24;
+const lift = 32;
+const post = wall + 61;
+/** Where the computers stand, their front and their back, and the wheel on each. */
+const computers = [wall - 67, wall - 46, wall - 25] as const;
+const face = lane + 4;
+const rear = face - 10;
+const wheel = 5.8;
+/** Their lower back edge is round, so they roll over it, away from the drawer. */
+const heel = 4;
+
+/** It falls over faster and faster, and knocks on the floor. A hand sets it up again. */
+class Computer {
+  /** Degrees. It stands at 0, and lies on its back at 90. */
+  tilt = 0;
+  /** How far its wheel has turned. */
+  turned = 0;
+  #speed = 0;
+
+  get stands() {
+    return this.tilt === 0;
+  }
+  /** How far its lower back corner has moved, up and to the front, by rolling. */
+  get rolled(): Point {
+    const angle = (this.tilt * Math.PI) / 180;
+    const [c, s] = [Math.cos(angle), Math.sin(angle)];
+    return [heel * (1 - c - s), heel * (1 - c + s - angle)];
+  }
+  step(falls: boolean, seconds: number) {
+    if (!falls) {
+      if (this.stands) return false;
+      this.#speed = 0;
+      const fast = Math.min(300, 60 + Math.sqrt(1600 * this.tilt));
+      this.tilt = Math.max(0, this.tilt - fast * seconds);
+      return true;
+    }
+    if (this.tilt === 90 && this.#speed === 0) return false;
+    this.#speed += (260 + 1700 * Math.sin((this.tilt * Math.PI) / 180)) * seconds; // prettier-ignore
+    this.tilt += this.#speed * seconds;
+    if (this.tilt < 90) return true;
+    this.tilt = 90;
+    this.#speed = this.#speed > 90 ? this.#speed * -0.22 : 0;
+    return true;
+  }
+}
+
+export class BasementMachine extends Machine<Basement> {
+  /** How far the drawer is out. The page opens while it is on its way. */
+  readonly drawer = new Glide(20, { fast: 120, quick: 420 });
+  readonly arm = new Glide(lift, { fast: 120, quick: 520 });
+  readonly computers = computers.map(() => new Computer());
+  /** What holds the cup. */
+  cup: "arm" | "drawer" = "arm";
+  open = true;
+  /** The computer that lies there, or has to fall. */
+  down: number | undefined;
+  asking = false;
+
+  readonly #player = new Player();
+  /** What became of the last cup. */
+  #trip: "sends" | "answered" | "failed" | "played" | undefined;
+  #took = 0;
+  /** The cup is inside, and nothing moves until there is an answer. */
+  #waits = false;
+  /** Where the drawer was when the reader took its handle. */
+  #held: number | undefined;
+
+  protected greet() {
+    this.#player.play(this.#tidy(0.4));
+    this.begin();
+  }
+
+  // ---- what a reader does
+
+  /** Sends the cup in. It is a real request while all is well, and else only played. */
+  send() {
+    if (this.#trip === "sends") return;
+    this.#trip = "sends";
+    this.#player.play(this.#send());
+    this.begin();
+  }
+  /** Pushes the drawer out or pulls it in, from the inside. */
+  connect(open: boolean) {
+    this.#change(open, this.down);
+  }
+  /** Knocks a computer over, or sets it up again. */
+  knock(which: number) {
+    this.#change(this.open, this.down === which ? undefined : which);
+  }
+  choose(situation: "well" | "down" | "shut") {
+    const down = situation === "down" ? (this.down ?? 1) : undefined;
+    const open = situation !== "shut";
+    if (open !== this.open || down !== this.down) this.#change(open, down);
+  }
+  /** Moves the drawer by its handle, and then lets go of it. */
+  pull(moved?: number) {
+    if (moved === undefined) {
+      this.#held = undefined;
+      return this.connect(this.drawer.goal > reach / 2);
+    }
+    if (this.#held === undefined) {
+      this.#held = this.drawer.at;
+      this.#forget();
+      this.#player.stop();
+      if (this.cup === "arm") this.arm.goal = lift;
+    }
+    this.drawer.goal = clamp(this.#held + moved, 0, reach);
+    this.open = this.drawer.goal > reach / 2;
+    this.begin();
+  }
+
+  // ---- what somebody says who asked for real
+
+  answered(milliseconds: number) {
+    if (!this.asking) return;
+    this.asking = false;
+    this.#took = milliseconds;
+    this.begin();
+  }
+  failed() {
+    if (!this.asking) return;
+    this.asking = false;
+    this.#trip = "failed";
+    this.begin();
+  }
+
+  // ---- what happens then
+
+  #change(open: boolean, down: number | undefined) {
+    this.open = open;
+    this.down = down;
+    this.#forget();
+    this.#player.play(this.#tidy());
+    this.begin();
+  }
+  /** The reader wants something else, so an answer would come too late. */
+  #forget() {
+    this.#trip = undefined;
+    this.asking = this.#waits = false;
+  }
+  /** Hangs the cup back on the arm, and puts the drawer where it should be. */
+  *#tidy(after = 0): Script {
+    yield after;
+    if (this.cup === "drawer") {
+      yield* this.#slide(reach);
+      this.arm.goal = 0;
+      yield () => this.arm.still;
+      yield 0.15;
+      this.cup = "arm";
+    }
+    this.arm.goal = lift;
+    yield () => this.arm.still;
+    yield* this.#slide(this.open ? reach : 0);
+  }
+  *#slide(out: number): Script {
+    this.drawer.goal = out;
+    yield () => this.drawer.still;
+  }
+  *#send(): Script {
+    if (this.cup === "drawer" && this.open) {
+      // The last one got no answer and is still inside. It comes out to go in again.
+      yield* this.#slide(reach);
+    } else {
+      yield* this.#tidy();
+      this.arm.goal = 0;
+      yield () => this.arm.still;
+    }
+    yield 0.15;
+    if (this.open) {
+      this.cup = "drawer";
+      yield* this.#slide(0);
+      this.asking = this.down === undefined;
+      yield 0.6;
+      this.#waits = true;
+      yield () => !this.asking;
+      this.#waits = false;
+      // Without an answer, the drawer stays in and the cup with it.
+      if (this.#trip === "failed") return;
+      yield* this.#slide(reach);
+      yield 0.15;
+      this.cup = "arm";
+    }
+    this.#trip = this.open && this.down === undefined ? "answered" : "played";
+    this.arm.goal = lift;
+  }
+
+  protected read(): Basement {
+    const { open, down, asking, cup, drawer } = this;
+    const there = drawer.at === (open ? reach : 0);
+    return {
+      doing:
+        this.#trip ??
+        (cup === "drawer" ? "returns" : there ? "waits" : "moves"),
+      asking,
+      took: this.#trip === "answered" ? this.#took : 0,
+      open,
+      down: down !== undefined,
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds) && !this.#waits;
+    moving = this.arm.step(seconds) || moving;
+    // A cup that hangs low is in the way of the drawer.
+    if (this.cup === "drawer" || this.arm.at === lift) {
+      const before = this.drawer.at;
+      moving = this.drawer.step(seconds) || moving;
+      const turned = ((this.drawer.at - before) / wheel) * (180 / Math.PI);
+      for (const one of this.computers) if (one.stands) one.turned -= turned;
+    }
+    this.computers.forEach((one, i) => {
+      // It falls only when the other two stand.
+      const alone = this.computers.some((other) => other !== one && !other.stands); // prettier-ignore
+      moving = one.step(this.down === i && !alone, seconds) || moving;
+    });
+    return moving;
+  }
+
+  /** The middle of the cup's bottom. */
+  where(): Vector {
+    return this.cup === "drawer"
+      ? [spot + this.drawer.at - reach, bottom, lane]
+      : [spot, bottom + this.arm.at, lane];
+  }
+}
+
+export const machine = () => new BasementMachine();
+
+export const scene: ModelScene<BasementMachine> = {
+  label:
+    "A white house without a door stands on a block of earth, which is cut open to show the basement. In it, a white drawer lies on the wheels of three small black computers. It slides out through the wall to an arm that says Cloudflare: it is the connection between the two, and its only handle is inside. The orange cup on the arm is your request.",
+  says({ doing, took, open, down }) {
+    if (doing === "answered")
+      return `That was a real request. My basement answered in ${took} ms.`;
+    if (doing === "failed")
+      return "My basement didn’t answer. Try again in a minute.";
+    if (doing === "returns")
+      return "The drawer brings your cup back to Cloudflare.";
+    if (doing === "moves")
+      return open
+        ? "My basement is pushing its drawer out to Cloudflare."
+        : "My basement is pulling its drawer in, so the connection ends.";
+    if (!open) {
+      if (doing !== "waits")
+        return "The drawer is shut, so your request gets an error from Cloudflare.";
+      return down
+        ? "The drawer is shut, and it has no handle on your side."
+        : "All three run, but the drawer is shut, and it has no handle on your side.";
+    }
+    if (doing === "played")
+      return "Two computers were enough to answer. This was not a real request.";
+    if (doing === "sends")
+      return down
+        ? "Two computers are enough to move the drawer, so requests still come in."
+        : "This is a real request to echo.wcygan.net. It returns when my basement answers.";
+    return down
+      ? "One computer fell over. The other two still move the drawer."
+      : "My basement is connected to Cloudflare, so your request can come in.";
+  },
+  size: [644, 440],
+  view: { turn: 19, lean: 22, at: [0, 57.6, 0], across: 234 },
+  names: [],
+  build(bench) {
+    const { add, print, joint, slab, block, rod, rect, moved, polygon } = bench;
+    const back = -front;
+    const room = { left: wall - 125, right: wall - 9, top: ground - 6 };
+    const left = room.left - 12;
+    const middle = (room.left + room.right) / 2;
+
+    // ---- the block of earth, with a room cut into it. Its four pieces lie over each
+    // other, so that no seam shows.
+    const earth = { round: 1.6 };
+    const outline = moved(rect(wall - left, ground, 1.7), [
+      (left + wall) / 2,
+      ground / 2,
+    ]);
+    const opening = moved(rect(room.right - room.left, room.top - floor, 1.7), [
+      middle,
+      (room.top + floor) / 2,
+    ]);
+    const around = polygon(
+      [
+        [left, 0],
+        [wall - 3, 0],
+        [wall - 3, floor],
+        [room.left, floor],
+        [room.left, room.top],
+        [wall - 3, room.top],
+        [wall - 3, ground],
+        [left, ground],
+      ],
+      1.7,
+    );
+    add(slab(outline, 6, earth), "well", { at: [0, 0, back], up: "z" });
+    add(slab(around, front - back - 4, earth), "well", {
+      at: [0, 0, back + 2],
+      up: "z",
+    });
+    add(slab(outline, 5, { ...earth, holes: [opening] }), "well", {
+      at: [0, 0, front - 5],
+      up: "z",
+    });
+    // The hole in its right side is just as large as the drawer.
+    const side = moved(rect(front - back - 2, ground, 1.7), [0, ground / 2]);
+    const hole = moved(rect(25.8, brim - tray + 0.8, 1.2), [
+      -lane,
+      (tray + brim) / 2,
+    ]);
+    add(slab(side, 9, { ...earth, holes: [hole] }), "well", {
+      at: [wall - 9, 0, 0],
+      up: "x",
+    });
+    // A little above the middle, or its "y" would hang over the round edge.
+    print("my basement", 7, { at: [middle, floor / 2 + 0.8, front], up: "z" });
+
+    // ---- the house on top of it: two windows, and no door
+    const [half, eaves, ridge] = [55, 19, 45];
+    const [near, behind] = [20, -26];
+    const gable = polygon(
+      [
+        [-half, 0],
+        [half, 0],
+        [half, eaves],
+        [0, ridge],
+        [-half, eaves],
+      ],
+      1.2,
+    );
+    const windows = [-27, 27];
+    const panes = windows.flatMap((x) =>
+      [-1, 1].flatMap((a) =>
+        [-1, 1].map((b) => rect(7.6, 5.8, 1, [x + a * 4.8, 13.6 + b * 3.9])),
+      ),
+    );
+    add(slab(gable, near - behind - 3), "record", {
+      at: [middle, ground, behind],
+      up: "z",
+    });
+    add(slab(gable, 5, { round: 0.65, holes: panes }), "record", {
+      at: [middle, ground, near - 5],
+      up: "z",
+    });
+    for (const x of windows)
+      add(bench.flat(rect(18, 14)), "well", {
+        at: [middle + x, ground + 13.6, near - 3],
+        up: "z",
+      });
+    const slope = (ridge - eaves) / half;
+    const thick = 5 * Math.hypot(1, slope);
+    const [edge, low] = [half + 6, eaves - 6 * slope];
+    const roof = polygon(
+      [
+        [-edge, low],
+        [0, ridge],
+        [edge, low],
+        [edge, low + thick],
+        [0, ridge + thick],
+        [-edge, low + thick],
+      ],
+      1.6,
+    );
+    add(slab(roof, near - behind + 9, { round: 1.3 }), "board", {
+      at: [middle, ground, behind - 4],
+      up: "z",
+    });
+    add(block(13, 24, 13), "record", { at: [middle + 30, ground + 27, -6] });
+    add(block(16.4, 3.6, 16.4, { corner: 1.9, round: 1.2 }), "board", {
+      at: [middle + 30, ground + 51, -6],
+    });
+
+    // ---- the drawer, all the way out. When it is out or in, one of its ends closes
+    // the hole in the wall.
+    joint("drawer", { at: [wall, tray, lane], axis: "x" });
+    const box = { from: wall - 6.5, to: wall + reach };
+    const long = box.to - box.from;
+    const along = box.from + long / 2;
+    add(block(long, 3, 25, { corner: 1.4 }), "record", {
+      at: [along, tray, lane],
+      on: "drawer",
+    });
+    for (const way of [-1, 1])
+      add(block(long - 4, 8.5, 2, { corner: 0.9 }), "record", {
+        at: [along, tray + 1, lane + way * 11.5],
+        on: "drawer",
+      });
+    for (const [x, wide] of [
+      [box.from, 4],
+      [box.to - 5, 5],
+    ] as const)
+      add(slab(rect(25, brim - tray, 1.3), wide, { round: 1.1 }), "record", {
+        at: [x, (tray + brim) / 2, lane],
+        up: "x",
+        on: "drawer",
+      });
+    // A board behind it carries the handle, over the wheels.
+    add(block(67, 3.4, 12, { corner: 2 }), "record", {
+      at: [wall - 37.5, tray, lane - 1],
+      on: "drawer",
+    });
+    joint("handle", { at: [wall - 58, tray, lane], axis: "x", on: "drawer" });
+    const grip = new Path(
+      [
+        [wall - 67, tray + 5.1, lane - 1],
+        [wall - 67, tray + 17, lane - 1],
+        [wall - 49, tray + 17, lane - 1],
+        [wall - 49, tray + 5.1, lane - 1],
+      ],
+      5,
+    );
+    add(bench.tube(grip.points, 2.4), "machine", { on: "handle" });
+
+    // ---- the computers, each with one small blue light, and a wheel on top
+    const high = tray - wheel - floor;
+    const foot = slab(
+      polygon(
+        [
+          [0.5, 0],
+          ...bench.arc(heel, -90, 0, [face - rear - heel, heel]),
+          [face - rear, heel + 3],
+          [0.5, heel + 3],
+        ],
+        0.8,
+      ),
+      15,
+      { round: 0.65 },
+    );
+    const cradle = slab(
+      polygon(
+        [
+          [-8, heel],
+          [8, heel],
+          [8, high],
+          ...bench.arc(wheel + 0.4, 0, -180, [0, high]),
+          [-8, high],
+        ],
+        0.8,
+      ),
+      face - rear,
+      { round: 0.65 },
+    );
+    const disc = slab(bench.circle(wheel), 8, {
+      round: 0.6,
+      holes: [0, 1, 2].map((i) =>
+        bench.rotated(bench.circle(1.3, [3, 0]), i * 120),
+      ),
+    });
+    computers.forEach((x, i) => {
+      const [on, light, turns] = [`computer${i}`, `light${i}`, `wheel${i}`];
+      joint(on, { at: [x, floor, rear], axis: "-x" });
+      add(foot, "machine", { at: [x - 7.5, floor, face], up: "x", on });
+      add(cradle, "machine", { at: [x, floor, rear], up: "z", on });
+      const lamp = [x - 4.4, floor + 8.4, face - 0.4] as const;
+      add(rod(1.5, 0.9, 0.3), "pin", { at: lamp, up: "z", on });
+      joint(light, { at: lamp, on });
+      add(rod(1.75, 1.4, 0.5), "second", { at: lamp, up: "z", on: light });
+      for (const k of [0, 1])
+        add(bench.flat(rect(3, 1.5, 0.3)), "pin", {
+          at: [x + 0.7 + k * 4.4, floor + 8.4, face],
+          up: "z",
+          on,
+        });
+      const hub = [x, floor + high, rear + 1] as const;
+      joint(turns, { at: hub, axis: "z", on });
+      add(disc, "pin", { at: hub, up: "z", on: turns });
+    });
+
+    // ---- Cloudflare: a post, and an arm that holds the cup by a magnet
+    add(rod(17.5, 6.5, 1.5), "board", { at: [post, 0, lane] });
+    add(rod(4, 112, 1.8), "pin", { at: [post, 6, lane] });
+    joint("arm", { at: [spot, brim, lane], axis: "y" });
+    const beam = moved(rect(post - spot + 20, 20, 6.5), [
+      (post + spot) / 2,
+      -lane,
+    ]);
+    const holes = [bench.circle(4.2, [post, -lane])];
+    add(slab(beam, 11.4, { round: 1.2, holes }), "board", {
+      at: [0, brim + 3, 0],
+      on: "arm",
+    });
+    add(rod(9.7, 3.4, 0.65), "pin", { at: [spot, brim, lane], on: "arm" });
+    print("Cloudflare", 6.3, {
+      at: [(post + spot) / 2, brim + 8.7, lane + 10],
+      up: "z",
+      on: "arm",
+    });
+
+    // ---- the cup
+    joint("cup", { at: [spot, bottom, lane] });
+    const mug: Point[] = [
+      [7.6, 0],
+      [10.4, brim - bottom],
+      [8.9, brim - bottom],
+      [6.6, 1.8],
+    ];
+    add(bench.turned(mug, { round: 0.6 }), "follow", {
+      at: [spot, bottom, lane],
+      on: "cup",
+    });
+    const ear = [
+      [8.6, 17],
+      [16, 17],
+      [16, 7],
+      [7.4, 6],
+    ].map(
+      ([out, up]): Vector => [
+        spot - out! * Math.cos(0.5),
+        bottom + up!,
+        lane + out! * Math.sin(0.5),
+      ],
+    );
+    add(bench.tube(new Path(ear, 4.2).points, 1.6), "follow", { on: "cup" });
+  },
+  press: {
+    cup: (one) => one.send(),
+    arm: (one) => one.send(),
+    handle: (one) => one.connect(!one.open),
+    computer0: (one) => one.knock(0),
+    computer1: (one) => one.knock(1),
+    computer2: (one) => one.knock(2),
+  },
+  pull: { handle: (one, moved) => one.pull(moved) },
+  set(rig, one) {
+    return () => {
+      rig.slide("drawer", one.drawer.at - reach);
+      rig.slide("arm", one.arm.at);
+      rig.place("cup", one.where());
+      one.computers.forEach(({ tilt, turned, rolled: [up, out] }, i) => {
+        rig.place(`computer${i}`, [computers[i]!, floor + up, rear + out]);
+        rig.turn(`computer${i}`, tilt);
+        rig.turn(`wheel${i}`, turned);
+        // Its light goes out as it falls.
+        rig.show(`light${i}`, tilt < 20);
+      });
+    };
+  },
+};

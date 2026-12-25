@@ -8,7 +8,7 @@ unlisted: true
 interviewQuestion: true
 ---
 
-import { Claim } from "./ticket-claiming";
+import { TwoClaims } from "./ticket-claiming";
 
 Build a service for 100 numbered tickets. Anybody can list the ones that are left, and try to claim one:
 
@@ -18,8 +18,6 @@ POST /tickets/7/claim
 ```
 
 A claim answers `true` or `false`, and no ticket may go to two people.
-
-<Claim />
 
 ## One server, one request at a time
 
@@ -31,7 +29,11 @@ Two requests can both see that ticket 7 is free, and both write down their clien
 
 ## Many servers
 
-A lock inside one server doesn't stop the others, so the database has to decide:
+A lock inside one server doesn't stop the others. Both can look before either of them writes:
+
+<TwoClaims />
+
+So the look and the write have to be one statement, and the database decides who was first:
 
 ```sql {3}
 UPDATE tickets
@@ -39,7 +41,7 @@ SET owner = 'client-42'
 WHERE id = 7 AND owner IS NULL;
 ```
 
-One changed row means `true`, and none means `false`. This is a small case of [optimistic locking](/optimistic-locking).
+The database [lets one of them write at a time](https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html), so the second one finds an owner and changes nothing. One changed row means `true`, and none means `false`. This is a small case of [optimistic locking](/optimistic-locking).
 
 ## Many regions
 

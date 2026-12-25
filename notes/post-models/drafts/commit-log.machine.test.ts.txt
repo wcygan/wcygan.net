@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import { last, machine, recent } from "./commit-log.machine";
+
+/** A machine after the reader has seen the replay that the page opens with. */
+const ready = () => {
+  const one = machine();
+  one.arrive();
+  one.settle();
+  return one;
+};
+/** The same after a crash. */
+const crashed = () => {
+  const one = ready();
+  one.crash();
+  one.settle();
+  return one;
+};
+
+describe("the commit log machine", () => {
+  it("opens in the middle of a replay, and finishes it", () => {
+    const one = machine();
+    expect(one.now().has).toEqual([4]);
+    expect(one.plates[5].angle).toBeGreaterThan(40);
+    one.arrive();
+    expect(one.now().replaying).toBe(true);
+    one.settle();
+    expect(one.now()).toEqual({
+      has: [4, 5, 6],
+      replaying: false,
+      whole: true,
+    });
+  });
+  it("loses what is only in memory in a crash, and replays the log in order", () => {
+    const one = crashed();
+    expect(one.now().has).toEqual([]);
+    one.replay();
+    const seen = [one.now().has.join()];
+    for (let i = 0; i < 600; i += 1) {
+      one.step(1 / 120);
+      const has = one.now().has.join();
+      if (has !== seen.at(-1)) seen.push(has);
+    }
+    expect(seen).toEqual(["", "4", "4,5", "4,5,6"]);
+  });
+  it("can't bring back what was never in the log", () => {
+    const one = ready();
+    one.keep(false);
+    one.settle();
+    expect(one.now().has).toEqual([4, 5, 6]);
+    one.crash();
+    one.settle();
+    one.replay();
+    one.step(1.4);
+    // It looks for the entry until the end of the log.
+    expect(one.now()).toEqual({ has: [4, 5], replaying: true, whole: false });
+    one.settle();
+    expect(one.now()).toEqual({ has: [4, 5], replaying: false, whole: false });
+    // The entry is there again, so a replay finds it.
+    one.keep(true);
+    one.settle();
+    one.replay();
+    one.settle();
+    expect(one.now().has).toEqual([4, 5, 6]);
+  });
+  it("crashes during a replay as well", () => {
+    for (const after of [0.2, 0.7, 1.1, 1.6, 2.2]) {
+      const one = crashed();
+      one.replay();
+      one.step(after);
+      one.crash();
+      one.settle();
+      expect(one.now().has).toEqual([]);
+    }
+  });
+  it("crashes also if the reader holds the wedge under an entry", () => {
+    for (let moved = 0; moved <= 90; moved += 3) {
+      const one = ready();
+      one.pull(80);
+      one.step(1);
+      one.pull();
+      one.crash();
+      one.step(0.05);
+      one.pull(moved - 90);
+      one.step(0.5);
+      one.pull();
+      one.settle();
+      expect(one.now().has, `${moved} mm`).toEqual([]);
+    }
+  });
+  it("replays when the reader pulls the wedge, however fast", () => {
+    for (const step of [0.5, 1.7, 3, 6, 11, 25, 90])
+      for (const pause of [1 / 240, 1 / 60, 1 / 15]) {
+        const one = crashed();
+        for (let moved = 0; moved <= 95 + step; moved += step) {
+          one.pull(moved);
+          one.step(pause);
+        }
+        one.step(0.3);
+        one.pull();
+        one.settle();
+        expect(one.now().has, `${step} mm in ${pause} s`).toEqual([4, 5, 6]);
+      }
+  });
+  it("only stands up what the wedge has passed", () => {
+    const one = crashed();
+    one.pull(30);
+    one.step(1);
+    one.pull();
+    one.settle();
+    expect(one.now().has).toEqual([4]);
+    one.replay();
+    one.settle();
+    expect(one.now().has).toEqual([4, 5, 6]);
+  });
+  it("keeps its rules and comes to rest, whatever the reader does", () => {
+    const next = dice(7);
+    const one = ready();
+    for (let i = 0; i < 400; i += 1) {
+      const does = [
+        () => one.crash(),
+        () => one.replay(),
+        () => one.keep(next() > 0.5),
+        () => one.pull(next() * 180 - 90),
+        () => one.pull(),
+      ];
+      does[Math.floor(next() * does.length)]!();
+      for (let left = next() * 0.6; left > 0; left -= 1 / 60) {
+        const { wedge, taken } = one;
+        const crashing = one.lever.at > 0;
+        const lifted = recent.map((n) => one.lift(n));
+        const lost = taken === 1 && !one.now().has.includes(last);
+        one.step(1 / 60);
+        // Without its entry, a change stays lost.
+        if (lost && one.taken === 1) expect(one.now().has).not.toContain(last);
+        // Nobody replays the log during a crash.
+        if (crashing && one.lever.at) expect(one.wedge).toBe(wedge);
+        // The wedge stays away from a hand that takes the entry out.
+        if (one.taken > 0 && one.taken < 1) expect(one.wedge).toBeLessThan(45);
+        // Nothing jumps.
+        expect(Math.abs(one.wedge - wedge)).toBeLessThan(10.1);
+        expect(Math.abs(one.taken - taken)).toBeLessThan(0.03);
+        recent.forEach((n, k) => {
+          expect(Math.abs(one.lift(n) - lifted[k]!)).toBeLessThan(10.1);
+          expect(one.lift(n)).toBeLessThanOrEqual(11);
+          expect(one.plates[n].angle).toBeGreaterThanOrEqual(12 - 1e-9);
+          expect(one.plates[n].angle).toBeLessThanOrEqual(100);
+        });
+      }
+    }
+    one.pull();
+    one.settle();
+    expect(one.step(0.1)).toBe(false);
+  });
+});

@@ -15,8 +15,6 @@ At LinkedIn, my team uses [Temporal workflows](/durable-execution) to orchestrat
 
 In this simplified example, two steps read the same order. One adds the receipt, the other activates the plan, and each saves the whole order back. Without a check, the second save overwrites the first with old data.
 
-<Race />
-
 [Optimistic locking](https://en.wikipedia.org/wiki/Optimistic_concurrency_control) stores a version with the row, and only saves if the version is still the one that was read:
 
 ```sql {4,6}
@@ -29,5 +27,7 @@ WHERE id = 42
 ```
 
 If one row changed, the order was saved. If zero rows changed, another step saved first, so this step has to read the order again and redo its change.
+
+<Race />
 
 It is "optimistic" because nothing is locked between the read and the write. The pessimistic alternative is [`SELECT ... FOR UPDATE`](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html), which makes the second step wait for the first one's transaction to finish.

@@ -6,8 +6,10 @@ idea: Go for a walk and talk to your robot over the phone.
 tags: [Tools, Workflow]
 ---
 
-import { Ways } from "./remote-workspace";
+import { Walk } from "./remote-workspace";
 
-Leave your project on a machine that stays on, such as a Mac mini, and connect from your phone. [Rex](https://www.superlogical.com/updates/public-testing-beginning) and [ChatGPT Desktop](https://learn.chatgpt.com/docs/app) give you two ways to do this:
+Leave your project on a machine that stays on, such as a Mac mini, and connect from your phone. [Rex](https://www.superlogical.com/updates/rex-available-to-everyone) and [ChatGPT Desktop](https://learn.chatgpt.com/docs/app) give you two ways to do this. Rex connects over SSH or Tailscale, and ChatGPT goes through [OpenAI's relay](https://learn.chatgpt.com/docs/remote-connections).
 
-<Ways />
+Either way, the work happens on that machine. A Rex session [keeps going when you disconnect](https://www.superlogical.com/rex/docs/what-is-rex), so you can lose the signal and pick it up later:
+
+<Walk />

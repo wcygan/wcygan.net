@@ -1,0 +1,790 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Path,
+  Player,
+  smooth,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A curved bar with three holes, one for each step of an order, and a glass below each.
+ * The black arm is a worker. The ring at its end drags a coin along the bar, and the
+ * coin falls into the first hole that is open: the step is done. Then a lid slides down
+ * the arm and closes the hole: the step is written down.
+ *
+ * A worker that crashes loses everything, so the next one starts at the left end again.
+ * Its coin slides over every lid, and falls where there is none. Coins and lids come out
+ * of the hub one after the other, so a step is always done before it is written down.
+ *
+ * With a key, the payment service has room for one coin. A second one slides off.
+ *
+ * Lengths are in millimeters. Angles are in degrees around the hub, to the right from
+ * straight ahead.
+ */
+export const steps = ["order", "charge", "access"] as const;
+const all = steps.length;
+/** Where the arm rests, where the holes are, and where the bar ends. */
+const start = -74;
+export const holes = [-42, -4, 34] as const;
+const end = 42;
+const hub = -72;
+/** From the hub to the middle of each hole. */
+const reach = 108;
+
+const base = 11;
+const bar = { low: 51.5, top: 64, edge: 23.5 } as const;
+const coin = { radius: 14.6, thick: 8 } as const;
+const lid = { radius: 17.6, thick: 3 } as const;
+/** How often a step can be sent: a glass has room for three coins. */
+export const most = 3;
+const glass = { floor: 2.4, rim: 27.5, wide: 18 } as const;
+
+const ring = { inner: 18.4, outer: 22.6, low: bar.top + 0.6, high: 7 } as const;
+/** The tube in the hub, where coins and lids come from. */
+const tube = { inner: 18, outer: 20, deep: 9, top: 0 };
+const arm = { low: ring.low + ring.high, rise: 12, wide: 22, thick: 6.2 };
+tube.top = arm.low + arm.rise;
+/** How high the top of the arm is, so far from the hub. */
+const slope = (r: number) =>
+  tube.top - arm.rise * smooth((r - 26) / (reach - 24 - 26));
+/** The way from the tube down the arm, over the edge of the ring, and into it. */
+const down = (bottom: number) =>
+  new Path(
+    [
+      ...Array.from({ length: 15 }, (_, i): Vector => {
+        const r = (i / 14) * (reach - 22);
+        return [r, slope(r), 0];
+      }),
+      [reach - 3, bottom, 0],
+      [reach, bottom, 0],
+    ],
+    7,
+  );
+const ways = { coin: down(bar.top + 0.05), lid: down(bar.top - lid.thick) };
+
+const RADIANS = Math.PI / 180;
+const on = (angle: number, r: number, y: number): Vector => [
+  r * Math.sin(angle * RADIANS),
+  y,
+  hub + r * Math.cos(angle * RADIANS),
+];
+
+/** Sliding and falling are slower than in life, to follow. */
+const sliding = 900;
+const falling = 3600;
+/** The spring that pulls the arm back, and how it bounces off its stop. */
+const spring = { pull: 2300, bounce: 0.2, soft: 60 } as const;
+
+/** The floor of the glass for the charge: how far a key lifts it, and tips it. */
+const floor = { thick: 1.8, up: 17.8, tip: 8 } as const;
+/** From that glass, the way to the next one: a coin that slides off goes there. */
+const aside = {
+  way: (holes[1] + holes[2]) / 2 + 90,
+  far: reach * Math.sin(((holes[2] - holes[1]) / 2) * RADIANS),
+  over: 17,
+};
+
+/** Where something is, which way it leans and how far, and how large it is. */
+interface Pose {
+  at: Vector;
+  way: number;
+  tip: number;
+  size: number;
+}
+
+type Place = "tube" | "arm" | "ring" | "falls" | "glass" | "slides" | "aside";
+/** A request. It comes out of the hub, and once it has fallen nothing takes it back. */
+class Coin {
+  place: Place = "tube";
+  /** Which step it is for, and how many coins are below it there. */
+  step = 0;
+  below = 0;
+  /** How far down the arm it is, or how high above its glass, and how fast. */
+  far = 0;
+  speed = 0;
+  /** Seconds since it began to slide off. */
+  time = 0;
+}
+class Lid {
+  far = 0;
+  speed = 0;
+}
+
+export interface History {
+  /** Who works now. After a crash, that is the next one. */
+  worker: number;
+  /** How many steps have a lid. The next one is the first hole without. */
+  written: number;
+  /** How many coins are in each glass. */
+  done: number[];
+  /** How many requests the payment service knew by their key. */
+  again: number;
+  /** Whether this worker did a step and hasn't written it down yet. */
+  open: boolean;
+  /** Who crashed since then, and whether it had done something without writing it down. */
+  crashed: number;
+  lost: boolean;
+  key: boolean;
+  working: boolean;
+}
+/** What the machine starts with again: the coins in each glass, and the lids. */
+interface Contents {
+  coins: readonly number[];
+  written: number;
+}
+
+const workers = 4;
+
+export class WorkMachine extends Machine<History> {
+  readonly arm = new Glide(holes[1], { fast: 175, quick: 640 });
+  /** Quarter turns: each shows the number of another worker. */
+  readonly head = new Glide(0, { fast: 4.6, quick: 30 });
+  readonly pushed = new Glide(0, { fast: 40 });
+  readonly lever = new Glide(0, { fast: 260 });
+  readonly lift = new Glide(0, { fast: 3.4 });
+  /** At 1, a hand has taken the glasses that change, and puts back others. */
+  readonly out = new Glide(0, { fast: 3.6 });
+  readonly coins = Array.from({ length: all * most }, () => new Coin());
+  readonly lids = steps.map(() => new Lid());
+  /** What comes out of the tube next: how far up it is. */
+  readonly next = {
+    coin: new Glide(0, { fast: 6 }),
+    lid: new Glide(1, { fast: 6 }),
+  };
+  written = 0;
+  key = false;
+  readonly #player = new Player();
+  #next?: Contents;
+  /** Which glasses change, and from which lid on. */
+  changes = { glasses: [false, false, false], lids: all as number };
+  #open = true;
+  #crashed = 0;
+  #lost = false;
+  #springs = false;
+  #knocks = 0;
+  /** It crashes as soon as it can. */
+  #late = false;
+  #greets = false;
+
+  constructor() {
+    super();
+    // The page opens in the middle of an order: the card was just charged.
+    this.#fill({ coins: [1, 1, 0], written: 1 });
+  }
+
+  protected greet() {
+    this.#greets = true;
+    this.#player.play(this.#soon());
+    this.begin();
+  }
+  *#soon(): Script {
+    yield 0.7;
+    this.crash();
+  }
+
+  /** The next half of a step, or the next order. */
+  work() {
+    if (this.#busy) return;
+    this.#greets = false;
+    this.#player.play(
+      this.written === all
+        ? this.#renew()
+        : this.#open
+          ? this.#write()
+          : this.#do(),
+    );
+    this.begin();
+  }
+  crash() {
+    this.pushed.goal = -2.5;
+    // A glass that is full takes no more, so this time the lid comes first.
+    if (this.#open && this.#sent(this.written) === most) this.#late = true;
+    else if (!this.#springs) this.#crash();
+    this.begin();
+  }
+  /** Tells the same story again, with a key or without. */
+  send(key: boolean) {
+    this.key = key;
+    this.lever.goal = key ? 40 : 0;
+    this.lift.goal = key ? 1 : 0;
+    this.#greets = this.#late = false;
+    if (this.#sent(1)) {
+      // The card was charged once, and then the first worker crashed.
+      if (!this.#springs) this.#crash();
+      this.#crashed = 1;
+      this.#lost = true;
+      this.#swap({ coins: [1, 1, 0], written: 1 });
+    }
+    this.begin();
+  }
+
+  get #busy() {
+    return (
+      (this.#player.busy && !this.#greets) ||
+      this.#springs ||
+      this.#next !== undefined ||
+      !this.out.still
+    );
+  }
+  /** How many workers sent a step. */
+  #sent(step: number) {
+    return this.coins.filter(
+      (one) => one.step === step && !["tube", "arm", "ring"].includes(one.place),
+    ).length;
+  }
+  #in(step: number, ...places: Place[]) {
+    return this.coins.filter(
+      (one) => one.step === step && places.includes(one.place),
+    ).length;
+  }
+
+  *#do(): Script {
+    const step = this.written;
+    let one = this.coins.find(({ place }) => place === "arm" || place === "ring");
+    if (!one) {
+      this.next.coin.goal = 1;
+      yield () => this.next.coin.still;
+      one = this.coins.find(({ place }) => place === "tube")!;
+      this.next.coin.put(0);
+      Object.assign(one, { place: "arm", far: 0, speed: 0 });
+    }
+    yield () => one.place === "ring";
+    this.next.lid.goal = 1;
+    // Under the coin is wood, or a lid. It can only fall into the first open hole.
+    this.arm.goal = holes[step]!;
+    yield () => this.arm.still;
+    const below = this.#in(step, "glass");
+    Object.assign(one, { place: "falls", step, below, speed: 0 });
+    one.far = bar.top - this.lies(step, below);
+    this.#open = true;
+    yield () => one.place === "glass" || one.place === "aside";
+    this.#crashed = 0;
+    if (this.#sent(step) < most) return;
+    yield 0.35;
+    yield* this.#write();
+  }
+  *#write(): Script {
+    const one = this.lids[this.written]!;
+    Object.assign(one, { far: 0.01, speed: 0 });
+    yield () => one.far === ways.lid.long;
+    this.next.lid.put(0);
+    this.next.coin.goal = 1;
+    this.written += 1;
+    this.#open = false;
+    this.#crashed = 0;
+    if (!this.#late) return;
+    yield 0.2;
+    this.#late = false;
+    this.#crash();
+  }
+  *#renew(): Script {
+    this.arm.goal = start;
+    yield () => this.arm.at < holes[0] - 12;
+    this.#swap({ coins: [0, 0, 0], written: 0 });
+    yield () => !this.#next && this.out.still;
+  }
+
+  #crash() {
+    this.#player.stop();
+    this.#greets = false;
+    this.#crashed = this.#worker;
+    this.#lost = this.#open;
+    this.#open = false;
+    for (const one of this.lids.slice(this.written)) one.far = one.speed = 0;
+    this.next.lid.goal = 0;
+    this.next.coin.goal = 1;
+    this.#springs = true;
+    this.#knocks = 0;
+    this.arm.speed = Math.min(0, this.arm.speed);
+  }
+  get #worker() {
+    return (((this.head.goal % workers) + workers) % workers) + 1;
+  }
+
+  /** A hand takes away what has to change, and brings the rest. */
+  #swap(next: Contents) {
+    const { coins, written } = next;
+    this.changes = {
+      glasses: coins.map(
+        (many, step) =>
+          this.#in(step, "glass") !== many || this.#sent(step) !== many,
+      ),
+      lids: Math.min(written, this.written),
+    };
+    this.#next = next;
+    this.out.goal = 1;
+  }
+  #fill({ coins, written }: Contents) {
+    coins.forEach((many, step) => {
+      for (const one of this.coins)
+        if (one.step === step && !["arm", "ring"].includes(one.place))
+          one.place = "tube";
+      for (let below = 0; below < many; below += 1) {
+        const one = this.coins.find(({ place }) => place === "tube")!;
+        Object.assign(one, { place: "glass", step, below, far: 0 });
+      }
+    });
+    this.written = written;
+    this.lids.forEach((one, i) => {
+      one.far = i < written ? ways.lid.long : 0;
+    });
+  }
+
+  protected read(): History {
+    return {
+      worker: this.#worker,
+      written: this.written,
+      done: steps.map((_, step) => this.#in(step, "glass")),
+      again: this.#in(1, "aside"),
+      open: this.#open,
+      crashed: this.#crashed,
+      lost: this.#lost,
+      key: this.key,
+      working: this.#busy,
+    };
+  }
+
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    moving = this.#swing(seconds) || moving;
+    if (this.pushed.at === -2.5) this.pushed.goal = 0;
+    for (const one of [this.head, this.pushed, this.lever, this.lift, this.next.coin, this.next.lid]) // prettier-ignore
+      moving = one.step(seconds) || moving;
+    for (const one of this.coins) moving = this.#roll(one, seconds) || moving;
+    for (const one of this.lids)
+      if (one.far > 0 && one.far < ways.lid.long) {
+        slide(one, ways.lid.long, seconds);
+        moving = true;
+      }
+    moving = this.out.step(seconds) || moving;
+    if (this.#next && this.out.at === 1) {
+      this.#fill(this.#next);
+      this.#next = undefined;
+      this.out.goal = 0;
+      return true;
+    }
+    return moving;
+  }
+  /** A motor swings the arm out. After a crash, a spring pulls it back. */
+  #swing(seconds: number) {
+    const { arm } = this;
+    if (!this.#springs) return arm.step(seconds);
+    arm.speed -= spring.pull * seconds;
+    arm.at += arm.speed * seconds;
+    if (arm.at > start) return true;
+    // The knock turns the head: here is the next worker.
+    if (!this.#knocks) this.head.goal += 1;
+    this.#knocks += 1;
+    arm.at = start;
+    arm.speed *= -spring.bounce;
+    if (arm.speed < spring.soft) {
+      arm.put(start);
+      this.#springs = false;
+    }
+    return true;
+  }
+  #roll(one: Coin, seconds: number) {
+    if (one.place === "arm") {
+      slide(one, ways.coin.long, seconds);
+      if (one.far === ways.coin.long) one.place = "ring";
+      return true;
+    }
+    if (one.place === "falls") {
+      one.speed += falling * seconds;
+      one.far -= one.speed * seconds;
+      if (one.far > 0) return true;
+      one.far = 0;
+      if (one.speed > 90) one.speed *= -0.18;
+      else if (this.key && one.step === 1 && one.below) {
+        one.place = "slides";
+        one.time = 0;
+      } else one.place = "glass";
+      return true;
+    }
+    if (one.place === "slides") {
+      one.time += seconds;
+      if (one.time >= offs.all) one.place = "aside";
+      return true;
+    }
+    return false;
+  }
+
+  /** How high above the desk a coin lies in its glass. */
+  lies(step: number, below: number) {
+    const raised = step === 1 ? floor.thick + floor.up * this.lift.at : 0;
+    return base + glass.floor + raised + below * coin.thick;
+  }
+  /** Where a coin is. The ones that wait in the tube aren't there. */
+  pose(one: Coin): Pose | undefined {
+    if (one.place === "tube") {
+      const first = this.coins.find(({ place }) => place === "tube");
+      const up = this.next.coin.at;
+      if (one !== first || !up) return undefined;
+      return { at: [0, tube.top - tube.deep * (1 - up), hub], way: 0, tip: 0, size: 1 }; // prettier-ignore
+    }
+    if (one.place === "arm" || one.place === "ring")
+      return onArm(ways.coin, one.far, this.arm.at);
+    const [x, , z] = on(holes[one.step]!, reach, 0);
+    const y = this.lies(one.step, one.below);
+    const tip = one.step === 1 ? floor.tip * this.lift.at : 0;
+    if (one.place === "falls")
+      return { at: [x, y + one.far, z], way: aside.way, tip: tip * (1 - clamp(one.far / 9)), size: 1 }; // prettier-ignore
+    if (one.place === "glass")
+      return { at: [x, y, z], way: aside.way, tip, size: 1 };
+    const rests = base + (this.#in(1, "aside", "slides") - 1) * coin.thick;
+    const time = one.place === "aside" ? offs.all : one.time;
+    const nth = this.coins
+      .filter((other) => other.place === "aside" || other.place === "slides")
+      .indexOf(one);
+    const off = slidesOff(time, y - base, nth * coin.thick);
+    void rests;
+    const [a, b] = [
+      Math.sin(aside.way * RADIANS),
+      Math.cos(aside.way * RADIANS),
+    ];
+    return {
+      at: [x + a * off.far, base + off.up, z + b * off.far],
+      way: aside.way,
+      tip: off.tip,
+      size: 1,
+    };
+  }
+}
+
+/** Something slides down the arm, and stops at the end. */
+function slide(one: { far: number; speed: number }, end: number, seconds: number) { // prettier-ignore
+  one.speed += sliding * seconds;
+  one.far = Math.min(end, one.far + one.speed * seconds);
+}
+function onArm(way: Path, far: number, angle: number): Pose {
+  const [r, y] = way.at(far);
+  const [across, up] = way.way(far);
+  return {
+    at: on(angle, r, y),
+    way: angle,
+    tip: -Math.atan2(up, across) / RADIANS,
+    size: 1,
+  };
+}
+
+/** Seconds for each part of the way of a coin that slides off: on the coin, down, flat. */
+const offs = { slides: 0.26, falls: 0.14, lies: 0.12, all: 0.52 } as const;
+function slidesOff(time: number, high: number, low: number) {
+  const { over, far } = aside;
+  const drop = Math.tan(floor.tip * RADIANS);
+  if (time < offs.slides) {
+    const along = over * (time / offs.slides) ** 2;
+    return { far: along, up: high - along * drop, tip: floor.tip };
+  }
+  const most = 36;
+  const lands = low + coin.radius * Math.sin(most * RADIANS);
+  const edge = far + coin.radius;
+  if (time < offs.slides + offs.falls) {
+    const t = (time - offs.slides) / offs.falls;
+    const to = edge - coin.radius * Math.cos(most * RADIANS);
+    return {
+      far: mix(over, to, t),
+      up: mix(high - over * drop, lands, t ** 2),
+      tip: mix(floor.tip, most, t),
+    };
+  }
+  const t = clamp((time - offs.slides - offs.falls) / offs.lies);
+  const tip = most * (1 - t ** 2);
+  return {
+    far: edge - coin.radius * Math.cos(tip * RADIANS),
+    up: low + coin.radius * Math.sin(tip * RADIANS),
+    tip,
+  };
+}
+
+export const machine = () => new WorkMachine();
+
+export const scene: ModelScene<WorkMachine> = {
+  label: "Draft of the bar.",
+  says({ worker, written, done, again, open, crashed, lost, key }) {
+    const did = [
+      "placed the order",
+      key ? "charged the card with key 7" : "charged the card",
+      "gave access",
+    ][written];
+    const times = ["", "", "second", "third"];
+    if (crashed) {
+      const who = `Worker ${crashed}`;
+      if (lost) return `${who} ${did}, but crashed before writing that down.`;
+      if (written === all)
+        return `${who} crashed, but every step was already written down.`;
+      if (done[written])
+        return `${who} crashed too, so the ${steps[written]} still isn't written down.`;
+      return written
+        ? `${who} crashed, but all that was done is written down.`
+        : `${who} crashed before it did anything, so nothing is lost.`;
+    }
+    if (open) {
+      if (written === 1 && again)
+        return `Worker ${worker} sent the same key, so the card was charged only once.`;
+      const many = done[written]!;
+      if (many > 1)
+        return `Worker ${worker} ${["", "skipped the order, but ", "skipped two steps, but "][written]}${did} a ${times[many]} time.`;
+      return `${["The order is placed", "The card is charged", "The customer has access"][written]}, but that isn't written down yet.`;
+    }
+    if (!written)
+      return "A new order. Nothing is done yet, and nothing is written down.";
+    if (written === 1)
+      return "The order is written down, so no worker will place it again.";
+    if (written === 2)
+      return "The charge is written down, so no worker will charge the card again.";
+    if (done[1]! > 1)
+      return `Every step is written down once, but the card was charged ${["", "", "twice", "3 times"][done[1]!]}.`;
+    return "Every step is done once and written down.";
+  },
+  size: [644, 440],
+  view: { turn: -8, lean: 26, at: [-11, 57, 0], across: 272 },
+  names: [],
+  build(bench) {
+    const { add, slab, arc, circle, turned, print, joint } = bench;
+    const middle = (y: number): Vector => [0, y, hub];
+    const out = (angle: number): Vector => [
+      Math.sin(angle * RADIANS),
+      0,
+      Math.cos(angle * RADIANS),
+    ];
+    /** All that is within `edge` of a piece of pie. It is what the arm can reach. */
+    const fan = (radius: number, to: number, edge: number): Point[] => {
+      const [a, b] = [start - 90, to - 90];
+      const corner = (angle: number): Point => [
+        radius * Math.cos(angle * RADIANS),
+        radius * Math.sin(angle * RADIANS),
+      ];
+      return [
+        ...arc(radius + edge, a, b),
+        ...arc(edge, b, b + 90, corner(b)),
+        ...arc(edge, b + 90, a + 270),
+        ...arc(edge, a + 270, a + 360, corner(a)),
+      ];
+    };
+    const outline = fan(reach, end, bar.edge);
+    add(slab(outline, base, { round: 1.5 }), "board", { at: middle(0) });
+    const open = holes.map((angle) => {
+      const [x, , z] = on(angle, reach, 0);
+      return circle(lid.radius + 0.4, [x, hub - z]);
+    });
+    add(
+      slab(outline, bar.top - bar.low, { round: 1.5, holes: open }),
+      "board",
+      { at: middle(bar.low) },
+    );
+    const inside = bar.low - base;
+    add(slab(fan(reach - 27 - bar.edge, end, bar.edge - 2), inside), "well", {
+      at: middle(base),
+    });
+    add(
+      slab(fan(reach, start + 11, bar.edge - 2), inside, { round: 0.2 }),
+      "board",
+      { at: middle(base) },
+    );
+
+    const check: Point[] = [
+      [-9, 1],
+      [-5.6, 5.6],
+      [-2, 0],
+      [6.4, 13],
+      [10, 8.6],
+      [-2, -8.4],
+    ];
+    holes.forEach((angle, i) => {
+      add(
+        bench.ring(
+          lid.radius + 0.4,
+          coin.radius + 0.9,
+          bar.top - bar.low - lid.thick,
+          0.3,
+        ),
+        "well",
+        { at: on(angle, reach, bar.low) },
+      );
+      const side: Point[] = [
+        [15.4, 0],
+        [glass.wide, glass.rim],
+        [glass.wide - 1.1, glass.rim],
+        [14.9, glass.floor],
+        [0, glass.floor],
+      ];
+      joint(`glass${i}`, { at: on(angle, reach, base) });
+      add(turned(side, { round: 0.6 }), "glass", {
+        at: on(angle, reach, base),
+        on: `glass${i}`,
+      });
+      print(steps[i]!, 7.8, {
+        at: on(angle, reach + bar.edge, bar.low + 6.6),
+        up: out(angle),
+        bend: reach + bar.edge,
+      });
+      joint(`lid${i}`);
+      joint(`tips lid${i}`, { axis: "x", on: `lid${i}` });
+      add(bench.rod(lid.radius, lid.thick, 0.7), "record", {
+        on: `tips lid${i}`,
+      });
+      add(bench.flat(check), "print", {
+        at: [0, lid.thick, 0],
+        spin: 8,
+        on: `tips lid${i}`,
+      });
+    });
+    for (let i = 0; i < all * most; i += 1) {
+      joint(`coin${i}`);
+      joint(`tips coin${i}`, { axis: "x", on: `coin${i}` });
+      add(bench.rod(coin.radius, coin.thick, 1.5), "follow", {
+        on: `tips coin${i}`,
+      });
+    }
+
+    // The floor in the glass of the charge.
+    const low = on(holes[1], reach, base + glass.floor);
+    joint("stem", { at: low, on: "glass1" });
+    add(bench.rod(3.4, floor.up, 0.2), "record", { at: low, on: "stem" });
+    joint("floor", { at: low, on: "glass1" });
+    joint("tips floor", { at: low, axis: "x", on: "floor" });
+    add(bench.rod(coin.radius - 0.1, floor.thick, 0.5), "record", {
+      at: low,
+      on: "tips floor",
+    });
+
+    // The hub. The tube goes on at the back, and carries the head.
+    add(
+      bench.ring(tube.outer, tube.inner, tube.top - bar.top + 1, 0.4),
+      "record",
+      { at: middle(bar.top - 1) },
+    );
+    add(bench.rod(tube.inner + 0.2, 4, 0.2), "well", { at: middle(bar.top - 1) }); // prettier-ignore
+    const neck = 11;
+    add(
+      slab(bench.sector(tube.inner, tube.outer, 50, 130), neck + 3, {
+        round: 0.4,
+      }),
+      "record",
+      { at: middle(tube.top - 1) },
+    );
+
+    joint("arm", { at: middle(bar.top) });
+    add(
+      bench.ring(ring.outer, ring.inner, ring.high, 1.2),
+      "machine",
+      { at: on(0, reach, ring.low), on: "arm" },
+    );
+    add(bench.ring(24.5, tube.outer + 0.4, 12, 1.2), "machine", {
+      at: middle(tube.top - 12),
+      on: "arm",
+    });
+    const far = Array.from(
+      { length: 21 },
+      (_, i) => mix(tube.outer + 1, reach - 19.4, i / 20),
+    );
+    const side: Point[] = [
+      ...far.toReversed().map((r): Point => [-r, slope(r)]),
+      ...far.map((r): Point => [-r, slope(r) - arm.thick]),
+    ];
+    add(slab(side, arm.wide, { round: 1.4 }), "machine", {
+      at: [-arm.wide / 2, 0, hub],
+      up: "x",
+      on: "arm",
+    });
+
+    const head = { low: tube.top + neck, high: 23.5, radius: 24.5 };
+    joint("head", { at: middle(head.low) });
+    const cap: Point[] = [
+      [head.radius, 0],
+      [head.radius, head.high - 1],
+      [0, head.high],
+    ];
+    add(turned(cap, { round: 2.2 }), "machine", {
+      at: middle(head.low),
+      on: "head",
+    });
+    for (let i = 0; i < workers; i += 1) {
+      const angle = -8 + 90 * i;
+      const at = (y: number): Vector => on(angle, head.radius, head.low + y);
+      const how = { up: out(angle), bend: head.radius, on: "head", paint: "record" } as const; // prettier-ignore
+      print("worker", 5.4, { at: at(18), ...how });
+      print(`${i + 1}`, 11.6, { at: at(8.3), ...how });
+    }
+    // The arm knocks against this.
+    const stop = on(start - 13.6, 60, bar.top - 0.5);
+    add(turned([[2.8, 0], [2.8, 11], [0, 13.5]], { round: 1.6 }), "pin", { at: stop }); // prettier-ignore
+
+    const between = (holes[0] + holes[1]) / 2;
+    bench.lever("key", {
+      at: on(between, reach + 6, base + 3),
+      long: 17,
+      lean: 20,
+      thick: 2.2,
+    });
+    print("key", 6, {
+      at: on(between, reach + bar.edge, base / 2 + 0.4),
+      up: out(between),
+      bend: reach + bar.edge,
+    });
+  },
+  press: {
+    arm: (one) => one.work(),
+    head: (one) => one.crash(),
+    key: (one) => one.send(!one.key),
+  },
+  set(rig, one) {
+    const put = (name: string, pose?: Pose) => {
+      rig.show(name, pose !== undefined);
+      if (!pose) return;
+      rig.place(name, pose.at);
+      rig.turn(name, pose.way);
+      rig.turn(`tips ${name}`, pose.tip);
+      rig.size(name, pose.size);
+    };
+    return () => {
+      const gone = one.out.at;
+      rig.turn("arm", one.arm.at);
+      rig.turn("head", -90 * one.head.at);
+      rig.slide("head", one.pushed.at);
+      rig.turn("key", -one.lever.at);
+      holes.forEach((angle, i) => {
+        const away = one.changes.glasses[i] ? gone : 0;
+        rig.place(`glass${i}`, on(angle, reach + 50 * away, base + 12 * Math.sin(away * Math.PI / 2))); // prettier-ignore
+        rig.size(`glass${i}`, 1 - away);
+        const { far } = one.lids[i]!;
+        const placed = i < one.written;
+        const up = i === one.written ? one.next.lid.at : 0;
+        const lifted = placed && i >= one.changes.lids ? gone : 0;
+        if (placed)
+          put(`lid${i}`, { at: on(angle, reach, bar.top - lid.thick + 40 * lifted), way: 0, tip: 0, size: 1 - lifted }); // prettier-ignore
+        else if (far) {
+          const pose = onArm(ways.lid, far, one.arm.at);
+          put(`lid${i}`, { ...pose, way: pose.way - angle });
+        } else if (up)
+          put(`lid${i}`, { at: [0, tube.top - tube.deep * (1 - up), hub], way: 0, tip: 0, size: 1 }); // prettier-ignore
+        else put(`lid${i}`);
+      });
+      one.coins.forEach((coin, i) => {
+        const pose = one.pose(coin);
+        const left = !["tube", "arm", "ring"].includes(coin.place);
+        if (pose && left && one.changes.glasses[coin.step] && gone) {
+          const angle = holes[coin.step]!;
+          const from = on(angle, reach, base);
+          const to = on(angle, reach + 50 * gone, base + 12 * Math.sin((gone * Math.PI) / 2)); // prettier-ignore
+          pose.size = 1 - gone;
+          pose.at = pose.at.map((v, k) => to[k]! + (v - from[k]!) * pose.size) as unknown as Vector; // prettier-ignore
+        }
+        put(`coin${i}`, pose);
+      });
+      const raised = one.lift.at;
+      rig.stretch("stem", Math.max(0.002, raised));
+      const [x, y, z] = on(holes[1], reach, base + glass.floor);
+      rig.place("floor", [x, y + floor.up * raised, z]);
+      rig.turn("floor", aside.way);
+      rig.turn("tips floor", floor.tip * raised);
+    };
+  },
+};

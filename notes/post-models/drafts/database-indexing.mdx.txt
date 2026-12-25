@@ -1,0 +1,48 @@
+---
+title: Database Indexing
+date: October 24, 2026
+description: Paying for faster database reads
+idea: An index lets a query skip almost every row.
+tags: [Databases, Architecture, Performance]
+---
+
+import { Sources } from "~/pieces";
+import { RingStick, RowsRead } from "./database-indexing";
+
+InnoDB, the engine MySQL uses by default, keeps the rows of a table in [pages](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_page), sorted by [primary key](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_primary_key). In a table of people that is their ID, so finding ID 4 is quick. Finding who wears ring size 8 is not. The rows aren't sorted by size, so MySQL has to read all of them. That is a [full table scan](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_full_table_scan).
+
+A [secondary index](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html) on `ring_size` is a smaller list, sorted by size, which holds each person's size and ID. MySQL finds size 8 in the index, gets ID 4, and looks up that ID in the table.
+
+Here, each peg is one person's row, as thick as their finger. The stick is the index.
+
+<RingStick />
+
+In MySQL, the table and the index are both [B-trees](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_b_tree). The page at the top says where the other pages start, so MySQL opens only the one it needs. If a query asks for nothing but `ring_size` and `id`, it can stop at the index, which is then called a [covering index](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_covering_index).
+
+Indexes aren't free. They take up space, and every insert has to add an entry to each of them.
+
+## Choosing an index
+
+[This Rust example](https://github.com/wcygan/examples/blob/3205ebd3742799518de1e3c616fe218d9c90d5dd/crates/conceptual-database/examples/index_strategies.rs#L27-L87) makes one million orders and answers the same query with different indexes:
+
+```sql
+SELECT * FROM orders
+WHERE product_id = 7
+  AND state = 'cancelled';
+```
+
+There are 24 matching orders. This is how many rows each index has to read to find them:
+
+<RowsRead />
+
+An index on [both columns](https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html) goes straight to the 24. An index has to skip enough rows to be worth it, though. Change the state to `'shipped'`, which matches 90% of the orders, and the index on state is slower than reading everything.
+
+<Sources
+  items={[
+    {
+      title: "How MySQL Uses Indexes",
+      href: "https://dev.mysql.com/doc/refman/8.4/en/mysql-indexes.html",
+      from: "MySQL documentation",
+    },
+  ]}
+/>

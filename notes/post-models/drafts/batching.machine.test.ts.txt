@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import { crowds, machine, scene, type WheelMachine } from "./batching.machine";
+
+const rest = (one: WheelMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(12);
+};
+const go = (one: WheelMachine) => {
+  one.go();
+  rest(one);
+};
+const says = (one: WheelMachine) => scene.says(one.now());
+/** Who is in the lowest cabin on the left, at full price, or on the right, at half price. */
+const rider = (one: WheelMachine, side: "full" | "half") =>
+  [...one.batch, ...one.others].find((peg) => {
+    const [x, y] = one.where(peg);
+    return peg.at.in === "cabin" && y < 30 && x < 0 === (side === "full");
+  });
+const anything = (one: WheelMachine, next: () => number) => {
+  const what = next();
+  if (what < 0.6) one.go();
+  else if (what < 0.85) one.ask(crowds[Math.floor(next() * 3)]!);
+  else one.touch(Math.floor(next() * one.others.length));
+};
+/** Turns the wheel until the batch is done, and counts in how many turns its line waits. */
+const finish = (one: WheelMachine) => {
+  let [turns, waits] = [0, 0];
+  for (; one.now().answered < 4; turns += 1) {
+    expect(turns).toBeLessThan(30);
+    go(one);
+    if (one.now().news === "waits") waits += 1;
+  }
+  return { turns, waits };
+};
+
+describe("the Ferris wheel", () => {
+  it("opens with a taken cabin at your gate, and the next one is empty", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ line: 2, answered: 0, news: "waits" });
+    expect(says(one)).toContain("5,000 of your requests wait");
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({ line: 1, answered: 0, news: "runs" });
+    expect(one.batch).toContain(rider(one, "half"));
+  });
+  it("costs half, however long your batch waits", () => {
+    const [nobody, some, everyone] = crowds.map((crowd) => {
+      const one = machine();
+      finish(one);
+      one.ask(crowd);
+      go(one);
+      const { waits } = finish(one);
+      expect(says(one)).toBe(
+        "All 10,000 requests are answered, for $20 instead of $40.",
+      );
+      return waits;
+    }) as [number, number, number];
+    expect(nobody).toBe(0);
+    expect(some).toBeGreaterThan(nobody);
+    expect(everyone).toBeGreaterThan(some + 2);
+  });
+  it("serves who can't wait first, and gives you every place that is left", () => {
+    const next = dice(5);
+    const one = machine();
+    for (let i = 0; i < 300; i += 1) {
+      anything(one, next);
+      if (next() < 0.5) one.step(next() * 1.5);
+      else {
+        rest(one);
+        // Whoever still asks stands behind another blue peg, and never behind you.
+        if (one.others.some(({ asks }) => asks))
+          expect(one.others).toContain(rider(one, "full"));
+        if (one.now().line) expect(rider(one, "half")).toBeDefined();
+      }
+    }
+  });
+  it("keeps four orange pegs, and never puts two pegs in one place", () => {
+    const next = dice(11);
+    const one = machine();
+    for (let i = 0; i < 300; i += 1) {
+      anything(one, next);
+      for (let left = next() * 1.2; left > 0; left -= 1 / 30) {
+        one.step(1 / 30);
+        const places = [...one.batch, ...one.others].map((p) => one.where(p));
+        places.forEach(([x, y, z], a) =>
+          places.slice(a + 1).forEach(([x2, y2, z2]) => {
+            // Side by side, or one above the other.
+            const apart = Math.hypot(x - x2, z - z2) > 13;
+            expect(apart || Math.abs(y - y2) > 21).toBe(true);
+          }),
+        );
+      }
+    }
+    rest(one);
+    const { line, answered } = one.now();
+    const riding = one.batch.filter(({ at }) => at.in === "cabin").length;
+    expect(line + riding + answered).toBe(4);
+  });
+  it("remembers one more press while it is busy, but shows the end of a batch", () => {
+    const one = machine();
+    one.go();
+    one.step(0.4);
+    one.go();
+    expect(one.now().again).toBe(true);
+    rest(one);
+    expect(one.now()).toMatchObject({ line: 1, answered: 1, again: false });
+    // Also while somebody gets on, after the reader chose another crowd.
+    one.ask("everyone");
+    one.step(0.1);
+    one.go();
+    rest(one);
+    expect(one.now()).toMatchObject({ news: "waits", again: false });
+    // One press too many in the last turn doesn't bring a new batch.
+    const last = machine();
+    for (let left = finish(machine()).turns; left > 1; left -= 1) go(last);
+    last.go();
+    last.step(0.2);
+    last.go();
+    rest(last);
+    expect(last.now()).toMatchObject({ answered: 4, line: 0, again: false });
+  });
+});

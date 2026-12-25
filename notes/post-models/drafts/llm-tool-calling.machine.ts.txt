@@ -1,0 +1,696 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  smooth,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A robot at its desk is the model, and the paper in front of it is the conversation.
+ * Its only hand is a pen, and its arm reaches the paper and nothing else, so it can
+ * ask for the files and not get them. The reader is the code. They pull the paper
+ * over to their side, and the drawer comes along. Then three names lie on the paper.
+ *
+ * A latch can hold the drawer. The paper still comes, and goes back with a "no".
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+const RADIAN = Math.PI / 180;
+/** The front is toward the reader. The top slopes down to them, from back to front. */
+const desk = { half: 122, wall: 13, front: 34, back: -36, low: 41, slope: 16 };
+const [cos, sin] = [
+  Math.cos(desk.slope * RADIAN),
+  Math.sin(desk.slope * RADIAN),
+];
+const high = desk.low + ((desk.front - desk.back) * sin) / cos;
+/** Away from the sloping top. */
+const off: Vector = [0, cos, sin];
+/** A place on the sloping top: across, down from its back edge, and above it. */
+const on = (x: number, down: number, up = 0): Vector => [
+  x,
+  high - down * sin + up * cos,
+  desk.back + down * cos + up * sin,
+];
+
+/** The drawer is left of here. The block that carries the paper is right of it. */
+const split = -18;
+const inside = desk.half - desk.wall;
+/** How far they come out. */
+const far = 42;
+const sheet = { x: 45.5, top: 4, wide: 117, long: 64, thick: 1.8 };
+/** Where every line on the paper begins, except the orange one. */
+const edge = sheet.x - 52;
+/** A place on the paper: across, down from its top, and above it. */
+const paper = (x: number, down: number, up = 0) =>
+  on(x, sheet.top + down, sheet.thick + up);
+
+/** What the model writes. Both lines have a place, so its pen has to go there. */
+const request = { from: sheet.x - 53, to: sheet.x + 53, down: 23.4 };
+const answer = { from: edge, to: edge + 30, unknown: edge + 47, down: 56.4 };
+/** The names of the three files: how long each is, and where it is on its card. */
+const names = [40, 28, 34].map((wide, i) => ({
+  wide,
+  card: [-64 - 7 + i * 7, 15 - i * 12] as const,
+  down: 36.4 + i * 5.5,
+}));
+const card = { wide: 62, high: 26, thick: 3.6, low: 8.6 };
+/** The latch turns around this place, on the wall at the left. */
+const hinge: Vector = [-desk.half + desk.wall / 2, 28.6, desk.front];
+const sign: Vector = [hinge[0], 13.8, desk.front];
+
+const robot = { x: 15, z: -60, seat: 20 };
+const neck: Vector = [robot.x, robot.seat + 54, robot.z];
+const shoulder: Vector = [robot.x + 29, robot.seat + 43, robot.z + 2];
+/** Its arm has two equal links. The pen stands a little to the side. */
+export const link = 52;
+const pen = { grip: 25, way: unit([0.34, 0.88, -0.3]) };
+/** Where the pen waits: beside the paper, and above it. */
+const rest = { x: sheet.x + 60, down: 26, up: 15 };
+
+function unit([x, y, z]: Vector): Vector {
+  const long = Math.hypot(x, y, z);
+  return [x / long, y / long, z / long];
+}
+const add3 = (a: Vector, b: Vector, by = 1): Vector => [
+  a[0] + b[0] * by,
+  a[1] + b[1] * by,
+  a[2] + b[2] * by,
+];
+const dot = (a: Vector, b: Vector) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/** Who has the paper, and what they do with it. */
+export type Phase = "asks" | "waits" | "works" | "ready" | "answers" | "done";
+export interface Exchange {
+  phase: Phase;
+  /** Whether your code left the drawer shut for this request. */
+  refused: boolean;
+  /** Whether it will do so for the next one. */
+  no: boolean;
+  /** Whether nobody has to press anything now. */
+  busy: boolean;
+}
+
+export class DeskMachine extends Machine<Exchange> {
+  phase: Phase = "asks";
+  refused = false;
+  no = false;
+  /** How far the paper is out, and whether the drawer came along. */
+  readonly slide = new Glide(0, { fast: 105, quick: 460 });
+  #together = false;
+  /** A drawer that the latch holds only rattles. */
+  readonly #rattle = new Swing(0, { stiff: 900, loose: 0.7, low: 0, high: 1.5 }); // prettier-ignore
+  readonly latch = new Glide(0, { fast: 460 });
+  /** How much of its two lines the model has written. */
+  readonly request = new Glide(1, { fast: 0.85, quick: 6 });
+  readonly answer = new Glide(0, { fast: 1.9, quick: 12 });
+  /** How far the names, and the "no", are on their way to the paper. */
+  readonly names = names.map(() => new Glide(0, { fast: 2.3, quick: 14 }));
+  readonly refusal = new Glide(0, { fast: 1.9, quick: 12 });
+  /** How far a hand has taken the old sheet away. */
+  readonly old = new Glide(0, { fast: 2.4 });
+  /** The pen: across, down the slope, and above the paper. */
+  readonly pen = {
+    x: new Glide(request.to, { fast: 300 }),
+    down: new Glide(sheet.top + request.down, { fast: 220 }),
+    up: new Glide(0, { fast: 90, quick: 700 }),
+  };
+  /** The head: to the side, down, and tilted. */
+  readonly head = {
+    side: new Glide(13, { fast: 80, quick: 260 }),
+    down: new Glide(12, { fast: 60, quick: 200 }),
+    tilt: new Glide(0, { fast: 40, quick: 120 }),
+  };
+  /** The page opens at the end of the orange line. The pen is still on the paper. */
+  #opens = true;
+  /** Where the reader wants the paper: from a button, or while their hand holds it. */
+  #goal = 0;
+  #hand?: { from: number; to: number };
+  #pause = 0;
+
+  protected greet() {
+    this.#go();
+  }
+  #go() {
+    this.#opens = false;
+    this.begin();
+  }
+  /** The next move of your code. While the model writes, it has none. */
+  next() {
+    if (this.phase === "ready") this.#goal = 0;
+    else if (this.phase === "done") {
+      this.phase = "asks";
+      this.request.goal = 0;
+      this.old.goal = 1;
+    } else if (this.request.at === 1 && this.phase !== "answers")
+      this.#goal = far;
+    this.#go();
+  }
+  refuse(no: boolean) {
+    this.no = no;
+    this.#go();
+  }
+  /** The reader pulls or pushes the knob by so much, or lets go of it. */
+  pull(moved?: number) {
+    if (moved === undefined) {
+      const { from = 0, to = 0 } = this.#hand ?? {};
+      if (this.phase !== "done") this.#goal = to > far * (from ? 0.7 : 0.3) ? far : 0; // prettier-ignore
+      this.#hand = undefined;
+    } else {
+      const from = this.#hand?.from ?? this.slide.at;
+      this.#hand = { from, to: clamp(from + moved, 0, far) };
+      if (this.phase === "done" && moved > 8) return this.next();
+    }
+    this.#go();
+  }
+
+  /** Whether everything that your code has to say about the request is on the paper. */
+  get #added() {
+    return this.refused
+      ? this.refusal.at === 1
+      : this.names.every((name) => name.at === 1);
+  }
+  protected read(): Exchange {
+    const { phase, refused, no } = this;
+    const busy =
+      phase === "asks"
+        ? this.request.at < 1
+        : phase === "waits" || phase === "ready"
+          ? this.slide.goal !== this.slide.at || this.#goal !== this.slide.goal
+          : phase !== "done";
+    return { phase, refused, no, busy };
+  }
+
+  protected move(seconds: number) {
+    if (this.#opens) return false;
+    let moving = this.#pause > 0;
+    const go = (part: { step(seconds: number): boolean }) => {
+      moving = part.step(seconds) || moving;
+    };
+    const { slide, latch, pen: tip } = this;
+    this.#pause = Math.max(0, this.#pause - seconds);
+
+    // The latch turns only while the drawer is shut.
+    latch.goal = this.no && (slide.at === 0 || !this.#together) ? 90 : 0;
+    if (slide.at > 0 && this.#together) latch.goal = latch.at;
+    go(latch);
+
+    // The paper stays while the pen is on it, and while something is added to it.
+    const free = tip.up.at > 5 && latch.still;
+    const adding = this.phase === "works" && slide.at === far;
+    if (this.phase === "waits" && !free) slide.goal = 0;
+    else if (adding) slide.goal = far;
+    else if (this.phase === "asks" || this.phase === "answers") slide.goal = 0;
+    else if (this.phase === "done") slide.goal = this.#goal = 0;
+    else slide.goal = this.#hand?.to ?? this.#goal;
+    const shut = slide.at === 0;
+    go(slide);
+    if (shut && slide.at > 0) {
+      this.#together = latch.at < 45;
+      if (!this.#together) this.#rattle.speed = 90;
+    }
+    go(this.#rattle);
+
+    if (this.phase === "waits" && slide.at > 0) {
+      this.phase = "works";
+      this.refused = !this.#together;
+      this.#pause = 0;
+    } else if (this.phase === "works") {
+      if (slide.at === 0) {
+        // They pushed it back before anything was added: nothing has changed.
+        this.phase = "waits";
+        this.refused = false;
+      } else if (adding) this.#add(go);
+    } else if (this.phase === "ready" && slide.at === 0) {
+      this.phase = "answers";
+      this.#pause = 0.75;
+    }
+    this.#write(go);
+    this.#look(go);
+    return moving;
+  }
+
+  /** Your code reads the drawer, or says no, and adds that to the paper. */
+  #add(go: (part: Glide) => void) {
+    const { names, refusal } = this;
+    if (this.refused) refusal.goal = 1;
+    else
+      names.forEach((name, i) => {
+        if (!i || names[i - 1]!.at > 0.45) name.goal = 1;
+      });
+    for (const part of [refusal, ...names]) go(part);
+    if (!this.#added) return;
+    this.phase = "ready";
+    this.#goal = far;
+  }
+
+  /** The model writes only on a paper that lies before it. */
+  #write(go: (part: Glide) => void) {
+    const { old, pen: tip } = this;
+    go(old);
+    if (old.at === 1) {
+      // Under the old sheet is a new one, with the same question.
+      old.put(0);
+      for (const part of [this.request, this.answer, this.refusal, ...this.names]) part.put(0); // prettier-ignore
+      this.refused = false;
+    }
+    const line =
+      this.phase === "asks" && !old.goal && this.request.at < 1
+        ? { ...request, done: this.request }
+        : this.phase === "answers" && this.answer.at < 1
+          ? { ...answer, to: this.refused ? answer.unknown : answer.to, done: this.answer } // prettier-ignore
+          : undefined;
+    if (!line) {
+      tip.up.goal = rest.up;
+      if (tip.up.at > 5) {
+        tip.x.goal = rest.x;
+        tip.down.goal = rest.down;
+        if (this.phase === "asks" && !old.goal) this.phase = "waits";
+        if (this.phase === "answers") this.phase = "done";
+      }
+    } else {
+      const x = mix(line.from, line.to, line.done.at);
+      const down = sheet.top + line.down;
+      const there = Math.hypot(tip.x.at - x, tip.down.at - down) < 2.6;
+      tip.up.goal = there && !this.#pause ? 0 : 8;
+      if (there && tip.up.at === 0) {
+        line.done.goal = 1;
+        go(line.done);
+        tip.x.put(mix(line.from, line.to, line.done.at));
+        const stroke = Math.sin(line.done.at * (line.to - line.from) * 0.42);
+        tip.down.put(down + 1.7 * stroke * (line.done.at < 1 ? 1 : 0));
+      } else if (tip.up.at > 3 || there) {
+        tip.x.goal = x;
+        tip.down.goal = down;
+      }
+    }
+    for (const part of [tip.x, tip.down, tip.up]) go(part);
+  }
+
+  /** It looks at what it writes, and then at the reader, who has to do something. */
+  #look(go: (part: Glide) => void) {
+    const { side, down, tilt } = this.head;
+    const works = this.phase === "asks" || this.phase === "answers";
+    side.goal = works ? clamp((this.pen.x.at - robot.x) * 0.16, -7, 13) : -15;
+    down.goal = works ? 12 : -4;
+    tilt.goal = works ? 0 : this.phase === "done" ? -6 : 7;
+    for (const part of [side, down, tilt]) go(part);
+  }
+
+  /** How far the drawer is open. */
+  get drawer() {
+    return this.#together ? this.slide.at : this.#rattle.at;
+  }
+  /** Where the tip of the pen is. */
+  get tip(): Vector {
+    const { x, down, up } = this.pen;
+    return on(x.at, down.at, sheet.thick + 0.5 + up.at);
+  }
+}
+
+export const machine = () => new DeskMachine();
+
+/** Where the arm holds a pen whose tip is there. */
+export const held = (tip: Vector) => add3(tip, pen.way, pen.grip);
+/** How far the arm has to reach for that. */
+export const reach = (wrist: Vector) =>
+  Math.hypot(...add3(wrist, shoulder, -1));
+/** Where its elbow is then: out to the side, and up. */
+function elbow(wrist: Vector): Vector {
+  const way = unit(add3(wrist, shoulder, -1));
+  const half = Math.min(reach(wrist), 2 * link - 0.01) / 2;
+  const pole: Vector = [0.75, 0.6, -0.35];
+  const aside = unit(add3(pole, way, -dot(pole, way)));
+  return add3(
+    add3(shoulder, way, half),
+    aside,
+    Math.sqrt(link ** 2 - half ** 2),
+  );
+}
+/** From a card in the drawer, or from the latch, to the paper, in a hand. */
+function carried(from: Vector, to: Vector, done: number, over: number): Vector {
+  const part = smooth(done);
+  const at = from.map((v, k) => mix(v, to[k]!, part)) as [number, number, number]; // prettier-ignore
+  at[1] += 4 * over * part * (1 - part);
+  return at;
+}
+
+/** An upright outline as seen from the side: how far to the front, how high, how round. */
+function profile(
+  corners: readonly (readonly [z: number, y: number, round: number])[],
+) {
+  return corners.flatMap(([z, y, round], i): Point[] => {
+    const toward = (step: number) => {
+      const [tz, ty] = corners[(i + step + corners.length) % corners.length]!;
+      const part = Math.min(round / Math.hypot(tz - z, ty - y), 0.49);
+      return [mix(z, tz, part), mix(y, ty, part)] as const;
+    };
+    const [from, to] = [toward(-1), toward(1)];
+    return Array.from({ length: 9 }, (_, k): Point => {
+      const [a, b] = [mix(from[0], z, k / 8), mix(z, to[0], k / 8)];
+      const [c, d] = [mix(from[1], y, k / 8), mix(y, to[1], k / 8)];
+      return [-mix(a, b, k / 8), mix(c, d, k / 8)];
+    });
+  });
+}
+
+export const scene: ModelScene<DeskMachine> = {
+  label:
+    "A robot sits behind a wide desk. It is the model. A sheet of paper, the conversation, lies on the sloping top, and the robot's only hand is a pen on an arm that reaches just that far. Beside the paper is a shut drawer with the name src/components and three files in it. A black knob on the reader's side pulls the paper out of the robot's reach, and the drawer with it. A latch can hold the drawer shut.",
+  says({ phase, refused }) {
+    switch (phase) {
+      case "asks":
+        return "The model writes its request, list_directory. It can't open the drawer itself.";
+      case "waits":
+        return "The model has asked and waits. The drawer stays shut until your code opens it.";
+      case "works":
+        return "Your code has the request. The model can do nothing but wait.";
+      case "ready":
+        return refused
+          ? "Your code kept the drawer shut and added “no”. The model hasn't seen it yet."
+          : "Your code opened the drawer and added 3 names. The model hasn't seen them yet.";
+      case "answers":
+        return refused
+          ? "The model reads “no” and writes its answer."
+          : "The model reads 3 names, not the files, and writes its answer.";
+      default:
+        return refused
+          ? "The model read “no”. It never saw the files, so it can't tell you."
+          : "The model answered from the 3 names. It never saw the files.";
+    }
+  },
+  size: [644, 440],
+  view: { turn: -15, lean: 27, at: [2, 47, 0], across: 288 },
+  names: [
+    { text: "the model", at: [-62, 104, -60] },
+    { text: "your code", at: [92, -14, 60] },
+  ],
+  build(bench) {
+    const { add, print, joint } = bench;
+
+    // ---- the desk
+    const wall = profile([
+      [desk.front, 0, 3],
+      [desk.front, desk.low + 2.4, 10],
+      [desk.back - 7, high + 4.4, 10],
+      [desk.back - 7, 0, 3],
+    ]);
+    for (const x of [-desk.half, inside])
+      add(bench.slab(wall, desk.wall, { round: 2 }), "board", {
+        at: [x, 0, 0],
+        up: "x",
+      });
+    const rail = [2 * inside + 2, high - 3.6, 5] as const;
+    add(bench.block(...rail), "board", { at: [0, 4, desk.back - 3] });
+    add(bench.block(rail[0], rail[1] - 4, 1.4, { round: 0.3 }), "well", {
+      at: [0, 4, desk.back + 0.4],
+    });
+    add(bench.block(rail[0], 4, 62), "well", { at: [0, 0, desk.back + 30] });
+    // The drawer is under this part of the top, which stays.
+    const deep = (desk.front - desk.back) / cos;
+    const lid = { wide: split + inside - 0.8, thick: 6.4 };
+    add(
+      bench.slab(bench.rect(lid.wide, deep, 2.4), lid.thick, { round: 1.4 }),
+      "board",
+      { at: on(-inside + lid.wide / 2, deep / 2, -lid.thick), up: off },
+    );
+    // The latch covers this word as long as it is open.
+    print("no", 6.6, { at: sign, up: "z" });
+    joint("latch", { at: hinge, axis: "z" });
+    const bar = bench.moved(bench.rect(10, 27, 4.9), [0, -8.5]);
+    add(bench.slab(bar, 4.6, { round: 1.4 }), "machine", {
+      at: add3(hinge, [0, 0, 1.6]),
+      up: "z",
+      on: "latch",
+    });
+    add(bench.rod(2.4, 3), "machine", { at: add3(hinge, [0, 0, -1]), up: "z", on: "latch" }); // prettier-ignore
+
+    // ---- the drawer, with three files
+    joint("drawer", { axis: "z" });
+    const box = { wide: lid.wide - 1.2, x: -inside + lid.wide / 2, low: 4 };
+    add(bench.slab(bench.rect(box.wide, 30.4, 3.4), 7, { round: 1.4 }), "record", {
+      at: [box.x, box.low + 15.2, desk.front - 7],
+      up: "z",
+      on: "drawer",
+    }); // prettier-ignore
+    print("src/components", 6.5, {
+      at: [box.x + 0.6, 14, desk.front],
+      up: "z",
+      on: "drawer",
+      mono: true,
+    });
+    add(bench.block(box.wide - 3, 3, 58), "board", { at: [box.x, box.low + 1, -1], on: "drawer" }); // prettier-ignore
+    for (const way of [-1, 1])
+      add(bench.block(3, 25, 58, { corner: 1, round: 0.8 }), "board", {
+        at: [box.x + way * (box.wide / 2 - 3), box.low + 1, -1],
+        on: "drawer",
+      });
+    const [w, h] = [card.wide / 2, card.high / 2];
+    const file = bench.polygon([[-w, -h], [w, -h], [w, h - 8], [w - 8, h], [-w, h]], 2); // prettier-ignore
+    for (const { wide, card: [x, z] } of names) {
+      add(bench.slab(file, card.thick, { round: 0.9 }), "record", {
+        at: [x, card.low + h, z],
+        up: "z",
+        on: "drawer",
+      }); // prettier-ignore
+      add(bench.flat(bench.rect(wide, 2.8, 1.3)), "print", {
+        at: lineOf(x, z, wide),
+        up: "z",
+        on: "drawer",
+      });
+    }
+
+    // ---- the block with the paper
+    joint("slide", { axis: "z" });
+    const block = profile([
+      [desk.front, 4, 2],
+      [desk.front, desk.low, 3],
+      [desk.back + 1.2, high - 0.3, 3],
+      [desk.back + 1.2, 5, 2],
+    ]);
+    add(bench.slab(block, inside - split - 0.8, { round: 1.6 }), "board", {
+      at: [split, 0, 0],
+      up: "x",
+      on: "slide",
+    });
+    joint("knob", { at: [sheet.x, 21, desk.front], axis: "z", on: "slide" });
+    const knob: Point[] = [
+      [5, 0],
+      [4.6, 6],
+      [9.2, 9],
+      [10, 13],
+      [8.2, 17],
+      [0, 18],
+    ];
+    add(bench.turned(knob, { round: 2 }), "machine", {
+      at: [sheet.x, 21, desk.front],
+      up: "z",
+      on: "knob",
+    });
+
+    // The paper is a pad: under each sheet is a new one.
+    const middle = on(sheet.x, sheet.top + sheet.long / 2);
+    const lies = { up: off, on: "slide" } as const;
+    const pad = bench.rect(sheet.wide, sheet.long, 3);
+    add(bench.slab(pad, sheet.thick - 0.3, { round: 0.5 }), "record", {
+      at: middle,
+      ...lies,
+    });
+    const question = "How many files?";
+    print(question, 6, {
+      at: paper(edge, 8.4, -0.3),
+      ...lies,
+      align: "left",
+    });
+    joint("sheet", { at: middle, on: "slide" });
+    const written = { up: off, on: "sheet" } as const;
+    add(bench.slab(pad, 0.4, { round: 0.15 }), "record", { at: add3(middle, off, sheet.thick - 0.4), ...written }); // prettier-ignore
+    print(question, 6, { at: paper(edge, 8.4), ...written, align: "left" });
+    const strip = { wide: request.to - request.from + 4, high: 13.8 };
+    add(
+      bench.slab(bench.rect(strip.wide, strip.high, 3), 0.5, { round: 0.2 }),
+      "follow",
+      { at: paper(sheet.x, request.down), ...written },
+    );
+    print("list_directory", 8.5, {
+      at: paper(sheet.x, request.down + 0.2, 0.5),
+      ...written,
+      mono: true,
+    });
+    // White paper hides what isn't written yet. It gets shorter before the pen.
+    const hides = (name: string, x: number, down: number, long: number, high: number) => {
+      joint(name, { at: paper(x, down, 0.75), axis: "x", on: "sheet" });
+      add(bench.flat(bench.rect(long, high, 0.5)), "record", {
+        at: paper(x - long / 2, down, 0.75),
+        up: off,
+        on: name,
+      });
+    }; // prettier-ignore
+    hides("unasked", sheet.x + strip.wide / 2 + 0.5, request.down, strip.wide + 1, strip.high + 0.6); // prettier-ignore
+    hides("unanswered", edge + 56, answer.down, 57, 11);
+    for (const [name, text] of [
+      ["count", "3 files"],
+      ["unknown", "I can’t tell"],
+    ] as const) {
+      joint(name, { on: "sheet" });
+      print(text, 7.4, {
+        at: paper(edge, answer.down),
+        up: off,
+        on: name,
+        align: "left",
+      });
+    }
+    names.forEach(({ wide, down }, i) => {
+      const at = paper(edge + wide / 2, down);
+      joint(`name${i}`, { at, axis: "x", on: "sheet" });
+      add(bench.slab(bench.rect(wide, 2.8, 1.35), 0.7, { round: 0.2 }), "print", { at, up: off, on: `name${i}` }); // prettier-ignore
+    });
+    joint("refusal", { at: refusalAt, axis: "x", on: "sheet" });
+    print("no", 6.6, { at: refusalAt, up: off, on: "refusal" });
+
+    // ---- the robot
+    const { x, z, seat } = robot;
+    const stool: Point[] = [
+      [20, 0],
+      [20, 3],
+      [6, 6],
+      [5, 9],
+      [5, 13],
+      [21, 15],
+      [23, 19.4],
+      [0, 20],
+    ];
+    add(bench.turned(stool, { round: 1.6 }), "board", { at: [x, 0, z] });
+    add(bench.slab(bench.rect(50, 34, 12), 50, { round: 7 }), "record", { at: [x, seat, z] }); // prettier-ignore
+    add(bench.rod(8.4, 9), "record", { at: [x, seat + 48, z] });
+    add(bench.ball(8.6), "record", { at: shoulder });
+    joint("side", { at: neck, axis: "y" });
+    joint("down", { at: neck, axis: "x", on: "side" });
+    joint("head", { at: neck, axis: "z", on: "down" });
+    const face = z + 20;
+    const skull = seat + 76;
+    add(bench.slab(bench.rect(60, 44, 16), 40, { round: 8 }), "record", {
+      at: [x, skull, z - 20],
+      up: "z",
+      on: "head",
+    });
+    add(
+      bench.slab(bench.rect(50, 31, 12), 6, {
+        round: 1.8,
+        holes: [bench.rect(43, 24, 9)],
+      }),
+      "record",
+      { at: [x, skull - 2, face - 4], up: "z", on: "head" },
+    );
+    add(bench.flat(bench.rect(44, 25, 9)), "board", {
+      at: [x, skull - 2, face + 0.1],
+      up: "z",
+      on: "head",
+    });
+    const eye: Point[] = [
+      [4.7, 0],
+      [4.3, 1.4],
+      [2.2, 2.3],
+      [0, 2.5],
+    ];
+    const ear: Point[] = [
+      [8, 0],
+      [8, 3.4],
+      [5.4, 5.4],
+      [0, 5.8],
+    ];
+    for (const way of [-1, 1]) {
+      add(bench.turned(eye, { round: 0.6 }), "machine", {
+        at: [x + way * 11.5, skull - 3.5, face + 0.2],
+        up: "z",
+        on: "head",
+      });
+      add(bench.turned(ear, { round: 1.4 }), "pin", {
+        at: [x + way * 29, skull - 1, z],
+        up: way < 0 ? "-x" : "x",
+        on: "head",
+      });
+    }
+    // Each link has a ball at its end. `span` makes it shorter, so it is drawn longer.
+    const bone = (radius: number, end: number): Point[] => [
+      [0, 0],
+      [radius, 0],
+      ...Array.from({ length: 11 }, (_, i): Point => {
+        const angle = mix(-0.27, 0.5, i / 10) * Math.PI;
+        const long = (end * Math.sin(angle) * 100) / link;
+        return [i < 10 ? end * Math.cos(angle) : 0, 100 + long];
+      }),
+    ];
+    joint("upper", { at: shoulder });
+    add(bench.turned(bone(5, 7.4)), "record", { at: shoulder, on: "upper" });
+    joint("lower", { at: shoulder });
+    add(bench.turned(bone(4.6, 6)), "record", { at: shoulder, on: "lower" });
+    joint("pen");
+    const barrel: Point[] = [
+      [0, 0],
+      [0.9, 1.4],
+      [3.7, 11],
+      [3.9, 46],
+      [2.8, 49],
+      [0, 49.6],
+    ];
+    add(bench.turned(barrel, { round: 0.6 }), "machine", { up: pen.way, on: "pen" }); // prettier-ignore
+  },
+  press: {
+    knob: (one) => one.next(),
+    drawer: (one) => one.next(),
+    latch: (one) => one.refuse(!one.no),
+  },
+  pull: { knob: (one, moved) => one.pull(moved) },
+  set(rig, one) {
+    const flat = on(sheet.x, sheet.top + sheet.long / 2);
+    return () => {
+      rig.slide("slide", one.slide.at);
+      rig.slide("drawer", one.drawer);
+      rig.turn("latch", one.latch.at);
+
+      const gone = smooth(one.old.at);
+      rig.place("sheet", add3(flat, [0, 46, 26], gone));
+      rig.size("sheet", 1 - gone);
+      rig.stretch("unasked", 1 - one.request.at);
+      rig.stretch("unanswered", 1 - (one.answer.at * (one.refused ? answer.unknown - edge : answer.to - edge)) / 56); // prettier-ignore
+      rig.show("unanswered", one.answer.at < 1);
+      rig.show("count", one.answer.at > 0 && !one.refused);
+      rig.show("unknown", one.answer.at > 0 && one.refused);
+      one.names.forEach(({ at }, i) => {
+        const { wide, down, card } = names[i]!;
+        const from = lineOf(card[0], card[1], wide);
+        rig.show(`name${i}`, at > 0);
+        rig.place(`name${i}`, carried(from, paper(edge + wide / 2, down), at, 20)); // prettier-ignore
+        rig.turn(`name${i}`, (90 - desk.slope) * (1 - smooth(at)));
+      });
+      rig.show("refusal", one.refusal.at > 0);
+      rig.place("refusal", carried(add3(sign, [0, 0, -far]), refusalAt, one.refusal.at, 34)); // prettier-ignore
+      rig.turn("refusal", (90 - desk.slope) * (1 - smooth(one.refusal.at)));
+
+      rig.turn("side", one.head.side.at);
+      rig.turn("down", one.head.down.at);
+      rig.turn("head", one.head.tilt.at);
+      const wrist = held(one.tip);
+      const bend = elbow(wrist);
+      rig.span("upper", shoulder, bend);
+      rig.span("lower", bend, wrist);
+      rig.place("pen", one.tip);
+    };
+  },
+};
+
+/** Where the name of a file is on its card. */
+function lineOf(x: number, z: number, wide: number): Vector {
+  return [
+    x - card.wide / 2 + 4 + wide / 2,
+    card.low + card.high - 4,
+    z + card.thick,
+  ];
+}
+/** Where the "no" goes on the paper. */
+const refusalAt = paper(edge + 6, 41);

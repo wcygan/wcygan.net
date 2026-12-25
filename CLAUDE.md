@@ -112,6 +112,7 @@ Rules:
   contrast.
 - In drawings, orange is the one thing to follow and blue is the other, when there
   are two. The rest is black, white and warm gray. Color never says anything alone.
+  A red box, as in `/commit-log`, shows where to look now.
 - Editorial raster images use a `1px` inset outline of `oklch(0 0 0 / 0.1)`.
   Transparent diagrams and artwork may opt out when an outline damages the
   image.
@@ -296,8 +297,14 @@ shapes, the rules and the parts of a post. What it means for this repository:
 - **Drawings live beside the post** that needs them, in `src/posts/<slug>.tsx`.
   `src/posts/posts.test.tsx` draws each of them in all its states, wide and
   narrow. What any post could use belongs in `src/pieces`.
-- **Pieces only.** Both its flat and its tilted view are plain SVG. Don't bring a
-  3D engine, a second look, a frame, a play button or a free camera into a post.
+- **Pieces only.** Its flat and its tilted view are plain SVG. Don't bring a second
+  look, a frame, a play button or a free camera into a post.
+- **Show the real system, not a metaphor.** A visual has the system's own parts, names,
+  data and states: tables, logs, code, terminals, timelines, and services with messages
+  between them. `/change-data-capture` is the one to copy. Memory, drives and processors
+  belong only where memory against disk is the lesson, as in `/commit-log`. The parts are
+  in `src/pieces`: `server.tsx`, `rack.tsx` and `screen.tsx`.
+- No post shows a 3D model now. `notes/post-models/README.md` says why.
 - **A drawing gets a control only when the reader can ask "what if?".** Controls
   are outside the drawing, work without hover, and are at least `44x44px`. So are
   copy buttons.
@@ -375,9 +382,11 @@ Check at least:
 | ------------------------------- | ----------------------------------------------------------------------------------- |
 | `/`                             | Full hero wordmark, inline identity row, 3D models, Writing rhythm, IndieWeb footer |
 | `/talking-to-my-computer`       | Simple prose, one drawing, post ending                                              |
-| `/the-big-database-at-work`     | Five drawings, a list, sources, and the desktop list of contents                    |
+| `/the-big-database-at-work`     | Three systems at work, sources, and the desktop list of contents                    |
 | `/n-plus-one-sql-query`         | A photo, a drawing that plays once, and code with marked lines                      |
-| `/sharding-versus-partitioning` | A tilted drawing with a switch                                                      |
+| `/sharding-versus-partitioning` | A photo, and two designs side by side, one above the other on a phone               |
+| `/change-data-capture`          | Services, a log and two readers: every step, the switch, and reduced motion         |
+| `/replication`                  | Two servers: every step, a read in the middle of a write, and reduced motion        |
 | `/street-maps`                  | Map containment and responsive height                                               |
 | `/mermaid-diagrams`             | Static SVG rendering                                                                |
 | `/ascii-animation`              | Monospace art and overflow                                                          |

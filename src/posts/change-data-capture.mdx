@@ -9,7 +9,7 @@ imageAlt: The NYSE trading floor ringed with screens streaming quotes
 imageCaption: "Updates being streamed to a trading floor."
 ---
 
-import { Readers } from "./change-data-capture";
+import { Pipeline } from "./change-data-capture";
 
 Someone subscribes to your website, so the application runs this:
 
@@ -21,9 +21,9 @@ WHERE id = 42;
 
 The cache and the search index still say `free`. [Change data capture](https://en.wikipedia.org/wiki/Change_data_capture) brings them up to date. Postgres already records every change in its [write-ahead log](https://www.postgresql.org/docs/current/wal-intro.html). [Debezium](https://debezium.io/documentation/reference/stable/connectors/postgresql.html) reads that log and copies each change into a [Kafka topic](https://kafka.apache.org/intro/), where other programs can read them in order.
 
-<Readers />
+<Pipeline />
 
-Each reader remembers how far it got. A slow one doesn't hold up the others, and none of them has to keep asking the database what's new.
+Each reader remembers how far it got, and Kafka [keeps the changes](https://kafka.apache.org/intro/) after they are read. So a slow reader doesn't hold up the others, and one that was down goes on where it stopped.
 
 You can run this pipeline yourself with [wcygan/change-data-capture-demo](https://github.com/wcygan/change-data-capture-demo).
 

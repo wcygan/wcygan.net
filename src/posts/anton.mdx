@@ -9,15 +9,15 @@ imageAlt: A black rack in front of a wood-paneled wall, with three small compute
 imageCaption: The three with blue lights are the cluster.
 ---
 
-import { Request } from "./anton";
+import { Tunnel } from "./anton";
 
 This is Anton, my Kubernetes cluster. Each computer is a [MINISFORUM MS‑01](https://www.minisforum.com/collections/station-mini-series/products/minisforum-ms-01) with an i9-13900H, 96 GB of memory and a 500 GB drive. One of them can fail, and the other two carry on.
 
-You can try it from here:
+`cloudflared` runs in the basement and [connects out to Cloudflare](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/), so nothing at home has to accept connections from the internet. A request comes in over a connection that is already open:
 
-<Request />
+<Tunnel />
 
-`cloudflared` runs in the basement and [connects out to Cloudflare](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), so nothing at home has to accept connections from the internet. [Envoy Gateway](https://gateway.envoyproxy.io/) passes your request to a small service that echoes it back.
+[Envoy Gateway](https://gateway.envoyproxy.io/) passes the request to `echo`, a small service that echoes it back.
 
 ## Talos
 

@@ -1,0 +1,371 @@
+import {
+  Glide,
+  Machine,
+  Player,
+  smooth,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * Two scales, one for each machine that wants to lead, and five weights: the votes.
+ * A scale tips at the third weight. There are five weights, and each can only be on
+ * one scale, so at most one scale can tip.
+ *
+ * A was the leader. It is down, and so is its vote.
+ */
+export const voters = ["A", "B", "C", "D", "E"] as const;
+type Voter = (typeof voters)[number];
+type Candidate = "C" | "D";
+const candidates = ["C", "D"] as const;
+
+export interface Vote {
+  term: number;
+  /** How many votes are on each scale. */
+  C: number;
+  D: number;
+  /** Whether some votes are still to come, and whether they are coming now. */
+  open: boolean;
+  voting: boolean;
+  /** Whether D asks for votes at the same moment as C. */
+  both: boolean;
+}
+
+/** Who votes for whom, in this order. */
+const ballots = (both: boolean): readonly (readonly [Voter, Candidate])[] =>
+  both
+    ? [
+        ["C", "C"],
+        ["D", "D"],
+        ["B", "C"],
+        ["E", "D"],
+      ]
+    : [
+        ["C", "C"],
+        ["B", "C"],
+        ["E", "C"],
+        ["D", "C"],
+      ];
+
+const scale = { x: 63, y: 39, z: -8, arm: 36, up: 9 } as const;
+const side = { C: -1, D: 1 } as const;
+/** Where the weights stand before they are used. */
+const home = (voter: Voter): Vector => [
+  (voters.indexOf(voter) - 2) * 35 - 8,
+  12,
+  36,
+];
+/** Places in a pan, from its middle: two in front, and then two behind them. */
+const spots = [
+  [-8.8, 8.8],
+  [8.8, 8.8],
+  [-8.8, -8.8],
+  [8.8, -8.8],
+] as const;
+
+/** The angle of a scale. It rests on its stops: the empty pan up, or the full one down. */
+const beam = () =>
+  new Swing(scale.up, {
+    stiff: 260,
+    loose: 0.8,
+    low: -scale.up,
+    high: scale.up,
+  });
+
+interface Weight {
+  /** The pan it is in, or on its way to or from. */
+  pan: Candidate;
+  spot: number;
+  /** 0 at home, and 1 in the pan. */
+  way: Glide;
+}
+
+export class ElectionMachine extends Machine<Vote> {
+  term = 2;
+  both = false;
+  readonly weights: Record<Voter, Weight>;
+  readonly beams = { C: beam(), D: beam() };
+  /** How far each flag is up. */
+  readonly flags = {
+    C: new Glide(0, { fast: 90 }),
+    D: new Glide(0, { fast: 90 }),
+  };
+  readonly button = new Glide(0, { fast: 40 });
+  readonly toggle = new Glide(0, { fast: 260 });
+  readonly #player = new Player();
+  /** Votes that are still to come. */
+  #left: (readonly [Voter, Candidate])[];
+
+  constructor() {
+    super();
+    const weight = (): Weight => ({
+      pan: "C",
+      spot: 0,
+      way: new Glide(0, { fast: 2.4 }),
+    });
+    this.weights = {
+      A: weight(),
+      B: weight(),
+      C: weight(),
+      D: weight(),
+      E: weight(),
+    };
+    // The page opens in the middle of an election: C has two votes.
+    this.#left = [...ballots(false)];
+    for (let i = 0; i < 2; i += 1) this.#cast().way.put(1);
+  }
+
+  protected greet() {
+    this.elect();
+  }
+  /** Goes on with an open vote, or starts a new term. */
+  elect() {
+    const goesOn = this.#left.length > 0 && !this.#player.busy;
+    this.#player.play(goesOn ? this.#vote() : this.#next());
+    this.begin();
+  }
+  ask(both: boolean) {
+    this.both = both;
+    this.toggle.goal = both ? 40 : 0;
+    this.begin();
+  }
+
+  /** The next voter puts its weight on a scale. */
+  #cast(): Weight {
+    const [voter, pan] = this.#left.shift()!;
+    const weight = this.weights[voter];
+    weight.pan = pan;
+    weight.spot = voters.filter(
+      (other) =>
+        this.weights[other].pan === pan && this.weights[other].way.goal,
+    ).length;
+    weight.way.goal = 1;
+    return weight;
+  }
+  *#vote(): Script {
+    while (this.#left.length) {
+      const weight = this.#cast();
+      yield this.both ? 0.2 : 0.55;
+      if (!this.both) yield () => weight.way.at === 1;
+    }
+  }
+  /** A new term: everybody takes back their vote, and has one again. */
+  *#next(): Script {
+    this.button.goal = -2.5;
+    yield 0.12;
+    this.button.goal = 0;
+    this.term += 1;
+    this.#left = [...ballots(this.both)];
+    for (const { way } of Object.values(this.weights)) way.goal = 0;
+    yield () => voters.every((voter) => this.weights[voter].way.at === 0);
+    yield 0.35;
+    yield* this.#vote();
+  }
+
+  votes(one: Candidate) {
+    return voters.filter((voter) => {
+      const { pan, way } = this.weights[voter];
+      return pan === one && way.at === 1;
+    }).length;
+  }
+  protected read(): Vote {
+    return {
+      term: this.term,
+      C: this.votes("C"),
+      D: this.votes("D"),
+      open: this.#left.length > 0,
+      voting: this.#player.busy,
+      both: this.both,
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    for (const one of candidates) {
+      const before = this.votes(one);
+      for (const voter of voters)
+        if (this.weights[voter].pan === one)
+          moving = this.weights[voter].way.step(seconds) || moving;
+      const now = this.votes(one);
+      const beam = this.beams[one];
+      // A weight that lands pushes the pan, but only the third one tips it.
+      if (now > before) beam.speed -= 70;
+      beam.goal = now >= 3 ? -scale.up : scale.up;
+      this.flags[one].goal = now >= 3 ? 36 : 0;
+      moving = beam.step(seconds) || moving;
+      moving = this.flags[one].step(seconds) || moving;
+    }
+    moving = this.button.step(seconds) || moving;
+    return this.toggle.step(seconds) || moving;
+  }
+
+  /** The middle of a pan, which goes up and down with its beam. */
+  pan(one: Candidate): Vector {
+    const angle = (this.beams[one].at * Math.PI) / 180;
+    return [
+      side[one] * (scale.x - scale.arm * Math.cos(angle)),
+      scale.y + scale.arm * Math.sin(angle) + 9,
+      scale.z + 14,
+    ];
+  }
+  where(voter: Voter): Vector {
+    const { pan, spot, way } = this.weights[voter];
+    const from = home(voter);
+    const middle = this.pan(pan);
+    const [x, z] = spots[spot]!;
+    const to = [middle[0] + x, middle[1], middle[2] + z] as const;
+    const part = smooth(way.at);
+    const mixed = from.map((v, k) => v + (to[k]! - v) * part) as [
+      number,
+      number,
+      number,
+    ];
+    mixed[1] += 4 * 26 * part * (1 - part);
+    return mixed;
+  }
+}
+
+export const machine = () => new ElectionMachine();
+
+const many = (votes: number) => (votes === 1 ? "1 vote" : `${votes} votes`);
+
+export const scene: ModelScene<ElectionMachine> = {
+  label:
+    "Two scales, for the machines C and D, and five weights with the letters A to E. Each weight is one vote. A scale tips when three weights are on it, and raises a flag that says leader. A is down, so its weight lies on the desk.",
+  says({ term, C, D }) {
+    if (C >= 3) return `C has ${C} of 5 votes, so it leads term ${term}.`;
+    if (C === 2 && D === 2)
+      return `C and D have 2 votes each, so nobody leads term ${term}.`;
+    if (!C && !D)
+      return `Term ${term} begins. Everyone who is up has one vote.`;
+    if (D) return `Term ${term}: C has ${many(C)}, and D has ${many(D)}.`;
+    return `C has ${C} of 5 votes in term ${term}. It needs ${3 - C} more.`;
+  },
+  size: [644, 384],
+  view: { turn: -14, lean: 24, at: [2, 47, 0], across: 300 },
+  names: [{ text: "D asks too", at: [106, 52, -4] }],
+  build(bench) {
+    const { add, print, joint } = bench;
+    bench.base(268, 112);
+    for (const one of candidates) {
+      const x = side[one] * scale.x;
+      const [beam, pan, heavy, flag] = [
+        `beam${one}`,
+        `pan${one}`,
+        `heavy${one}`,
+        `flag${one}`,
+      ];
+      // A plate with its letter, and the flag behind it.
+      const plate = bench.rect(40, 64, 5, [0, 32]);
+      const back = scale.z - 26;
+      add(bench.slab(plate, 7), "board", { at: [x, 12, back], up: "z" });
+      print(one, 17, { at: [x, 61, back + 7], up: "z" });
+      joint(flag, { at: [x, 40, back] });
+      add(bench.slab(bench.rect(38, 16, 2.5), 2.4), "follow", {
+        at: [x, 60, back - 4],
+        up: "z",
+        on: flag,
+      });
+      print("leader", 7, { at: [x, 60, back - 1.6], up: "z", on: flag });
+      add(bench.rod(1.1, 36), "pin", { at: [x, 18, back - 2.8], on: flag });
+
+      joint(beam, { at: [x, scale.y, scale.z], axis: "z" });
+      add(bench.rod(3.4, 26), "pin", {
+        at: [x, scale.y, scale.z - 19],
+        up: "z",
+      });
+      const bar = bench.rect(scale.arm * 2 + 8, 6.4, 3);
+      add(bench.slab(bar, 4.4), "record", {
+        at: [x, scale.y, scale.z],
+        up: "z",
+        on: beam,
+      });
+
+      // The pan and the weight on the other side stay level while the beam turns.
+      const middle = [
+        x - side[one] * scale.arm,
+        scale.y,
+        scale.z + 14,
+      ] as const;
+      joint(pan, { at: middle, axis: "z", on: beam });
+      add(bench.rod(2, 8), "pin", { at: [middle[0], scale.y, 2], on: pan });
+      const dish: Point[] = [
+        [10, 0],
+        [22.4, 1.2],
+        [23.8, 5],
+        [22.6, 5],
+        [21.4, 2.4],
+        [0, 2.2],
+      ];
+      add(bench.turned(dish, { round: 0.5 }), "record", {
+        at: [middle[0], scale.y + 6.6, middle[2]],
+        on: pan,
+      });
+      const end = [x + side[one] * scale.arm, scale.y, scale.z + 7] as const;
+      joint(heavy, { at: end, axis: "z", on: beam });
+      add(bench.rod(1.8, 10), "pin", {
+        at: [end[0], scale.y, scale.z - 1],
+        up: "z",
+        on: heavy,
+      });
+      const lead: Point[] = [
+        [9.5, 0],
+        [9.5, 13],
+        [3, 17],
+        [2, 23],
+      ];
+      add(bench.turned(lead, { round: 1.4 }), "pin", {
+        at: [end[0], scale.y - 21, end[2]],
+        on: heavy,
+      });
+    }
+    const weight = bench.turned(
+      [
+        [8.6, 0],
+        [8.6, 13],
+        [3, 14.4],
+        [2.4, 16.4],
+        [3.7, 18.4],
+        [0, 20.4],
+      ],
+      { round: 1 },
+    );
+    for (const voter of voters) {
+      const [x, y, z] = home(voter);
+      add(bench.ring(12, 10.4, 1.2), "board", { at: [x, y, z] });
+      joint(voter);
+      if (voter === "A") {
+        // It is down.
+        const lies = { at: [x - 8, y + 9.6, z], up: [1, -0.12, 0.25] } as const;
+        add(weight, "well", { ...lies, on: voter });
+        continue;
+      }
+      add(weight, "follow", { on: voter });
+      print(voter, 7.6, { at: [0, 6.6, 8.6], up: "z", bend: 8.6, on: voter });
+    }
+    bench.button("term", { at: [108, 12, 36], radius: 8.5 });
+    print("new term", 6, { at: [94, 6, 56], up: "z" });
+    bench.lever("both", { at: [118, 17, -4], long: 25, lean: 20, thick: 2.2 });
+  },
+  press: {
+    term: (one) => one.elect(),
+    both: (one) => one.ask(!one.both),
+  },
+  set(rig, one) {
+    return () => {
+      for (const c of candidates) {
+        const angle = -side[c] * one.beams[c].at;
+        rig.turn(`beam${c}`, angle);
+        rig.turn(`pan${c}`, -angle);
+        rig.turn(`heavy${c}`, -angle);
+        rig.slide(`flag${c}`, one.flags[c].at);
+      }
+      for (const voter of voters)
+        if (voter !== "A") rig.place(voter, one.where(voter));
+      rig.slide("term", one.button.at);
+      rig.turn("both", -one.toggle.at);
+    };
+  },
+};

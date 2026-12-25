@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import { assemble } from "~/pieces/model/bench";
+import {
+  line,
+  lowest,
+  machine,
+  rest as below,
+  scene,
+  step,
+  trusted,
+  type WallMachine,
+} from "./reconciliation.machine";
+
+const rest = (one: WallMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(20);
+};
+/** What the record says is how the picture hangs, and the level is out of the way. */
+const expectRest = (one: WallMachine, value: number) => {
+  rest(one);
+  expect(one.now()).toMatchObject({ value, coming: false });
+  expect(one.picture.at).toBeCloseTo(value - trusted, 9);
+  expect(one.knob.at).toBeCloseTo(value - trusted, 9);
+  expect(one.level.at).toBe(below);
+};
+
+describe("the level and the knob", () => {
+  it("opens as the level meets the crooked picture, and pushes it straight", () => {
+    const one = machine();
+    expect(one.now().value).toBe(13);
+    expect(one.picture.at).toBe(-step);
+    expect(lowest(one.picture.at) - one.level.at).toBeCloseTo(0, 1);
+    one.arrive();
+    expectRest(one, 31);
+  });
+  it("can set it to 31 from any value, and changes nothing at 31", () => {
+    for (const clicks of [0, 1, 2]) {
+      const one = machine();
+      for (let i = 0; i < clicks; i += 1) one.add();
+      expectRest(one, 13 + clicks * step);
+      one.set();
+      expectRest(one, 31);
+      one.set();
+      while (one.step(1 / 60)) expect(one.picture.at).toBeCloseTo(0, 9);
+      expect(one.now()).toMatchObject({ value: 31, before: 31, again: true });
+    }
+  });
+  it("adds 18 however the picture hangs, and then starts again", () => {
+    const one = machine();
+    for (const value of [31, 49, 13]) {
+      one.add();
+      expectRest(one, value);
+    }
+  });
+  it("finishes a repair before the next one, and setting it wins at the end", () => {
+    const one = machine();
+    one.set();
+    one.add();
+    expectRest(one, 49);
+    one.add();
+    one.add();
+    one.set();
+    expectRest(one, 31);
+  });
+  it("leaves no repair half done when a hand lets go of the level", () => {
+    const one = machine();
+    one.pull(-100);
+    one.pull();
+    expectRest(one, 13);
+    one.pull(lowest(step) - below - 1);
+    rest(one);
+    one.pull();
+    expectRest(one, 13);
+    one.pull(lowest(step) - below + 3);
+    rest(one);
+    expect(one.now().value).toBe(13);
+    one.pull();
+    expectRest(one, 31);
+  });
+  it("never moves the other four, and never pushes through the crooked one", () => {
+    const moving = Object.keys(assemble(scene.build!).joints);
+    expect(moving.sort()).toEqual(
+      ["knob", "level", "picture", "string-1", "string1"].sort(),
+    );
+    const next = dice(7);
+    const one = machine();
+    one.arrive();
+    for (let i = 0; i < 400; i += 1) {
+      const what = next();
+      if (what < 0.25) one.set();
+      else if (what < 0.6) one.add();
+      else if (what < 0.75) one.pull(next() * 40 - 10);
+      else if (what < 0.8) one.pull();
+      else if (what < 0.9) one.twist(-next() * 200);
+      else one.twist();
+      const until = next() * 0.6;
+      for (let t = 0; t < until; t += 1 / 60) {
+        one.step(1 / 60);
+        // They hang at the line, and the level never gets above it.
+        expect(one.level.at).toBeLessThanOrEqual(line);
+        expect(lowest(one.picture.at)).toBeGreaterThan(one.level.at - 1e-6);
+        expect([13, 31, 49]).toContain(one.now().value);
+      }
+    }
+    one.pull();
+    rest(one);
+    expectRest(one, one.now().value);
+  });
+});

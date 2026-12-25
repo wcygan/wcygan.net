@@ -1,0 +1,653 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  Path,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A toy stage. The page in front was built ahead of time, and it never moves. All
+ * that it has for the map is a window. The map hangs behind it: five columns of two
+ * squares, each column on a string. A square is a picture that OpenStreetMap sends.
+ *
+ * A shelf runs behind the page, above its window, and has an opening that is just as
+ * wide. The squares stand on this shelf until their place shows in the window. Only
+ * there is nothing under them, so they come down. That is how the browser asks: for
+ * what it has to show, and for nothing else. A square that is down can slide under
+ * the shelf, but not up again, because the browser keeps it.
+ *
+ * The roller holds the strings. It is OpenStreetMap, and when it turns away, nothing
+ * comes down.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+
+// ---- the map
+
+/**
+ * Berlin around Alexanderplatz, as OpenStreetMap cuts it at zoom 14: the squares
+ * 8800 to 8804 from west to east, and 5373 below 5372. A line is a list of places,
+ * each as its way east and north, in hundredths of a square.
+ */
+const streets: readonly { wide: number; line: readonly number[] }[] = [
+  // Straße des 17. Juni, Unter den Linden, Karl-Liebknecht-Straße, Prenzlauer Allee
+  {
+    wide: 8.5,
+    line: [
+      -20, 41, 45, 48, 79, 51, 137, 55, 168, 59, 184, 63, 200, 72, 215, 85, 228,
+      95, 240, 108, 257, 131, 270, 155, 279, 179, 295, 220,
+    ],
+  },
+  // Leipziger Straße, Grunerstraße, Otto-Braun-Straße, Greifswalder Straße
+  {
+    wide: 8.5,
+    line: [
+      86, -10, 95, 3, 156, 10, 188, 13, 200, 22, 213, 38, 224, 54, 234, 67, 254,
+      83, 264, 102, 275, 117, 297, 143, 311, 165, 324, 182, 350, 220,
+    ],
+  },
+  // Karl-Marx-Allee, Frankfurter Allee
+  {
+    wide: 8.5,
+    line: [260, 98, 285, 85, 313, 67, 346, 62, 371, 57, 430, 48, 520, 34],
+  },
+  // Invalidenstraße, Torstraße, Landsberger Allee
+  {
+    wide: 7,
+    line: [
+      -20, 96, 29, 118, 78, 143, 102, 155, 127, 164, 179, 172, 190, 152, 213,
+      149, 234, 142, 257, 131, 275, 117, 300, 104, 335, 103, 363, 108, 401, 126,
+      434, 140, 461, 150, 520, 171,
+    ],
+  },
+  // Chausseestraße, Friedrichstraße
+  {
+    wide: 5.5,
+    line: [
+      72, 220, 94, 175, 107, 156, 125, 134, 129, 102, 133, 75, 142, -20,
+    ],
+  },
+  // Danziger, Petersburger and Warschauer Straße
+  {
+    wide: 5.5,
+    line: [
+      310, 220, 338, 198, 373, 170, 389, 145, 401, 126, 414, 97, 424, 71, 430,
+      48, 425, 24, 416, -20,
+    ],
+  },
+  // Schönhauser Allee
+  { wide: 5.5, line: [238, 220, 243, 180, 238, 163, 232, 142] },
+];
+const water: readonly { wide: number; line: readonly number[] }[] = [
+  // The Spree, and the canal that leaves it to the north.
+  {
+    wide: 12,
+    line: [
+      -20, 52, 0, 63, 23, 78, 35, 85, 42, 94, 49, 100, 59, 103, 68, 99, 75, 90,
+      78, 81, 86, 73, 98, 70, 109, 75, 119, 83, 127, 91, 139, 96, 152, 97, 174,
+      92, 182, 88, 192, 73, 205, 52, 213, 44, 223, 39, 238, 38, 252, 40, 262, 37,
+      273, 30, 285, 21, 297, 12, 313, 0, 330, -15,
+    ],
+  },
+  { wide: 7, line: [59, 103, 66, 130, 62, 140, 53, 157, 42, 179, 20, 220] },
+];
+const railways: readonly (readonly number[])[] = [
+  // Through the city, over Alexanderplatz.
+  [
+    -20, 62, 0, 84, 10, 95, 21, 106, 33, 114, 47, 117, 59, 116, 68, 112, 75, 103,
+    82, 94, 92, 89, 111, 87, 121, 82, 135, 78, 148, 79, 159, 83, 168, 90, 178,
+    94, 197, 97, 205, 102, 214, 104, 222, 101, 229, 95, 243, 85, 250, 75, 255,
+    65, 260, 53, 264, 44, 270, 36, 279, 30, 291, 23, 301, 19, 313, 18, 328, 16,
+    342, 10, 356, 0, 370, -15,
+  ],
+  // The ring around it.
+  [
+    390, 220, 402, 200, 418, 178, 432, 155, 441, 137, 451, 122, 465, 114, 480,
+    107, 492, 103, 520, 90,
+  ],
+];
+const parks: readonly (readonly number[])[] = [
+  // Tiergarten
+  [-10, 55, 78, 55, 80, 24, 62, 17, 40, 10, 20, 5, -10, 0],
+  // Volkspark Friedrichshain
+  [303, 142, 340, 149, 370, 164, 386, 137, 362, 110, 336, 108, 320, 120],
+];
+const alexanderplatz: Point = [2.449, 0.926];
+
+const pointsOf = (line: readonly number[]) =>
+  Array.from({ length: line.length / 2 }, (_, i): Point => [
+    line[2 * i]! / 100,
+    line[2 * i + 1]! / 100,
+  ]);
+/** What of an outline is inside a square with this corner, `edge` away from its sides. */
+function inside(outline: readonly Point[], [x, y]: Point, edge = 0) {
+  const sides = [
+    [0, x + edge, 1],
+    [0, x + 1 - edge, -1],
+    [1, y + edge, 1],
+    [1, y + 1 - edge, -1],
+  ] as const;
+  return sides.reduce<readonly Point[]>(
+    (points, [k, side, way]) =>
+      points.flatMap((a, i): Point[] => {
+        const b = points[(i + 1) % points.length]!;
+        const [from, to] = [(a[k] - side) * way, (b[k] - side) * way];
+        const part = from / (from - to);
+        const cut: Point = [
+          a[0] + (b[0] - a[0]) * part,
+          a[1] + (b[1] - a[1]) * part,
+        ];
+        return [...(from >= 0 ? [a] : []), ...(from * to < 0 ? [cut] : [])];
+      }),
+    outline,
+  );
+}
+/** A line with a width, as an outline. */
+function band(line: readonly Point[], wide: number): Point[] {
+  const beside = (way: 1 | -1) =>
+    line.map(([x, y], i): Point => {
+      const [from, to] = [line[i - 1] ?? line[i]!, line[i + 1] ?? line[i]!];
+      const step = (a: Point, b: Point): Point => {
+        const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        return [(b[0] - a[0]) / long, (b[1] - a[1]) / long];
+      };
+      const [u, v] = [step(from, line[i]!), step(line[i]!, to)];
+      const [a, b] = [u[0] + v[0], u[1] + v[1]];
+      // Further out where the line turns, so that it stays as wide.
+      const far = (way * wide) / Math.max(a * a + b * b, 1);
+      const both = i > 0 && i < line.length - 1 ? 1 : 0.5;
+      return [x - b * far * both, y + a * far * both];
+    });
+  return [...beside(1), ...beside(-1).toReversed()];
+}
+/** The parts of a line that pass through a square. It may do so more than once. */
+function pieces(line: readonly Point[], [x, y]: Point): Point[][] {
+  const near = (a: number, b: number, low: number) =>
+    Math.min(a, b) < low + 1.05 && Math.max(a, b) > low - 0.05;
+  const found: Point[][] = [];
+  line.slice(1).forEach((to, i) => {
+    const from = line[i]!;
+    if (!near(from[0], to[0], x) || !near(from[1], to[1], y)) return;
+    const last = found.at(-1);
+    if (last?.at(-1) === from) last.push(to);
+    else found.push([from, to]);
+  });
+  return found;
+}
+
+// ---- the stage
+
+/** From one square to the next, and the square itself. */
+const pitch = 32;
+const tile = { wide: 31.1, thick: 3 } as const;
+/** How high the squares are when they are down, and where the shelf starts. */
+const low = 28.5;
+const top = low + 2 * pitch - 0.45;
+const shelf = { low: top + 1, thick: 4, half: 116, front: 7, back: -7 } as const;
+/** From the shelf to the place in the window. */
+const drop = shelf.low + shelf.thick - low - 0.45;
+/** So far a column can be from the middle of its place, and still pass the opening. */
+const loose = 0.8;
+const base = { high: 10, wide: 152, front: 34, back: -22 } as const;
+/**
+ * The page stands in front of the squares. The reader looks at it from the left and
+ * from above, so its window is a bit higher and further to the left than they are.
+ */
+const page = { x: -1.8, z: 7, thick: 3.8, wide: 124, high: 112.5 } as const;
+const frame = { wide: 95.2, high: 62.6, low: low + 2.8 } as const;
+const roller = { y: 161, z: 14, radius: 8.5, half: 116.5 } as const;
+/** What the strings hang from. */
+const carriage = { y: 163, z: 1.2 } as const;
+/** The lever in the base slides the map. */
+const slider = { z: 24.5 } as const;
+
+/** The roller turns this far when OpenStreetMap doesn't answer. */
+const away = -120;
+/** A string brakes its squares, so they sink more than they fall. */
+const sink = { pull: 520, most: 118, knock: 0.3 } as const;
+
+/** Two squares of the map, one above the other, on one string. */
+class Column {
+  speed = 0;
+  /** It bobs on its string when it gets to its place. */
+  readonly bob = new Swing(0, { stiff: 900, loose: 0.55 });
+
+  /** How high it is above its place. It stands on the shelf at `drop`. */
+  constructor(public up: number) {}
+  get waits() {
+    return this.up >= drop;
+  }
+  /** Whether it is in the opening of the shelf now. */
+  get passes() {
+    return this.up > 0 && this.up < drop;
+  }
+  /** `free` is whether there is nothing below it, and nothing holds its string. */
+  step(seconds: number, free: boolean) {
+    if (!this.up) return this.bob.step(seconds);
+    if (this.waits && !free) return false;
+    this.speed = Math.min(sink.most, this.speed + sink.pull * seconds);
+    this.up = Math.max(0, this.up - this.speed * seconds);
+    if (!this.up) this.bob.speed = -this.speed * sink.knock;
+    return true;
+  }
+}
+
+export interface Showing {
+  /** How many pictures have come, and how many of them show. */
+  come: number;
+  /** Pictures for places that show: on their way, or missing. */
+  coming: number;
+  missing: number;
+  answers: boolean;
+  /** Whether the reader has moved the map, and whether that needed new pictures. */
+  moved: boolean;
+  fresh: boolean;
+  /** Where the button goes next. */
+  way: "east" | "west";
+}
+
+export class StageMachine extends Machine<Showing> {
+  /** The first column in the window. While the map slides, it is between two. */
+  readonly map = new Glide(1, { fast: 1.5, quick: 4 });
+  /** How far the squares that hang are ahead of their strings. */
+  readonly sway = new Swing(0, { stiff: 80, loose: 0.8 });
+  readonly roller = new Swing(0, { stiff: 190, loose: 0.45, low: away - 4 });
+  /** The page opens while its first pictures come, the middle ones first. */
+  readonly columns = [1, 0.16, 0, 0.58, 1].map((up) => new Column(up * drop));
+  answers = true;
+  #wish = 1;
+  #way: Showing["way"] = "east";
+  #moved = false;
+  #fresh = true;
+  #taken?: number;
+  #waits = true;
+
+  protected greet() {
+    this.#starts();
+  }
+  /** With less movement, the page shows where that ends. */
+  override settle() {
+    this.#waits = false;
+    super.settle();
+  }
+  #starts() {
+    this.#waits = false;
+    this.begin();
+  }
+
+  /** The reader looks further east, or west. At the end of the map, they turn round. */
+  look() {
+    this.#go(Math.round(this.#wish) + (this.#way === "east" ? 1 : -1));
+  }
+  /** The reader drags the map. When they let go, it goes to the nearest square. */
+  drag(moved?: number) {
+    if (moved === undefined) {
+      this.#taken = undefined;
+      return this.#go(Math.round(this.#wish));
+    }
+    this.#taken ??= this.map.at;
+    this.#go(this.#taken - moved / pitch);
+  }
+  #go(to: number) {
+    const before = Math.round(this.#wish);
+    this.#wish = clamp(to, 0, 2);
+    const now = Math.round(this.#wish);
+    if (now !== before) {
+      this.#moved = true;
+      this.#fresh = this.#seen().some((column) => column.up);
+      if (now !== 1) this.#way = now ? "west" : "east";
+    }
+    this.#starts();
+  }
+  answer(answers: boolean) {
+    this.answers = answers;
+    this.#starts();
+  }
+
+  /** The columns that show in the window when the map is where the reader wants it. */
+  #seen() {
+    const first = Math.round(this.#wish);
+    return this.columns.slice(first, first + 3);
+  }
+  protected read(): Showing {
+    const open = this.#seen().filter((column) => column.up);
+    const missing = open.filter((column) => column.waits && !this.answers);
+    return {
+      come: 2 * this.columns.filter((column) => !column.up).length,
+      coming: 2 * (open.length - missing.length),
+      missing: 2 * missing.length,
+      answers: this.answers,
+      moved: this.#moved,
+      fresh: this.#fresh,
+      way: this.#way,
+    };
+  }
+
+  /** Where a column is, from the middle of the window. */
+  x(column: number) {
+    return (column - 1 - this.map.at) * pitch;
+  }
+  protected move(seconds: number) {
+    if (this.#waits) return false;
+    this.roller.goal = this.answers ? 0 : away;
+    let moving = this.roller.step(seconds);
+
+    // The sides of the opening hold the map while a column is in it.
+    let [least, most] = [0, 2];
+    this.columns.forEach((column, i) => {
+      if (!column.passes) return;
+      least = Math.max(least, i - 2 - loose / pitch);
+      most = Math.min(most, i + loose / pitch);
+    });
+    this.map.goal = clamp(this.#wish, least, most);
+    const before = this.map.speed;
+    moving = this.map.step(seconds) || moving;
+    this.sway.speed += (this.map.speed - before) * pitch * 0.4;
+    moving = this.sway.step(seconds) || moving;
+
+    const held = this.roller.at < -15;
+    this.columns.forEach((column, i) => {
+      const over = Math.abs(this.x(i)) <= pitch + loose;
+      moving = column.step(seconds, over && !held) || moving;
+    });
+    return moving;
+  }
+
+  /** Where the parts of a column are, on the carriage: its lower end, and its string. */
+  where(column: number) {
+    const { up, bob } = this.columns[column]!;
+    const x = (column - 2) * pitch;
+    // One that stands on the shelf doesn't sway.
+    const at = x + this.sway.at * (1 - up / drop);
+    const y = low + up + bob.at;
+    const string: Vector = [at, y + 2 * pitch + 0.6, carriage.z];
+    const hook: Vector = [x, carriage.y, carriage.z];
+    return { at: [at, y, 0] as Vector, string, hook };
+  }
+}
+
+export const machine = () => new StageMachine();
+
+const RADIANS = Math.PI / 180;
+/** The reader's side of something round, seen a bit from above. */
+const facing = (angle: number): Vector => [
+  0,
+  Math.sin(angle * RADIANS),
+  Math.cos(angle * RADIANS),
+];
+
+export const scene: ModelScene<StageMachine> = {
+  label:
+    "A toy stage. In front stands a white page with the title Street Maps, two lines of text, and a window. Behind it hang ten square pieces of a street map, two on each string. They come from a roller that says OpenStreetMap, and stand on a shelf until their place shows in the window. An orange pin marks Alexanderplatz.",
+  says({ come, coming, missing, answers, moved, fresh }) {
+    if (missing)
+      return `OpenStreetMap doesn't answer. The page is complete, but ${missing} pictures are missing.`;
+    if (coming)
+      return moved
+        ? `${coming} new places show, so ${coming} more pictures are on their way.`
+        : `${come} of 6 pictures have come. The page was complete without them.`;
+    if (!answers)
+      return "OpenStreetMap doesn't answer. These pictures are already here, so they stay.";
+    if (moved && !fresh)
+      return "The browser kept these pictures, so it asks for none again.";
+    return `${come} pictures have come: only those that the page has had to show.`;
+  },
+  size: [644, 440],
+  view: { turn: -14, lean: 18, at: [1, 85, 0], across: 280 },
+  names: [],
+  build(bench) {
+    const { add, print, joint, slab, rect, rod } = bench;
+
+    // ---- the base, and the slot that the reader's lever slides in
+    const deep = base.front - base.back;
+    const middle = (base.front + base.back) / 2;
+    const slot = rect(2 * pitch + 8, 4.6, 2.2, [0, middle - slider.z]);
+    add(
+      slab(rect(base.wide, deep, 26), base.high, { round: 1.8, holes: [slot] }),
+      "board",
+      { at: [0, 0, middle] },
+    );
+    add(bench.flat(rect(2 * pitch + 11, 7, 3)), "well", {
+      at: [0, base.high - 4, slider.z],
+    });
+    print("your browser", 6, { at: [0, base.high / 2, base.front], up: "z" });
+    joint("slider", { at: [0, base.high, slider.z], axis: "x" });
+    add(rod(1.8, 9), "machine", {
+      at: [0, base.high - 4, slider.z],
+      on: "slider",
+    });
+    add(bench.ball(5), "machine", {
+      at: [0, base.high + 6, slider.z],
+      on: "slider",
+    });
+
+    // ---- the page
+    const sheet = rect(page.wide, page.high - base.high + 1, 6.5, [
+      0,
+      (page.high - base.high + 1) / 2,
+    ]);
+    const window = rect(frame.wide, frame.high, 1.8, [
+      0,
+      frame.low + frame.high / 2 - base.high + 1,
+    ]);
+    add(slab(sheet, page.thick, { round: 1.1, holes: [window] }), "record", {
+      at: [page.x, base.high - 1, page.z],
+      up: "z",
+    });
+    const front = page.z + page.thick;
+    const left = page.x - frame.wide / 2;
+    print("Street Maps", 8.6, {
+      at: [left, (page.high + frame.low + frame.high) / 2 - 0.4, front],
+      up: "z",
+      align: "left",
+    });
+    for (const [wide, y] of [
+      [frame.wide, 24.6],
+      [frame.wide * 0.64, 17.6],
+    ] as const)
+      add(bench.flat(rect(wide, 3.1, 1.5, [wide / 2, 0])), "pin", {
+        at: [left, y, front],
+        up: "z",
+      });
+    // Behind it, a dark wall shows where a picture is missing.
+    const wall = shelf.low - base.high;
+    add(slab(rect(106, wall, 1, [0, wall / 2]), 3), "well", {
+      at: [0, base.high, -6.7],
+      up: "z",
+    });
+
+    // ---- the shelf: an opening as wide as the window, and a slit for the strings
+    const [gap, end] = [1.5 * pitch + 0.4, shelf.half - 5];
+    const opening: Point[] = [
+      [-gap, 2.6],
+      [-gap, -0.3],
+      [-end, -0.3],
+      [-end, -2.1],
+      [-gap, -2.1],
+      [-gap, -5.9],
+      [gap, -5.9],
+      [gap, -2.1],
+      [end, -2.1],
+      [end, -0.3],
+      [gap, -0.3],
+      [gap, 2.6],
+    ];
+    add(
+      slab(rect(2 * shelf.half, shelf.front - shelf.back, 6.8), shelf.thick, {
+        round: 0.8,
+        holes: [opening],
+      }),
+      "board",
+      { at: [0, shelf.low, 0] },
+    );
+
+    // ---- two posts, a rail, and the roller between its ends
+    for (const x of [-43, 43])
+      add(rod(3.2, roller.y - base.high + 2), "board", {
+        at: [x, base.high - 1, -11],
+      });
+    add(bench.block(2 * roller.half + 2, 15, 4), "board", {
+      at: [0, roller.y - 7, -7],
+    });
+    const cheek = bench.polygon(
+      [
+        [-9, -9.6],
+        [24, -9.6],
+        [24, 9.6],
+        [-9, 9.6],
+      ],
+      9.5,
+    );
+    for (const x of [-roller.half, roller.half + 4])
+      add(slab(cheek, 4, { round: 1.3 }), "board", {
+        at: [x, roller.y, 0],
+        up: "-x",
+      });
+    const { y, z, radius, half } = roller;
+    const on = "roller";
+    joint(on, { at: [0, y, z], axis: "x" });
+    add(rod(radius, 2 * half - 0.6), "record", {
+      at: [0.3 - half, y, z],
+      up: "x",
+      on,
+    });
+    for (const [text, angle] of [
+      ["OpenStreetMap", 17],
+      ["no answer", 17 + away],
+    ] as const) {
+      const [, rise, near] = facing(angle);
+      print(text, 8.6, {
+        at: [0, y + radius * rise, z + radius * near],
+        up: facing(angle),
+        roll: radius,
+        on,
+      });
+    }
+    const arm = facing(-52);
+    add(rod(4.6, 6, 0.8), "machine", { at: [half + 4, y, z], up: "x", on });
+    add(rod(1.9, 17), "machine", { at: [half + 7, y, z], up: arm, on });
+    add(bench.ball(5), "machine", {
+      at: [half + 7, y + 18 * arm[1], z + 18 * arm[2]],
+      on,
+    });
+
+    // ---- the map, on its carriage
+    joint("map", { at: [0, low, 0], axis: "x" });
+    add(bench.block(5 * pitch + 3, 3.2, 8), "record", {
+      at: [0, carriage.y, carriage.z],
+      on: "map",
+    });
+    const string = bench.turned([
+      [0.55, 0],
+      [0.55, 100],
+    ]);
+    for (let column = 0; column < 5; column += 1) {
+      const x = (column - 2) * pitch;
+      const on = `column${column}`;
+      joint(`string${column}`, { on: "map" });
+      add(string, "pin", { on: `string${column}` });
+      joint(on, { at: [x, low, 0], on: "map" });
+      // A strip on their back holds the two squares together.
+      add(bench.block(5, 2 * pitch - 8, 1.3), "record", {
+        at: [x, low + 4, -0.6],
+        on,
+      });
+      add(rod(1.4, 1.2), "pin", { at: [x, top - 0.1, carriage.z], on });
+      for (const row of [0, 1]) {
+        const corner: Point = [column, row];
+        const at: Vector = [x, low + (row + 0.5) * pitch, 0];
+        const onto = (above = 0) =>
+          ({ at: [at[0], at[1], tile.thick + above], up: "z", on }) as const;
+        const cut = (outline: readonly Point[]) =>
+          inside(outline, corner, 0.024).map(
+            ([u, v]): Point => [
+              (u - column - 0.5) * pitch,
+              (v - row - 0.5) * pitch,
+            ],
+          );
+        const lines = (line: readonly number[], wide: number) =>
+          pieces(pointsOf(line), corner)
+            .map((piece) => cut(band(piece, wide / 100)))
+            .filter((outline) => outline.length > 2);
+        add(slab(rect(tile.wide, tile.wide, 2), tile.thick, { round: 0.6 }), "record", { at, up: "z", on }); // prettier-ignore
+        for (const park of parks) {
+          const green = cut(pointsOf(park));
+          if (green.length > 2) add(bench.flat(green), "well", onto());
+        }
+        for (const { line, wide } of water)
+          for (const outline of lines(line, wide))
+            add(bench.flat(outline), "well", onto(0.02));
+        for (const { line, wide } of streets)
+          for (const outline of lines(line, wide))
+            add(slab(outline, 0.8, { round: 0.3 }), "pin", onto());
+        for (const line of railways) {
+          for (const outline of lines(line, 3))
+            add(slab(outline, 1.3, { round: 0.2 }), "pin", onto());
+          const way = new Path(pointsOf(line).map(([u, v]) => [u, v, 0]));
+          for (let far = 0; far < way.long; far += 0.072) {
+            const [u, v] = way.at(far);
+            const [dx, dy] = way.way(far);
+            if (Math.max(Math.abs(u - column - 0.5), Math.abs(v - row - 0.5)) > 0.45) continue; // prettier-ignore
+            const tie = bench.rotated(rect(0.8, 3), Math.atan2(dy, dx) / RADIANS); // prettier-ignore
+            add(
+              slab(
+                bench.moved(tie, [
+                  (u - column - 0.5) * pitch,
+                  (v - row - 0.5) * pitch,
+                ]),
+                1,
+                { round: 0 },
+              ),
+              "pin",
+              onto(),
+            );
+          }
+        }
+      }
+    }
+    // The pin sits on the middle column, which is always in the window.
+    const pin = {
+      at: [
+        (alexanderplatz[0] - 2.5) * pitch,
+        low + alexanderplatz[1] * pitch,
+        tile.thick + 1.3,
+      ],
+      up: "z",
+      on: "column2",
+    } as const;
+    add(rod(6, 0.9, 0.3), "record", pin);
+    const button: Point[] = [
+      [4.7, 0],
+      [4.7, 1.4],
+      [3, 2.2],
+      [0, 2.4],
+    ];
+    add(bench.turned(button, { round: 0.6 }), "follow", pin);
+  },
+  press: {
+    slider: (one) => one.look(),
+    roller: (one) => one.answer(!one.answers),
+  },
+  pull: {
+    slider: (one, moved) => one.drag(moved),
+    map: (one, moved) => one.drag(moved),
+  },
+  set(rig, one) {
+    return () => {
+      const slid = (1 - one.map.at) * pitch;
+      rig.slide("map", slid);
+      rig.slide("slider", slid);
+      rig.turn("roller", one.roller.at);
+      one.columns.forEach((column, i) => {
+        const { at, string, hook } = one.where(i);
+        rig.place(`column${i}`, at);
+        rig.span(`string${i}`, string, hook);
+        rig.show(`string${i}`, !column.waits);
+      });
+    };
+  },
+};

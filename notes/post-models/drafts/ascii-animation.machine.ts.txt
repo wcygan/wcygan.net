@@ -1,0 +1,528 @@
+import {
+  Glide,
+  Machine,
+  smooth,
+  Swing,
+  toward,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A flip clock that shows pages of letters in place of the hours. Each page was made
+ * beforehand, from one photo of the hot dog on top. A knob turns the hot dog, and at
+ * every notch a catch lets one more page fall, as the site shows one more at every
+ * tick of its timer. So the hot dog turns, and a page never does.
+ */
+
+/**
+ * Every tenth of the 120 pages in `data/hotdog-frames.json`, with fewer and larger
+ * letters: ~ o O @ from dark to bright. <Sausage> and (mustard) are marked. All the
+ * rest is bun.
+ */
+const pages = [
+  [
+    "",
+    "",
+    "",
+    "    oOOOOOOOOOOOOOO",
+    "<ooOOO>O(OO@)@@(@@O@)@@@O<Ooooo>",
+    "<~oOo>OOOOOOOOOOOOOOO<oOOo~>",
+    "   ~OOOOOOOOOOOOOOOo",
+    "    ooooooooooooooo~",
+    "",
+    "",
+  ],
+  [
+    "",
+    "",
+    "             ~oOO<~> <o~o>",
+    "        ~oOO@@@@(@O)<OOOo>",
+    "    ooO@@@@(@OO)OOOOOO<o>",
+    "   <oO@>(@@@O)OOOOOOOOOO",
+    " <~oOOo>OOOOOOOOOOOo~",
+    "  <ooOO>OOOOOOOo~",
+    "     ~ooo",
+    "",
+  ],
+  [
+    "",
+    "               <~oO~>",
+    "           oO@(O)<OOO>",
+    "         oO@(@)<O>(O)OOO~",
+    "       ~OO@(O)<O>OOOOO~",
+    "      oO@(@OO)OOOOO~",
+    "     oOO(O)<o>OOOOOo",
+    "     O<OOOo>OOOO~",
+    "     <~OOO>OOOo",
+    "",
+  ],
+  [
+    "           <oo>",
+    "          <~OO~>",
+    "        oOO<o>(O)OOo",
+    "        oOO(O)<o>OOo",
+    "        @OO(O)<o>OOO",
+    "        @OO<o>(O)OO@",
+    "        @OO(O)<o>OOO",
+    "        OOO<OO>OOo",
+    "        ~O<OOOO>O~",
+    "          oooo",
+  ],
+  [
+    "",
+    "     <~Oo~>",
+    "      <OOO>(@)@Oo",
+    "     ~OOO<O>(O)@@Oo",
+    "     ~OOOOO(O@)@OO~",
+    "      oOOOOOO(OO)@Oo",
+    "        oOOOOO(O)<O>OOo",
+    "         ~OOOOo<OOO>O",
+    "           ~OOO<OOO~>",
+    "",
+  ],
+  [
+    "",
+    "",
+    "  <o~o> ~OOo~",
+    "  <oOOO>(O@@)@@@OOo~",
+    "   <o>OOOOO(O)O(@)@(@@)@@Ooo",
+    "    OOOOOOOOOOO(O@@)<@Oo>",
+    "     ~oOOOOOOOOOOO<oOOo~>",
+    "         ~oOOOOOOO<OOoo>",
+    "               ooo~",
+    "",
+  ],
+  [
+    "",
+    "",
+    "",
+    "     OOOOOOOOOOOOOOo",
+    "<ooooO>O(@)O(@)@@@(@@)<O>(O@)@(@)<OOOoo>",
+    "<~oOOo>OOOOOOOOOOOOOOO<oOo~>",
+    "    oOOOOOOOOOOOOOOO~",
+    "    ~ooooooooooooooo",
+    "",
+    "",
+  ],
+  [
+    "",
+    "",
+    "             ~oO@o<~ooo>",
+    "        ~oOO@@(@@@O)<OOOo>",
+    "     oO@@@@@(O)OOOOOOO<o>",
+    "    O<O>@(@@O)OOOOOOOOOO~",
+    " <~oOOOo>OOOOOOOOOOo~",
+    "  <~oOO>OOOOOOOo~",
+    "      oo~",
+    "",
+  ],
+  [
+    "",
+    "            ~o <ooO~>",
+    "           oO@<O>(O)O<O~>",
+    "         oOO(@OO)OOOO",
+    "       ~OO@(@O)OOOOOo",
+    "      oO@(@OO)OOOOO~",
+    "     oOO<OO>OOOOOo",
+    "     ~<OOOo>OOOO~",
+    "     <~oOO>OOO~",
+    "",
+  ],
+  [
+    "           <oo>",
+    "          <oOOo>",
+    "        oOO<o>(O)OOo",
+    "        OOO(O)<o>OOO",
+    "        @OO(oO)OO@",
+    "        @OO<o>(O)OO@",
+    "        @OO(O)<o>OO@",
+    "        oO<oOOo>Oo",
+    "        ~O<OooO>O~",
+    "           <~o>",
+  ],
+  [
+    "",
+    "     <~Ooo> o~",
+    "     <~O>O(OO)OOo",
+    "     OOOO<O>(O)@OOo",
+    "     oOOOOO(O@)@OO~",
+    "      ~OOOOO<O>(O)@@Oo",
+    "        oOOOOO(O)<O>OOo",
+    "         ~OOOO<oOOO>~",
+    "           ~OOO<OOo~>",
+    "",
+  ],
+  [
+    "",
+    "",
+    "  <ooo~>o@Oo~",
+    "  <oOO>O(OO@)@@@OOo~",
+    "   <o>OOOOO(OO@@@)@@@Oo",
+    "   ~OOOOOOOOOOOO(@@)<O>O",
+    "     ~oOOOOOOOOOO<oOOOo~>",
+    "         ~oOOOOOOo<OOo~>",
+    "               ~oo",
+    "",
+  ],
+] as const;
+export const count = pages.length;
+const [columns, rows] = [24, 10];
+
+/** Degrees from one photo to the next, and from one notch to the next. */
+const step = 360 / count;
+/** How far into a notch the catch lets a flap go. It lands as the knob gets there. */
+export const release = 0.85;
+/** Degrees that a flap has come down: one that waits, the next one, and one that lies. */
+const lean = { waiting: 1, next: 9, down: 176 } as const;
+
+export interface Shown {
+  /** The page that is up, from 1 to 12. */
+  page: number;
+  /** Whether a page falls, or the hot dog stands between two photos. */
+  turning: boolean;
+  /** Whether the hot dog should be on its table, and whether it has left. */
+  hotDog: boolean;
+  gone: boolean;
+}
+
+export class ClockMachine extends Machine<Shown> {
+  /** How far the knob has turned, in notches, and the hot dog with it. */
+  knob = 1;
+  #goal = 1;
+  #speed = 0;
+  #drag = 1;
+  /** How far the reader's hand has turned, while it holds the knob. */
+  #hand?: number;
+
+  /** The page that is up, counted on from 0 and never back. */
+  page = 1;
+  /** The flap with its upper half. The catch holds it. */
+  readonly next = new Swing(lean.next, { stiff: 500, high: lean.next });
+  /** Flaps in the air. The first one is the lowest. */
+  readonly falls: { angle: number; speed: number }[] = [];
+  /** The flap that fell last. It has the lower half on its back. */
+  readonly down = new Swing(lean.down, { stiff: 900, high: lean.down });
+  /** The hot dog: 0 on its table, 1 gone. */
+  readonly away = new Glide(0, { fast: 2.4 });
+
+  protected greet() {
+    this.#push(3, 2);
+  }
+  /** Once around, and one page more. */
+  flip() {
+    this.#push(count + 1, 2.6);
+  }
+  /** The knob runs on by so many notches, slows down and stops in the last one. */
+  #push(notches: number, seconds: number) {
+    this.#goal = Math.ceil(this.knob) + notches;
+    this.#drag = (2 * (this.#goal - this.knob)) / seconds ** 2;
+    this.#hand = undefined;
+    this.begin();
+  }
+  /** The reader turns the knob, or lets it go. A page that fell can't go back up. */
+  twist(turned?: number) {
+    if (this.#hand === undefined) this.#goal = this.knob;
+    if (turned === undefined) {
+      this.#goal = Math.ceil(Math.max(this.#goal, this.knob) - 1e-6);
+      this.#drag = 8;
+    } else {
+      const goal = this.#goal + (turned - (this.#hand ?? 0)) / step;
+      this.#goal = Math.max(goal, this.page - 1 + release);
+    }
+    this.#hand = turned;
+    this.begin();
+  }
+  /** Puts the hot dog on its table, or takes it away. */
+  keep(hotDog: boolean) {
+    this.away.goal = hotDog ? 0 : 1;
+    this.begin();
+  }
+
+  get #moves() {
+    return this.knob !== this.#goal || this.falls.length > 0;
+  }
+  protected read(): Shown {
+    return {
+      page: (this.page % count) + 1,
+      turning: this.#moves || this.knob !== this.page,
+      hotDog: this.away.goal === 0,
+      gone: this.away.at === 1,
+    };
+  }
+  protected move(seconds: number) {
+    const before = this.knob;
+    if (this.#hand === undefined) {
+      const most = Math.sqrt(2 * this.#drag * (this.#goal - before));
+      const speed = Math.min(Math.max(0, this.#speed) + 60 * seconds, most);
+      const after = before + speed * seconds;
+      this.knob = after > this.#goal - 1e-4 ? this.#goal : after;
+    } else this.knob = toward(before, this.#goal, 10 * seconds);
+    this.#speed = (this.knob - before) / seconds;
+
+    // The catch lets the next flap go. A fast knob throws it.
+    if (this.knob >= this.page + release) {
+      this.falls.push({ angle: this.next.at, speed: this.#speed * 60 });
+      this.page += 1;
+      this.next.at = lean.waiting;
+      this.next.speed = 0;
+    }
+    const swings = [this.next, this.down, this.away].map((part) =>
+      part.step(seconds),
+    );
+    // Each one falls faster and faster, but not through the one below it.
+    let floor = this.down.at;
+    for (const flap of this.falls) {
+      flap.speed += 5000 * Math.sin((flap.angle * Math.PI) / 180) * seconds;
+      flap.angle = Math.min(flap.angle + flap.speed * seconds, floor);
+      floor = flap.angle - 2;
+    }
+    // The lowest one lands with a small knock.
+    if (this.falls[0]?.angle === this.down.at) {
+      this.down.speed = -0.08 * this.falls.shift()!.speed;
+      return true;
+    }
+    return this.#moves || swings.includes(true);
+  }
+
+  /** The flaps that a reader can see, from the lowest one up. All others are hidden. */
+  get flaps() {
+    const air = this.falls.map(({ angle }) => angle);
+    const angles = [this.down.at, ...air, this.next.at, lean.waiting];
+    const first = this.page - this.falls.length - 1;
+    return angles.map((angle, i) => ({ n: (first + i) % count, angle }));
+  }
+  /** How far the catch is open, from 0 to 1. */
+  get open() {
+    const part = this.knob % 1;
+    return part < release
+      ? smooth((part - 0.5) / (release - 0.5))
+      : 1 - smooth((part - release) / 0.12);
+  }
+}
+export const machine = () => new ClockMachine();
+
+// ---- how it looks, in millimeters
+
+/** Degrees to the side, from where the reader sees it. The camera stood there too. */
+const turn = 13;
+const body = { wide: 176, high: 84, deep: 40, up: 7 } as const;
+const [side, front] = [body.wide / 2, body.deep / 2];
+const [middle, top] = [body.up + body.high / 2, body.up + body.high];
+const flap = { wide: 126, high: 33.6, thick: 1.1, round: 14 } as const;
+/** All flaps turn around this line. */
+const hinge: Vector = [0, middle, 12.5];
+/** From one letter to the next. Their shape is that of the squares on the site. */
+const letter = { across: 4.7, down: 6.6 } as const;
+const table = { up: top + 1.6, wide: 34, high: 3.6 } as const;
+/** The hot dog lies a little inside its table, so its place shows when it is gone. */
+const plate = table.up + 1.8;
+
+/** The words in a line of a page. Each has one color, and starts in some column. */
+function words(line: string) {
+  let column = 0;
+  return [...line.matchAll(/<(.*?)>|\((.*?)\)|([^<(]+)/g)].flatMap(
+    ([, sausage, mustard, bun]) => {
+      const text = sausage ?? mustard ?? bun!;
+      const at = column + text.length - text.trimStart().length;
+      column += text.length;
+      const paint = sausage ? "follow" : mustard ? "record" : "well";
+      return text.trim() ? [{ text: text.trim(), at, paint } as const] : [];
+    },
+  );
+}
+
+export const scene: ModelScene<ClockMachine> = {
+  label: `A flip clock with a wooden hot dog on top. In place of the hours it shows ${count} pages of letters, each made from a photo of the hot dog from another side. A knob turns the hot dog and lets one page fall after the other. The hot dog can be taken off, and the pages stay as they are.`,
+  says({ page, turning, gone }) {
+    if (gone)
+      return turning
+        ? "There is no hot dog any more, and the pages still show one turning."
+        : `The hot dog is gone. The ${count} pages made from it are all still here.`;
+    return turning
+      ? "The hot dog turns. The pages don't: each stands still until the next one falls."
+      : `Page ${page} of ${count}: a photo of the hot dog from this side, turned into letters.`;
+  },
+  size: [644, 440],
+  view: { turn, lean: 19, at: [5.5, 58.5, 0], across: 211 },
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+    /** A bar with round ends. */
+    const pill = (wide: number, high: number) =>
+      bench.rect(wide, high, high / 2);
+
+    // The body: a frame around a window, its back, and two feet.
+    const window = (more: number) =>
+      bench.rect(flap.wide + more, flap.high * 2 + more, flap.round + more / 2);
+    const frame = { holes: [window(4)], round: 3 };
+    add(bench.slab(pill(body.wide, body.high), body.deep - 3, frame), "board", {
+      at: [0, middle, 3 - front],
+      up: "z",
+    });
+    const back = bench.slab(pill(body.wide - 8, body.high - 8), 6);
+    add(back, "board", { at: [0, middle, -front], up: "z" });
+    for (const x of [-46, 46])
+      add(bench.slab(pill(18, body.deep - 3), 9, { round: 1.5 }), "board", {
+        at: [x, 0, 0],
+      });
+    // It is dark behind the flaps.
+    add(bench.flat(window(6)), "print", { at: [0, middle, 8], up: "z" });
+
+    // The knob. The reader sees its rim, so that has a line to follow.
+    add(bench.rod(5, 8), "pin", { at: [side - 5, middle, 0], up: "x" });
+    const knob: Vector = [side + 3, middle, 0];
+    bench.knob("knob", { at: knob, up: "x", radius: 16, high: 11 });
+    add(bench.slab(bench.rect(1.8, 9, 0.8), 1, { round: 0.3 }), "record", {
+      at: [side + 8.5, middle + 15.4, 0],
+      spin: 90,
+      on: "knob",
+    });
+    print("flip", 5, { at: [77, middle, front], up: "z" });
+
+    // The table, with a place for the hot dog.
+    add(bench.rod(9, 4), "pin", { at: [0, top - 2, 0] });
+    joint("table", { at: [0, table.up, 0] });
+    const plan = { holes: [pill(54, 24)], round: 1.2 };
+    add(bench.slab(bench.circle(table.wide), table.high, plan), "record", {
+      at: [0, table.up, 0],
+      on: "table",
+    });
+    add(bench.rod(30, 1.6), "well", {
+      at: [0, table.up + 0.2, 0],
+      on: "table",
+    });
+
+    // The hot dog: a bun in two halves, a sausage and mustard.
+    joint("hot dog", { at: [0, plate, 0], on: "table" });
+    const on = "hot dog";
+    const half = Array.from({ length: 19 }, (_, i): Point => {
+      const angle = (i / 18 - 0.5) * Math.PI;
+      const along = Math.sign(angle) * Math.abs(Math.sin(angle)) ** 0.6;
+      return [i % 18 ? 8 * Math.cos(angle) ** 0.8 : 0, 29 * along];
+    });
+    for (const z of [-6.8, 6.8])
+      add(bench.turned(half), "board", { at: [0, plate + 8, z], up: "x", on });
+    /** Places from one end to the other. */
+    const along = (end: number, many: number) =>
+      Array.from({ length: many }, (_, i) => end * ((2 * i) / (many - 1) - 1));
+    // The sausage is turned straight. Then its ends are bent up.
+    const bend = (x: number) => 0.0022 * x * x;
+    const sausage = bench.turned([
+      ...bench.arc(5.6, -90, 0, [0, -33.4]),
+      ...along(28, 9).map((x): Point => [5.6, x]),
+      ...bench.arc(5.6, 0, 90, [0, 33.4]),
+    ]);
+    const { positions } = sausage;
+    for (let i = 0; i < positions.length; i += 3)
+      positions[i + 2]! -= bend(positions[i + 1]!);
+    add(sausage, "follow", { at: [0, plate + 13, 0], up: "x", on });
+    const mustard = along(24, 73).map((x): Vector => {
+      const z = 3.1 * Math.sin((x / 6) * Math.PI);
+      return [x, plate + 13 + bend(x) + Math.sqrt(5.9 ** 2 - z * z), z];
+    });
+    add(bench.tube(mustard, 1.4), "record", { on });
+
+    // The flaps. In front is the upper half of a page, and on the back the lower half
+    // of the next one, upside down. So two flaps make a page. They are matte, because
+    // glossy ones would flash as they fall.
+    const [w, h, r] = [flap.wide / 2, flap.high, flap.round];
+    const outline = [
+      ...bench.polygon([
+        [-w, 7],
+        [5 - w, 7],
+        [5 - w, 0.6],
+        [w - 5, 0.6],
+        [w - 5, 7],
+        [w, 7],
+      ]),
+      ...bench.arc(r, 0, 90, [w - r, h - r]),
+      ...bench.arc(r, 90, 180, [r - w, h - r]),
+    ];
+    joint("pages", { at: hinge });
+    pages.forEach((page, n) => {
+      const on = `flap${n}`;
+      joint(on, { at: hinge, axis: "x", on: "pages" });
+      add(bench.slab(outline, flap.thick, { round: 0.35 }), "print", {
+        at: [0, middle, hinge[2] - flap.thick / 2],
+        up: "z",
+        on,
+      });
+      const face = {
+        z: hinge[2] + flap.thick / 2,
+        how: { up: "z", on },
+      } as const;
+      const behind = {
+        z: hinge[2] - flap.thick / 2,
+        how: { up: "-z", spin: 180, on },
+      } as const;
+      const write = (
+        line: string,
+        height: number,
+        { z, how }: typeof face | typeof behind,
+      ) => {
+        for (const { text, at, paint } of words(line)) {
+          const x = (at + (text.length - columns) / 2) * letter.across;
+          print(text, (letter.across / 0.6) * 0.7, {
+            at: [x, middle + height, z],
+            mono: true,
+            paint,
+            ...how,
+          });
+        }
+      };
+      const next = (n + 1) % count;
+      for (let row = 0; row < rows / 2; row += 1) {
+        const height = ((rows - 1) / 2 - row) * letter.down;
+        write(page[row]!, height, face);
+        write(pages[next]![rows - 1 - row]!, height, behind);
+      }
+      print(`${next + 1}`, 4.8, {
+        at: [49, middle + 26.4, behind.z],
+        paint: "well",
+        ...behind.how,
+      });
+    });
+    add(bench.rod(1.2, 2 * w - 10), "print", {
+      at: [5 - w, middle, hinge[2] - 1.4],
+      up: "x",
+    });
+    for (const x of [-w - 2.4, w - 4.4])
+      add(bench.rod(4.2, 6.8), "pin", { at: [x, middle, hinge[2]], up: "x" });
+
+    // The catch hangs from the frame, in front of the next flap.
+    const hangs: Vector = [0, middle + h + 1.6, front - 1.6];
+    joint("catch", { at: [0, hangs[1], front - 0.8], axis: "x" });
+    const tab = bench.rect(13, 4.2, 1.4, [0, -0.8]);
+    add(bench.slab(tab, 1.5, { round: 0.5 }), "pin", {
+      at: hangs,
+      up: "z",
+      on: "catch",
+    });
+  },
+  press: {
+    knob: (one) => one.flip(),
+    pages: (one) => one.flip(),
+    table: (one) => one.keep(!one.now().hotDog),
+  },
+  twist: { knob: (one, turned) => one.twist(turned) },
+  set(rig, one) {
+    return () => {
+      pages.forEach((_, n) => rig.show(`flap${n}`, false));
+      for (const { n, angle } of one.flaps) {
+        rig.show(`flap${n}`, true);
+        rig.turn(`flap${n}`, angle);
+        // One that waits stands further back, or its letters would show in the gap.
+        const deep = Math.min(0, angle - lean.next) * 0.2;
+        rig.place(`flap${n}`, [0, middle, hinge[2] + deep]);
+      }
+      rig.turn("catch", -70 * one.open);
+      rig.turn("knob", one.knob * step);
+      rig.turn("table", one.knob * step + turn);
+      const gone = smooth(one.away.at);
+      rig.place("hot dog", [0, plate + 22 * gone, 0]);
+      rig.size("hot dog", 1 - smooth(gone * 1.25 - 0.25));
+    };
+  },
+};

@@ -14,6 +14,7 @@ import {
   readBlogPosts,
 } from "./scripts/blog-post-index-plugin";
 import { homeFilmPlugin } from "./scripts/home-film-plugin";
+import { modelPlugin } from "./scripts/model-plugin";
 import { siteMetadataPlugin } from "./scripts/site-metadata-plugin";
 import { postReloadPlugin } from "./scripts/post-reload-plugin";
 import { recmaPostToc, remarkPostToc } from "./scripts/remark-post-toc";
@@ -52,6 +53,7 @@ export default defineConfig(({ command }) => ({
   plugins: [
     blogPostIndexPlugin(),
     homeFilmPlugin(),
+    modelPlugin(),
     mdx({
       remarkPlugins: [
         remarkFrontmatter,

@@ -9,18 +9,16 @@ imageAlt: Cooks plating dishes on a restaurant expo line
 imageCaption: "One order may require many cooks."
 ---
 
-import { Multiply, Needed } from "./fanout";
+import { Multiply } from "./fanout";
 
 Fanout happens when a microservice handling one request calls several other services, which may call still more services and cascade work down the stack.
 
-It gets worse when a service accrues tech debt, and a request ends up calling the same downstream service several times. Each of those calls may read the database more than once, so the reads multiply:
+It gets worse when a service accrues tech debt, and a request ends up calling the same downstream service several times. Each of those calls may read the database more than once, so the reads multiply.
+
+This is the [trace](https://opentelemetry.io/docs/concepts/signals/traces/) of one request, as a tracing tool draws it. Below each bar is the work it caused:
 
 <Multiply />
 
 ## War story: redundant fanout
 
-Now for the motivation of this post: at work I identified a codepath that ran at ~8,000 queries per second and found that each request sent 2 or 3 requests to the same downstream service. 99% of these requests weren't needed, and their results were discarded. We were DDOSing a partner team!
-
-<Needed />
-
-After the fix, traffic settled near 10 QPS.
+Now for the motivation of this post: at work I identified a codepath that ran at ~8,000 queries per second and found that each request made 2 or 3 calls to the same downstream service. 99% of these calls weren't needed, and their results were discarded. We were DDOSing a partner team! After the fix, traffic settled near 10 QPS.

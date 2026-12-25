@@ -640,6 +640,11 @@ body {
   background: var(--pieces-area);
   font-family: var(--pieces-sans);
 }
+/* The ring of the map itself would be cut off. */
+.osm-map-shell:has(.osm-map:focus-visible) {
+  outline: 2px solid var(--pieces-focus);
+  outline-offset: 2px;
+}
 .osm-map-status {
   position: absolute;
   inset: 0;
@@ -691,6 +696,54 @@ body {
 .osm-map .leaflet-bar.leaflet-control-zoom a[role="button"]:focus-visible {
   outline: 2px solid var(--pieces-focus);
   outline-offset: 6px;
+}
+/* The pictures that the map consists of, and what it asked for last. */
+.osm-map .leaflet-squares-pane {
+  /* Between the marker, which the addresses avoid, and its text. */
+  z-index: 610;
+  pointer-events: none;
+}
+.osm-squares > div {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--pieces-ink);
+}
+.osm-squares > [data-new] {
+  z-index: 1;
+  border: 2px solid var(--pieces-follow);
+}
+.osm-squares span {
+  position: absolute;
+  margin: -1px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--pieces-ink);
+  color: #fdfdfc;
+  font: 400 12px/16px var(--pieces-mono);
+  white-space: pre;
+}
+.osm-squares [data-new] span {
+  margin: -2px;
+  background: var(--pieces-follow);
+  color: var(--pieces-ink);
+}
+.osm-map-frame .osm-requests {
+  margin: 12px 0 0;
+}
+.osm-requests > div {
+  display: flex;
+  justify-content: space-between;
+  height: 20px;
+}
+.osm-requests [data-new] {
+  color: var(--pieces-follow);
+}
+.osm-requests [data-pending] {
+  margin-inline: -8px;
+  padding-inline: 8px;
+  border-radius: 2px;
+  background: var(--pieces-follow);
+  color: var(--pieces-ink);
 }
 /* 24 pixels across, in the middle of the 44 that a finger needs. */
 .osm-map-marker span {

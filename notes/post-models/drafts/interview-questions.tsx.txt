@@ -1,0 +1,30 @@
+import { useState } from "react";
+import { Button, Choice } from "~/pieces";
+import { Model } from "~/pieces/model";
+import { machine, scene } from "./interview-questions.machine";
+import still from "./interview-questions.still.webp";
+
+export function Well() {
+  const [one] = useState(machine);
+  return (
+    <Model machine={one} scene={scene} still={still}>
+      {({ wheel, done }) => (
+        <>
+          <Button working={done} onClick={() => one.pull()}>
+            Pull
+          </Button>
+          <Choice
+            label="Design"
+            value={wheel}
+            options={[
+              { value: "small", label: "Small" },
+              { value: "medium", label: "Medium" },
+              { value: "large", label: "Large" },
+            ]}
+            onChange={(next) => one.use(next)}
+          />
+        </>
+      )}
+    </Model>
+  );
+}
