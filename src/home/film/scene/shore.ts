@@ -1,6 +1,7 @@
 /** The shoreline: piers, buoys and flags, the village beach, and everyone walking, sitting and fishing along it. */
 import { jumper, lapSwimmer, lying, sitting, swimmer } from "./bathing";
 import { WIND } from "../draw/sun";
+import type { View } from "../draw/view";
 import type { Cloth, Patch } from "./cloth";
 import type { Copies } from "./copies";
 import {
@@ -116,17 +117,23 @@ export class Shore {
         };
       }),
       ends: End[] = [];
-    /** Whether another piece covers a place, with some room to spare. */
-    const covered = (x: number, z: number, but: number, spare: number) =>
-      all.some((p, i) => {
-        if (i === but) return false;
+    /** Whether another piece covers a place, with some room to spare. `near` are those that could. */
+    const covered = (x: number, z: number, near: typeof all, spare: number) =>
+      near.some((p) => {
         const u = clamp((x - p.x0) * p.ux + (z - p.z0) * p.uz, 0, p.long);
         return (
           Math.hypot(x - p.x0 - p.ux * u, z - p.z0 - p.uz * u) <
           p.width / 2 + spare
         );
       });
-    all.forEach(({ x0, z0, x1, z1, width, long, ux, uz }, i) => {
+    all.forEach((piece, i) => {
+      const { x0, z0, x1, z1, width, long, ux, uz } = piece,
+        near = all.filter(
+          (p) =>
+            p !== piece &&
+            Math.hypot(p.x0 + p.x1 - x0 - x1, p.z0 + p.z1 - z0 - z1) <
+              p.long + p.width + long + width + 4,
+        );
       // Pieces that cross differ a little in height, so their boards don't flicker through each other.
       const yaw = Math.atan2(ux, uz),
         way = (((yaw % Math.PI) + Math.PI) % Math.PI) / Math.PI,
@@ -147,7 +154,7 @@ export class Shore {
         for (const e of [-1, 1]) {
           const x = x0 + ux * k - e * uz * (width / 2 + (marina ? 0.08 : 0)),
             z = z0 + uz * k + e * ux * (width / 2 + (marina ? 0.08 : 0));
-          if (covered(x, z, i, 0.1)) continue;
+          if (covered(x, z, near, 0.1)) continue;
           if (marina) {
             things
               .post(x, z, -2, DECK + 1.05, 0.12, 0x7d6a55, 6)
@@ -175,7 +182,7 @@ export class Shore {
           [x0, z0, -1],
           [x1, z1, 1],
         ] as const)
-          if (this.d.lake.shore(x, z) > 12 && !covered(x, z, i, 0.9))
+          if (this.d.lake.shore(x, z) > 12 && !covered(x, z, near, 0.9))
             ends.push({ x, z, ux: ux * k, uz: uz * k, width });
     });
     // Mailboxes at the piers the mail boat serves. The village pier has lamps and benches.
@@ -767,7 +774,7 @@ export class Shore {
     }
   }
 
-  update(t: number) {
+  update(t: number, view: View) {
     const { copies, cloth, wind } = this.d;
     for (const f of this.floats)
       copies.move(
@@ -787,6 +794,11 @@ export class Shore {
     for (const f of this.flags) {
       const p = this.p.set(f.x, f.y, f.z);
       if (f.on) p.applyMatrix4(f.on.matrixWorld);
+      // It has to be there for the lake to mirror it, too.
+      if (!view.sees(p.x, 0, p.z, p.y + 6)) {
+        cloth.hide(f.patch);
+        continue;
+      }
       const puff = wind.at(p.x, p.z),
         stiff = clamp(0.78 + 0.35 * puff + 0.12 * Math.sin(t * 0.6 + f.x)),
         wx = WIND[0],
@@ -858,8 +870,8 @@ function adirondack(
 }
 
 /** A small dog, nose toward -z. */
-export function dogShape() {
-  const s = new Shape(),
+export function dogShape(detail: number) {
+  const s = new Shape(detail, 0.6),
     c = tinted(0.1);
   s.soft([0, 0.4, 0], [0.2, 0.22, 0.55], c, 0.08)
     .soft([0, 0.58, -0.34], [0.16, 0.18, 0.2], c, 0.06)

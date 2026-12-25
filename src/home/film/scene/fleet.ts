@@ -1,10 +1,11 @@
 /** Puts the traffic on screen: hulls, crews, sails, tow ropes, wakes and spray. */
 import { ON } from "../draw/codes";
 import type { View } from "../draw/view";
-import { PADDLE, SCOWS, type Rig, type ScowClass, type Seat } from "./boats";
+import { SCOWS, SLOOP, type Rig, type ScowClass } from "./sail";
 import type { Cloth, Patch } from "./cloth";
 import type { Copies } from "./copies";
-import { clamp, lerp, mulberry } from "./kit";
+import type { Seat } from "./hull";
+import { DETAIL, clamp, lerp, mulberry } from "./kit";
 import * as THREE from "./math";
 import type { Lite, Made } from "./models";
 import {
@@ -22,15 +23,17 @@ import {
   type Look,
   type Person,
 } from "./people";
-import { CELL, KITE_COUNT } from "./prints";
+import { CELL, KITE_COUNT, SAILS } from "./prints";
 import {
   Moored,
   Racer,
   Rafted,
+  Sailer,
   Towed,
   type Craft,
   type Fleet,
   type Kind,
+  type Sailing,
 } from "./traffic";
 import type { HullFoam, Spray, Wakes, WakeStyle } from "./wakes";
 import type { Wind } from "./wind";
@@ -47,6 +50,8 @@ const WAKE: Partial<Record<Kind, WakeStyle>> = {
   A: { width: 1.9, spread: 0.42, life: 9, wash: 0.3 },
   E: { width: 1.6, spread: 0.38, life: 8, wash: 0.26 },
   C: { width: 1.5, spread: 0.34, life: 7, wash: 0.22 },
+  sail: { width: 1.5, spread: 0.36, life: 9, wash: 0.22 },
+  skier: { width: 0.6, spread: 0.32, life: 5, wash: 0.95 },
   tube2: { width: 1.5, spread: 0.3, life: 3, wash: 0.7 },
   tube3: { width: 1.7, spread: 0.3, life: 3, wash: 0.75 },
 };
@@ -64,9 +69,15 @@ const FOAM: Partial<Record<Kind, [start: number, fan: number]>> = {
   A: [0.12, 0.06],
   E: [0.12, 0.06],
   C: [0.12, 0.05],
+  sail: [0.1, 0.05],
   tube2: [0.1, 0.35],
   tube3: [0.1, 0.35],
 };
+
+/** Some old boats have tan sails. */
+const TANNED: Record<string, number> = { "sail-3": 0x935a47 };
+
+const sails = (c: Craft) => c instanceof Racer || c instanceof Sailer;
 
 interface Afloat {
   craft: Craft;
@@ -78,31 +89,34 @@ interface Afloat {
 }
 interface Sails {
   /** Its boom's number among the copies. */ boom: number;
-  craft: Racer;
+  craft: Sailing;
   node: THREE.Carrier;
   rig: Rig;
   main: Patch;
   jib: Patch | null;
   kite: Patch | null;
-  scale: number;
-  free: number;
-  length: number;
+  /** Whether it was in the last picture. */
+  seen: boolean;
+}
+interface Rope {
+  tube: Towed;
+  boat: THREE.Carrier;
+  node: THREE.Carrier;
+  patch: Patch;
+  /** Where it ends, as seen from whoever hangs on it. */
+  end: THREE.Vector3;
+  /** The bar that a skier holds, among the copies. */
+  bar: number | null;
 }
 
 export class FleetView {
   readonly nodes = new Map<string, THREE.Carrier>();
   private readonly afloat: Afloat[] = [];
   private readonly sails: Sails[] = [];
-  private readonly ropes: {
-    tube: Towed;
-    boat: THREE.Carrier;
-    node: THREE.Carrier;
-    patch: Patch;
-  }[] = [];
+  private readonly ropes: Rope[] = [];
   /** Numbers among the copies: the Baja's parts, and the name on the mail boat. */
   private readonly baja: {
     hull: number;
-    lite: number;
     propeller: number;
     wheel: number;
   };
@@ -131,6 +145,15 @@ export class FleetView {
   ) {
     const { cloth, wakes, crowd, copies, fleet } = d,
       random = mulberry(77);
+    for (const tube of fleet.tubes)
+      this.ropes.push({
+        tube,
+        boat: { matrixWorld: new THREE.Matrix4() },
+        node: { matrixWorld: new THREE.Matrix4() },
+        patch: cloth.add(2, 12, CELL.plain, 0xf4e04a, 0),
+        end: new THREE.Vector3(0, 0.32, -0.92),
+        bar: tube.kind === "skier" ? copies.add("spar") : null,
+      });
     for (const craft of fleet.all) {
       const node = { matrixWorld: new THREE.Matrix4() };
       this.nodes.set(craft.id, node);
@@ -155,43 +178,37 @@ export class FleetView {
     }
     this.baja = {
       hull: copies.add("baja"),
-      lite: copies.add("baja-lite"),
       propeller: copies.add("baja-propeller"),
       wheel: copies.add("baja-wheel"),
     };
     this.board = copies.add("board");
 
-    const numbers = { A: 0, E: 2, C: 8 }; // which sails belong to each class
-    fleet.racers.forEach((craft, i) => {
-      const { rig } = SCOWS[craft.kind as ScowClass];
+    const used = { A: 0, E: 0, C: 0 };
+    fleet.sails.forEach((craft, i) => {
+      const scow = craft instanceof Racer ? (craft.kind as ScowClass) : null,
+        rig = scow ? SCOWS[scow].rig : SLOOP,
+        color = scow ? 0xfbfaf5 : (TANNED[craft.id] ?? 0xfbfaf5),
+        // Each racer has a number on its sail.
+        cell = scow
+          ? SAILS[scow][used[scow]++ % SAILS[scow].length]
+          : CELL.plain;
       this.sails.push({
         boom: copies.add("spar"),
         craft,
         node: this.nodes.get(craft.id)!,
         rig,
-        scale: 1,
-        free: 0.05 * craft.length ** 0.95,
-        length: craft.length,
-        main: cloth.add(
-          8,
-          6,
-          CELL.sails + numbers[craft.kind as ScowClass]++,
-          0xffffff,
-          0.9,
-        ),
-        jib: rig.jib ? cloth.add(6, 4, CELL.plain, 0xfbfaf5, 0.9) : null,
+        main: cloth.add(8, 6, cell, scow ? 0xffffff : color, 0.9),
+        jib: rig.jib ? cloth.add(6, 4, CELL.plain, color, 0.9) : null,
         kite: rig.kite
           ? cloth.add(10, 9, CELL.kites + (i % KITE_COUNT), 0xffffff, 1)
           : null,
+        seen: false,
       });
     });
-    for (const tube of fleet.tubes)
-      this.ropes.push({
-        tube,
-        boat: this.nodes.get(tube.boat.id)!,
-        node: this.nodes.get(tube.id)!,
-        patch: cloth.add(2, 12, CELL.plain, 0xf4e04a, 0),
-      });
+    for (const r of this.ropes) {
+      r.boat = this.nodes.get(r.tube.boat.id)!;
+      r.node = this.nodes.get(r.tube.id)!;
+    }
   }
 
   /** Seat people, dress them and give them something to do. */
@@ -245,6 +262,10 @@ export class FleetView {
     }
     seats.forEach((seat, i) => {
       const own = seed + i * 1.7;
+      if (craft.kind === "skier") {
+        this.ski(craft as Towed, seat, put);
+        return;
+      }
       if (craft instanceof Towed) {
         // Face down on the tube, holding the handles, legs kicking up over the bumps.
         put(
@@ -337,7 +358,6 @@ export class FleetView {
         const standing = craft.kind === "paddleboard",
           oar = craft.kind === "paddleboard" ? "board" : craft.kind,
           slot = this.d.copies.add(`oar-${oar}`),
-          long = PADDLE[oar],
           rate = standing ? 2.0 : oar === "canoe" ? 2.3 : 2.7,
           grip = new THREE.Vector3(),
           tip = new THREE.Vector3(),
@@ -456,6 +476,8 @@ export class FleetView {
             : craft.kind === "baja"
               ? {
                   skin: 0xdba981,
+                  woman: false,
+                  stripes: false,
                   ...[
                     { top: 0x2f6f9f, hat: HAT.white },
                     { top: 0xf2efe6, hat: HAT.navy },
@@ -496,6 +518,65 @@ export class FleetView {
     });
   }
 
+  /** On one ski, one foot behind the other, leaning back against the rope and into every cut. */
+  private ski(
+    craft: Towed,
+    seat: Seat,
+    put: (
+      seat: Seat,
+      wear: Look,
+      act: Person["act"],
+      more?: Partial<Person>,
+    ) => Person,
+  ) {
+    const { end } = this.ropes.find((r) => r.tube === craft)!;
+    put(
+      seat,
+      {
+        vest: VEST.orange,
+        hat: HAT.none,
+        bare: true,
+        bottom: 0x20364f,
+        barefoot: true,
+      },
+      (p, t) => {
+        const deep = Math.abs(craft.cut),
+          give = 0.05 * Math.sin(t * 7.3),
+          knees = 0.95 + 0.3 * deep + give;
+        p.pitch = 0.2 + 0.08 * deep;
+        // As far down as the bent legs bring the feet up.
+        p.y =
+          seat.y -
+          p.size *
+            (0.92 -
+              0.44 * Math.cos(knees * 0.72) -
+              0.48 * Math.cos(knees * 0.28));
+        pose(
+          p,
+          0,
+          0,
+          0,
+          0.16 + 0.1 * deep,
+          0,
+          0,
+          0,
+          0,
+          knees * 0.72,
+          knees,
+          knees * 0.45,
+          knees * 1.12,
+        );
+        for (const k of [-1, 1] as const)
+          hold(p, k, end.x + k * 0.1, end.y, end.z);
+        if (craft.cheer > 0.25) {
+          p.joints[J.armL] = 0.3;
+          p.joints[J.outL] = 2.4;
+          p.joints[J.elbowL] = 0.3;
+        }
+      },
+    );
+  }
+
   /** People on a boat at anchor: sitting around and talking, with a wave for the Baja when it comes by. */
   private relax(
     craft: Craft,
@@ -510,7 +591,9 @@ export class FleetView {
     random: () => number,
   ) {
     const { baja } = this.d.fleet,
-      afloat = craft instanceof Rafted;
+      afloat =
+        craft instanceof Rafted ||
+        (craft.kind !== "fishing" && craft.id !== "committee");
     let more: Seat[] = [];
     // Feet in the water at the stern, or a place to stand.
     if (afloat && craft.kind === "pontoon")
@@ -525,7 +608,7 @@ export class FleetView {
       ];
     if (afloat && craft.kind === "bowrider")
       more = [{ x: 0.25, y: 0.32, z: 0.9, yaw: 2.4, pose: "stand" }];
-    [...seats, ...more].forEach((seat, i) => {
+    [...seats, ...more].forEach((seat) => {
       if (afloat && seat.pose === "sit" && random() < 0.22) return;
       const own = random() * 60,
         talk = random(),
@@ -577,16 +660,14 @@ export class FleetView {
         const c = f.craft;
         if (f.wake !== null) {
           const back =
-              c.length *
-              (c.kind === "mail" ? 0.46 : c instanceof Racer ? 0.42 : 0.36),
-            k =
-              c instanceof Racer
-                ? clamp(c.speed / 6) * 0.75
-                : c instanceof Towed
-                  ? c.flying
-                    ? 0.05
-                    : clamp(c.speed / 8) * 0.8
-                  : clamp((c.speed - 0.6) / (c.kind === "mail" ? 6.5 : 6));
+              c.length * (c.kind === "mail" ? 0.46 : sails(c) ? 0.42 : 0.36),
+            k = sails(c)
+              ? clamp(c.speed / 6) * 0.75
+              : c instanceof Towed
+                ? c.flying
+                  ? 0.05
+                  : clamp(c.speed / 8) * 0.8
+                : clamp((c.speed - 0.6) / (c.kind === "mail" ? 6.5 : 6));
           this.d.wakes.move(
             f.wake,
             c.x - c.fx * back,
@@ -597,12 +678,14 @@ export class FleetView {
             t,
           );
         }
-        this.throwSpray(
-          f,
-          dt,
-          this.d.spray,
-          (c.x - eye.x) ** 2 + (c.z - eye.z) ** 2,
-        );
+        // Drops live for about a second, so those of the head start are gone when the film begins.
+        if (t > -1)
+          this.throwSpray(
+            f,
+            dt,
+            this.d.spray,
+            (c.x - eye.x) ** 2 + (c.z - eye.z) ** 2,
+          );
       }
   }
 
@@ -611,6 +694,7 @@ export class FleetView {
     const { copies, cloth, wind, foam, fleet, baja } = this.d,
       { m, q, e, a, one } = this;
     for (const { craft: c, node, slot, foam: white } of this.afloat) {
+      if (!c.moved) continue;
       node.matrixWorld.compose(
         a.set(c.x, c.y, c.z),
         q.setFromEuler(e.set(c.pitch, c.yaw, c.roll, "YXZ")),
@@ -627,21 +711,16 @@ export class FleetView {
           c instanceof Towed && c.flying
             ? 0
             : clamp(
-                (c.speed - 0.8) /
-                  (c.kind === "mail" ? 8 : c instanceof Racer ? 9 : 7),
+                (c.speed - 0.8) / (c.kind === "mail" ? 8 : sails(c) ? 9 : 7),
               ),
         );
     }
-    // The Baja, from the photo-based model: its full shape up close, once that is here, and a simple copy for afar and for reflections.
+    // The Baja, from the photo-based model. Its simple copy has no parts that turn, so they only show close up.
     const { matrixWorld: at } = this.nodes.get("baja")!,
-      close =
-        copies.filled("baja") &&
-        eye.distanceTo(a.set(fleet.baja.x, 1, fleet.baja.z)) < 150;
-    for (const name of ["baja", "baja-propeller", "baja-wheel"])
-      copies.show(name, close ? ON.screen | ON.shadow : 0);
-    copies.show("baja-lite", close ? ON.mirror : ON.all);
+      close = copies.shown(this.baja.hull) === DETAIL.near;
+    for (const name of ["baja-propeller", "baja-wheel"])
+      copies.show(name, close ? ON.screen : 0);
     copies.move(this.baja.hull, at);
-    copies.move(this.baja.lite, at);
     this.spin = (this.spin + (fleet.baja.speed * 4 + 3) * dt) % (2 * Math.PI);
     copies.move(
       this.baja.propeller,
@@ -671,7 +750,7 @@ export class FleetView {
       m
         .compose(
           a.set(0, 3.62, 5.42 - 11.43 - 0.02),
-          q.setFromEuler(e.set(0.18, Math.PI, 0, "XYZ")),
+          q.setFromEuler(e.set(-0.18, Math.PI, 0, "XYZ")),
           one,
         )
         .premultiply(this.nodes.get("mail")!.matrixWorld),
@@ -684,15 +763,26 @@ export class FleetView {
     );
 
     for (const s of this.sails) {
-      const { x, z } = s.craft;
-      if (view.sees(x, 6, z, 40)) this.trim(s, t, wind.at(x, z), cloth);
+      const { x, z, moved } = s.craft,
+        seen = view.sees(x, 0, z, 40); // with its shadow, and the way the lake mirrors it
+      if (seen && (moved || !s.seen)) this.trim(s, t, wind.at(x, z), cloth);
+      else if (s.seen && !seen) {
+        copies.hide(s.boom);
+        for (const p of [s.main, s.jib, s.kite]) if (p) cloth.hide(p);
+      }
+      s.seen = seen;
     }
     for (const r of this.ropes) this.tow(r, eye, cloth);
+    for (const { craft } of this.afloat) craft.moved = false;
   }
 
   private throwSpray(f: Afloat, dt: number, spray: Spray, far: number) {
     const c = f.craft;
     if (far > 260 ** 2 || dt <= 0) return;
+    if (c instanceof Towed && c.kind === "skier") {
+      this.fan(f, c, dt, spray);
+      return;
+    }
     const rate =
       c instanceof Towed
         ? c.flying
@@ -745,6 +835,29 @@ export class FleetView {
     }
   }
 
+  /** A ski that cuts across throws a sheet of water to the outside of its turn. */
+  private fan(f: Afloat, c: Towed, dt: number, spray: Spray) {
+    const hard = Math.abs(c.cut),
+      out = c.cut > 0 ? -1 : 1;
+    f.owed = Math.min(14, f.owed + (25 + 330 * hard ** 2) * dt);
+    while (f.owed >= 1) {
+      f.owed--;
+      const along = 0.5 - Math.random() * 1.2,
+        kick = out * (0.6 + 3.6 * hard * (0.4 + 0.6 * Math.random())),
+        go = 0.35 + 0.25 * Math.random();
+      spray.throw(
+        c.x + c.fx * along - c.fz * out * 0.1,
+        0.1,
+        c.z + c.fz * along + c.fx * out * 0.1,
+        c.fx * c.speed * go - c.fz * kick,
+        0.8 + 2.6 * hard * Math.random(),
+        c.fz * c.speed * go + c.fx * kick,
+        0.6 + 0.4 * Math.random(),
+        0.22 + 0.4 * Math.random() * (0.4 + hard),
+      );
+    }
+  }
+
   /** Shape one boat's sails for its course and the wind over it right now. */
   private trim(s: Sails, t: number, puff: number, cloth: Cloth) {
     const { craft, node, rig } = s,
@@ -768,9 +881,10 @@ export class FleetView {
         e[1] * x + e[5] * y + e[9] * z + e[13],
         e[2] * x + e[6] * y + e[10] * z + e[14],
       );
-    const base = s.free + rig.boom,
-      head = rig.mast * 0.985,
-      rake = 0.035;
+    const { free, rake } = rig,
+      { length } = craft,
+      base = free + rig.boom,
+      head = rig.mast * 0.985;
     // Mainsail: straight along the mast, bellied and twisted off toward the top.
     for (let r = 0; r < s.main.rows; r++) {
       const h = r / (s.main.rows - 1),
@@ -813,7 +927,7 @@ export class FleetView {
       .applyMatrix4(node.matrixWorld);
     this.b.set(ex, base - 0.06, ez).applyMatrix4(node.matrixWorld);
     const long = this.a.distanceTo(this.b),
-      thick = craft.length * 0.0055;
+      thick = length * 0.0055;
     this.q.setFromUnitVectors(this.e3, this.b.clone().sub(this.a).normalize());
     this.d.copies.move(
       s.boom,
@@ -833,12 +947,8 @@ export class FleetView {
       else
         for (let r = 0; r < s.jib.rows; r++) {
           const h = r / (s.jib.rows - 1),
-            y = lerp(s.free + 0.25, hound * 0.95, h),
-            lz = lerp(
-              z0,
-              rig.z + hound * rake,
-              (y - s.free) / (hound - s.free),
-            ),
+            y = lerp(free + 0.25, hound * 0.95, h),
+            lz = lerp(z0, rig.z + hound * rake, (y - free) / (hound - free)),
             chord = rig.jib * 1.02 * (1 - h) * stow + 0.05,
             a = boom * 0.72 + lee * (0.16 + h * 0.2);
           for (let c = 0; c < s.jib.cols; c++) {
@@ -861,15 +971,11 @@ export class FleetView {
       if (k < 0.02) cloth.hide(s.kite);
       else {
         // Asymmetric spinnaker: tacked to the bowsprit, sheeted aft, filled away from the wind.
-        const top = lerp(
-            s.free + 1,
-            rig.mast * rig.kite,
-            Math.min(1, k * 1.15),
-          ),
-          bow = -s.length / 2 - rig.bowsprit,
+        const top = lerp(free + 1, rig.mast * rig.kite, Math.min(1, k * 1.15)),
+          bow = -length / 2 - rig.bowsprit,
           full = clamp((k - 0.25) / 0.6),
-          clewX = lee * s.length * 0.38 * (0.3 + 0.7 * full),
-          clewZ = rig.z + s.length * 0.2,
+          clewX = lee * length * 0.38 * (0.3 + 0.7 * full),
+          clewZ = rig.z + length * 0.2,
           topZ = rig.z + top * rake - 0.25;
         for (let r = 0; r < s.kite.rows; r++) {
           const v = r / (s.kite.rows - 1),
@@ -880,11 +986,11 @@ export class FleetView {
               lz = lerp(bow, topZ, v) - Math.sin(Math.PI * v) * 0.75 * full,
               rx =
                 lerp(clewX, 0, v ** 1.5) +
-                lee * Math.sin(Math.PI * v) * s.length * 0.16 * full,
+                lee * Math.sin(Math.PI * v) * length * 0.16 * full,
               rz = lerp(clewZ, topZ, v ** 1.4);
-            const y = lerp(s.free + 0.35 + 0.95 * u, top, ease),
+            const y = lerp(free + 0.35 + 0.95 * u, top, ease),
               deep =
-                s.length *
+                length *
                   0.3 *
                   full *
                   Math.sin(Math.PI * u) *
@@ -904,22 +1010,46 @@ export class FleetView {
       }
     }
   }
+  private readonly e2 = new THREE.Vector3(0, 1, 0);
   private readonly e3 = new THREE.Vector3(0, 0, 1);
 
   /** The tow rope sags a little and is never thinner than about a pixel. */
-  private tow(
-    r: { tube: Towed; boat: THREE.Carrier; node: THREE.Carrier; patch: Patch },
-    eye: THREE.Vector3,
-    cloth: Cloth,
-  ) {
-    const ski = r.tube.boat.kind === "ski",
+  private tow(r: Rope, eye: THREE.Vector3, cloth: Cloth) {
+    const { tube, end } = r,
+      { boat } = tube,
+      ski = boat.kind === "ski",
       from = this.a
         .set(0, ski ? 2.32 : 1.0, ski ? 0.5 : 3.0)
-        .applyMatrix4(r.boat.matrixWorld),
-      to = this.b.set(0, 0.32, -0.92).applyMatrix4(r.node.matrixWorld),
+        .applyMatrix4(r.boat.matrixWorld);
+    if (r.bar !== null) {
+      // A skier's arms point at the boat, wherever that is.
+      const dx = from.x - tube.x,
+        dz = from.z - tube.z,
+        far = Math.hypot(dx, dz) || 1,
+        ahead = (dx * tube.fx + dz * tube.fz) / far,
+        right = (dz * tube.fx - dx * tube.fz) / far,
+        lean = tube.roll;
+      end.set(
+        0.5 * right * Math.cos(lean),
+        1.04 - 0.5 * right * Math.sin(lean),
+        0.16 - 0.5 * ahead,
+      );
+      this.d.copies.move(
+        r.bar,
+        this.m
+          .compose(
+            end,
+            this.q.setFromAxisAngle(this.e2, Math.PI / 2 - right * 0.8),
+            this.b.set(0.028, 0.028, 0.34),
+          )
+          .premultiply(r.node.matrixWorld),
+        true,
+      );
+    }
+    const to = this.b.copy(end).applyMatrix4(r.node.matrixWorld),
       n = r.patch.cols;
     const w = Math.max(0.018, eye.distanceTo(to) * 0.00042),
-      sag = clamp(1 - from.distanceTo(to) / (r.tube.rope + 1)) * 2 + 0.18;
+      sag = clamp(1 - from.distanceTo(to) / (tube.rope + 1)) * 2 + 0.18;
     for (let c = 0; c < n; c++) {
       const u = c / (n - 1),
         x = lerp(from.x, to.x, u),

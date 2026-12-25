@@ -1,15 +1,25 @@
-/** The shader of trees: their pictures on upright cards, the few that are drawn whole, and the painting of those pictures at the start. What it leaves see-through covers only some of the samples of a pixel. */
+/**
+ * The shader of trees: their pictures on upright cards, the few that are drawn whole, and the painting of those pictures at the start. What it leaves see-through
+ * covers only some of the samples of a pixel. The lake mirrors only cards, and a moment after the start it gets a smaller shader for them, where MIRRORED is defined.
+ */
 import { AS, CELL, FRAME, KINDS, SIDES, STRIP } from "./codes";
 import { AIR, AROUND, DISTANT, GUST, HEAD, KEPT } from "./light";
 
-const { half: HALF, low: LOW, tall: TALL, tilt: TILT } = FRAME;
+const { half: HALF, low: LOW, tall: TALL, tilt: TILT } = FRAME,
+  WHAT = /* glsl */ `
+  #ifdef MIRRORED
+    const float uPass = 1.0; const int uAs = ${AS.card};
+  #else
+    uniform float uPass; uniform int uAs;
+  #endif`;
 
 export const vertex = /* glsl */ `${HEAD}
   // A corner: its place from -0.5 to 0.5 of the crown's width and 0 to 1 of its height, its place in the picture of leaves, and sunlight, skylight, tone, and 1 for leaves.
   layout(location = 0) in vec3 aAt; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aLight;
   // A tree: x, height of the ground, z, height; width, kind, tint, how much of it shows (2 and more: drawn whole); and the height at which the sun clears what stands sunward.
   layout(location = 3) in vec4 iPlace; layout(location = 4) in vec4 iShape; layout(location = 5) in float iClear;
-  uniform vec4 uClip[4]; uniform vec3 uEye, uFrom; uniform float uTime, uPass; uniform int uAs; ${GUST} ${AROUND}
+  uniform vec4 uClip[4]; uniform vec3 uEye, uFrom; uniform float uTime; ${WHAT}
+  ${GUST} ${AROUND}
   out vec3 vWorld, vSides, vTint, vSky; out vec2 vUv; out vec4 vLight;
   void main() {
     vUv = aUv; vLight = aLight; vSides = vTint = vWorld = vSky = vec3(0.0);
@@ -19,9 +29,9 @@ export const vertex = /* glsl */ `${HEAD}
     }
     vec3 k = aAt * vec3(iShape.x, iPlace.w, iShape.x), g = gustAt(iPlace.xz); float up = aAt.y, beat = uTime * 1.25 + iPlace.x * .13 + iPlace.z * .07;
     if (uAs == ${AS.card}) {
-      vec2 to = normalize(uEye.xz - iPlace.xz); float turn = atan(to.x, to.y) / 6.2831853 * ${SIDES}.0, first = floor(turn); up = aAt.y * ${TALL.toFixed(2)} + ${LOW.toFixed(2)};
+      vec2 to = normalize(uEye.xz - iPlace.xz); float turn = atan(to.x, to.y) / 6.2831853 * ${SIDES}.0, one = floor(turn + .5), off = turn - one; up = aAt.y * ${TALL.toFixed(2)} + ${LOW.toFixed(2)};
       k = vec3(to.y * aAt.x * ${HALF} * iShape.x, up * iPlace.w, -to.x * aAt.x * ${HALF} * iShape.x); vUv = vec2(aAt.x * .5 + .5, aAt.y + iShape.y);
-      vSides = vec3(mod(first, ${SIDES}.0), mod(first + 1.0, ${SIDES}.0), smoothstep(.22, .78, turn - first));
+      vSides = vec3(mod(one, ${SIDES}.0), mod(one + sign(off), ${SIDES}.0), uPass > .5 ? 0.0 : smoothstep(.34, .66, abs(off))); // the lake mirrors only the nearer one
     } else k += aLight.a * (.03 + .12 * min(g.z, 1.0)) * sin(vec3(5.1, 4.3, 4.7) * uTime * .8 + floor(aAt.yzx * 14.0) * 2.4 + iPlace.xzx);
     up = max(up, 0.0); k.xz += (vec2(.10, -.04) * (.6 + .5 * sin(beat)) + g.xy * (.8 + .3 * sin(beat * 2.7))) * up * up;
     vWorld = iPlace.xyz + k; vSky = around(normalize(vec3(uEye.x - iPlace.x, 0.0, uEye.z - iPlace.z)) * .9 + vec3(0.0, .43, 0.0)); vTint = vec3(iShape.z, mod(iShape.w, 2.0), iClear); vec4 w = vec4(vWorld, 1.0); gl_Position = vec4(dot(uClip[0], w), dot(uClip[1], w), dot(uClip[2], w), dot(uClip[3], w));
@@ -29,7 +39,7 @@ export const vertex = /* glsl */ `${HEAD}
   }`;
 
 export const fragment = /* glsl */ `${HEAD}
-  ${AIR} ${KEPT} ${DISTANT} uniform sampler2D uPicture, uLeaves, uNoise; uniform float uPass; uniform int uAs;
+  ${AIR} ${KEPT} ${DISTANT} uniform sampler2D uPicture, uLeaves, uNoise; ${WHAT}
   in vec3 vWorld, vSides, vTint, vSky; in vec2 vUv; in vec4 vLight; out vec4 color;
   /** Coverage of a pixel at the edge of a leaf. */
   float edge(float a) { return clamp((a - .45) / max(fwidth(a), .02) + .5, 0.0, 1.0); }
@@ -43,9 +53,11 @@ export const fragment = /* glsl */ `${HEAD}
   void main() {
     vec3 f; float a;
     if (uAs == ${AS.card}) {
+      vec2 at = vUv, px = fwidth(vUv) * ${CELL}.0, size = vec2(${SIDES}.0, ${KINDS}.0); float away = length(vWorld - uEye);
       // Leaves stir: the picture is pushed about by less than the size of a leaf.
-      vec2 at = vUv + (texture(uNoise, vWorld.xy * .21 + vWorld.z * .13 + uTime * vec2(.11, .07)).rb - .5) * .026 * (1.0 - smoothstep(150.0, 500.0, length(vWorld - uEye))), px = fwidth(vUv) * ${CELL}.0;
-      vec4 seen = mix(texture(uPicture, vec2(vSides.x + at.x, at.y) / vec2(${SIDES}.0, ${KINDS}.0)), texture(uPicture, vec2(vSides.y + at.x, at.y) / vec2(${SIDES}.0, ${KINDS}.0)), vSides.z);
+      if (away < 500.0 && uPass < .5) at += (textureLod(uNoise, vWorld.xy * .21 + vWorld.z * .13 + uTime * vec2(.11, .07), max(log2(away * .037), 0.0)).rb - .5) * .026 * (1.0 - smoothstep(150.0, 500.0, away));
+      vec2 gx = dFdx(at) / size, gy = dFdy(at) / size; vec4 seen = textureGrad(uPicture, vec2(vSides.x + at.x, at.y) / size, gx, gy);
+      if (vSides.z > 0.0) seen = mix(seen, textureGrad(uPicture, vec2(vSides.y + at.x, at.y) / size, gx, gy), vSides.z); // most trees need only the nearer side
       a = seen.a * (1.0 + max(0.0, log2(max(px.x, px.y))) * .22); if (uPass < .5) a = edge(a) * vTint.y; else a = step(.45, a);
       f = seen.rgb / max(seen.a, .02); f.rg *= f.rg;
     } else {

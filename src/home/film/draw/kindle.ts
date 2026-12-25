@@ -153,13 +153,13 @@ export function tryOut(
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }
 
-/** Prepares each shader that it gets: compiles it and draws a dot with it. Safari works on two at a time. With more on the way, those that only lack their dot would have to wait for the rest. */
+/** Prepares each shader that it gets: compiles it and draws a dot with it. It works on three at a time, which is the quickest in Safari and in Chrome. */
 export function workshop(
   gl: WebGL2RenderingContext,
   { link, tryOut }: Pick<Tools, "link" | "tryOut">,
 ) {
   const waiting: (() => void)[] = [];
-  let free = 2;
+  let free = 3;
   return async (recipe: Recipe) => {
     if (free) free--;
     else await new Promise<void>((go) => waiting.push(go));

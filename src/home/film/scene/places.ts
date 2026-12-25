@@ -1,6 +1,6 @@
 /**
  * Where things are around the bay. Piers, slips, boat lifts and moorings are where an aerial photo shows them, and come from land.json.
- * What is made up is listed here: where people have dropped anchor, the buoys, and the piers that get mail.
+ * What is made up is listed here: where people have dropped anchor, more boats on moorings, the buoys, and the piers that get mail.
  */
 import type { Lake } from "./lake";
 import type { LandInfo } from "../pack/land";
@@ -10,6 +10,8 @@ export type P = readonly [x: number, z: number];
 /** Height of every pier's deck above the lake. */
 export const DECK = 0.62;
 
+/** Height of the mail boat's cabin floor. It lies deep in the hull, so people step down into it. */
+export const CABIN = 0.42;
 export interface MailStop {
   /** Where the boat brushes past the pier. */ edge: P;
   /** Straight out from there, over the water. */ out: P;
@@ -69,6 +71,107 @@ export const PARTIES: Party[] = [
     z: -196,
     boats: [{ kind: "pontoon", at: [0, 0], color: 0xd9486a }],
   },
+  {
+    id: "north",
+    x: 530,
+    z: -310,
+    boats: [
+      { kind: "bowrider", at: [-2.95, 0.4], color: 0x23344f },
+      { kind: "pontoon", at: [0, 0], color: 0xf2b632 },
+      { kind: "bowrider", at: [2.95, 0.6], color: 0x3b9c8f },
+    ],
+  },
+  {
+    id: "corner",
+    x: 533,
+    z: -190,
+    boats: [
+      { kind: "woodie", at: [-2.8, 0.2] },
+      { kind: "ski", at: [0, 0], color: 0x20364f },
+      { kind: "pontoon", at: [3, 0.2], color: 0x5b8a92 },
+    ],
+  },
+  {
+    id: "south",
+    x: 5,
+    z: 272,
+    boats: [
+      { kind: "pontoon", at: [-4.4, 0], color: 0x7a2a30 },
+      { kind: "ski", at: [-1.42, 0.2], color: 0xf7f4ea },
+      { kind: "bowrider", at: [1.5, 0.6], color: 0xef7d32 },
+      { kind: "pontoon", at: [4.45, 0.1], color: 0x3b9c8f },
+    ],
+  },
+  {
+    id: "point",
+    x: -160,
+    z: 474,
+    boats: [
+      { kind: "bowrider", at: [-1.48, 0.4], color: 0x2f6fb3 },
+      { kind: "pontoon", at: [1.48, 0], color: 0xc9b48c },
+    ],
+  },
+];
+
+/** Boats with the engine off and people aboard. Without a heading they drift with the bow to the breeze. */
+export interface Drifter {
+  id: string;
+  kind: "fishing" | "pontoon" | "bowrider" | "ski";
+  at: P;
+  heading?: number;
+  color?: number;
+}
+export const DRIFTERS: Drifter[] = [
+  { id: "angler", kind: "fishing", at: [-116, -436], heading: 0.7 },
+  { id: "angler-2", kind: "fishing", at: [-88, -402], heading: 1.1 },
+  { id: "angler-3", kind: "fishing", at: [46, -510], heading: 2.6 },
+  { id: "angler-4", kind: "fishing", at: [546, -92], heading: 2.2 },
+  { id: "angler-5", kind: "fishing", at: [-172, 402], heading: -0.6 },
+  { id: "angler-6", kind: "fishing", at: [598, 322], heading: 1.6 },
+  { id: "drift-1", kind: "pontoon", at: [92, 284], color: 0x2f6fb3 },
+  { id: "drift-2", kind: "bowrider", at: [232, 350], color: 0xf7f4ea },
+  { id: "drift-3", kind: "bowrider", at: [490, 328], color: 0xd9486a },
+  { id: "drift-4", kind: "ski", at: [-100, 480], color: 0x2f5f55 },
+  { id: "committee", kind: "pontoon", at: [486, 404], color: 0xf7f4ea }, // it runs the nearer race
+];
+
+/** On an evening in July more moorings are taken than when the photo was made. */
+export const MOORINGS: P[] = [
+  // west
+  [-124, -375],
+  [-132, -391],
+  [-129, -242],
+  [-146, -325],
+  // northeast
+  [587, -183],
+  [562, -246],
+  [579, -247],
+  [596, -257],
+  [605, -193],
+  [547, -232],
+  // east
+  [639, -38],
+  [642, 110],
+  [631, 6],
+  [638, -57],
+  [636, 23],
+  [631, -78],
+  [642, 54],
+  // southeast
+  [614, 482],
+  [619, 238],
+  [603, 291],
+  [597, 273],
+  [638, 301],
+  [618, 212],
+  [616, 437],
+  // southwest
+  [-151, 200],
+  [-188, 232],
+  [-177, 257],
+  [-166, 281],
+  [-157, 299],
+  [-179, 305],
 ];
 
 /** White buoys around the swimming beach, and at the ways into the marinas. */
@@ -120,6 +223,8 @@ export function survey(lake: Lake, { piers, moorings }: LandInfo) {
     away: number[] = [];
   for (let i = 0; i < moorings.length; i += 2)
     away.push(moorings[i], moorings[i + 1], 38);
+  for (const [x, z] of [...MOORINGS, ...DRIFTERS.map((d) => d.at)])
+    away.push(x, z, 38);
   for (const p of PARTIES) away.push(p.x, p.z + 4, 54);
   for (const [x, z] of [...SWIM_BUOYS, ...BUOYS]) away.push(x, z, 34);
   away.push(...JETS, 104); // where the jet skis play

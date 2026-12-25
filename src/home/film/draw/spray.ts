@@ -2,16 +2,18 @@
 import { AIR, HEAD, KEPT, SHADE } from "./light";
 
 export const vertex = /* glsl */ `${HEAD}
-  // The place of a puff; what is left of its life, its size and what makes it look unlike others; the way it flies.
+  // A puff as it was thrown: its place, the way it flies; the time, how long it lives, its size and what makes it look unlike others. The rest follows from that.
   layout(location = 0) in vec3 aA; layout(location = 1) in vec3 aB; layout(location = 2) in vec4 aC;
-  uniform vec4 uClip[4], uScreen; uniform vec3 uEye; out vec3 vMore; out vec4 vA; out float vB;
+  uniform vec4 uClip[4], uScreen; uniform vec3 uEye; uniform float uTime; out vec3 vMore; out vec4 vA; out float vB;
   vec4 seen(vec3 at) { vec4 w = vec4(at, 1.0); return vec4(dot(uClip[0], w), dot(uClip[1], w), dot(uClip[2], w), dot(uClip[3], w)); }
   void main() {
-    vec2 corner = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1); vMore = aA; vA = vec4(corner, aB.xy); vB = aB.z;
-    vec3 at = uEye + (aA - uEye) * (1.0 - min(.5, .45 / distance(aA, uEye))); vec4 to = seen(at + aC.xyz * .05); gl_Position = seen(at); // a little nearer than it is, so hulls do not slice it
+    const float FALL = 6.5, LOW = .03; float age = uTime - aC.x, lands = (aB.y + sqrt(aB.y * aB.y + 2.0 * FALL * max(aA.y - LOW, 0.0))) / FALL, left = aC.y - 1.15 * age - 7.0 * max(age - lands, 0.0); // gone soon after it falls back in
+    if (left <= 0.0) { gl_Position = vec4(0.0); return; }
+    vec2 corner = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1); vec3 place = aA + aB * age, fly = vec3(aB.x, aB.y - FALL * age, aB.z); place.y = max(place.y - FALL * .5 * age * age, LOW); vMore = place; vA = vec4(corner, left, aC.z); vB = aC.w;
+    vec3 at = uEye + (place - uEye) * (1.0 - min(.5, .45 / distance(place, uEye))); vec4 to = seen(at + fly * .05); gl_Position = seen(at); // a little nearer than it is, so hulls do not slice it
     // Drawn out along the way it flies across the screen.
     vec2 wide = vec2(uScreen.z, 1.0), flies = (to.xy / max(to.w, .1) - gl_Position.xy / max(gl_Position.w, .1)) * wide * gl_Position.w / uScreen.w, way = flies / max(length(flies), .001);
-    vec2 size = max(aB.y * (1.30 - aB.x * .80) * uScreen.w * vec2(1.0 + min(length(flies) * 1.6, 1.0), 1.0), 2.4 * uScreen.y * gl_Position.w), k = (corner - .5) * size; gl_Position.xy += (way * k.x + vec2(-way.y, way.x) * k.y) / wide;
+    vec2 size = max(aC.z * (1.30 - left * .80) * uScreen.w * vec2(1.0 + min(length(flies) * 1.6, 1.0), 1.0), 2.4 * uScreen.y * gl_Position.w), k = (corner - .5) * size; gl_Position.xy += (way * k.x + vec2(-way.y, way.x) * k.y) / wide;
   }`;
 
 export const fragment = /* glsl */ `${HEAD}

@@ -3,7 +3,7 @@
  * version, which phones prepare in half the time: without shadows, varnish and the light off the water, and nobody bends an arm or beats a wing. From high above
  * nobody can tell. The one with everything, where FINE is defined, follows a moment later.
  */
-import { MADE } from "./codes";
+import { MADE, PART, WORN, ZONE } from "./codes";
 import {
   AIR,
   AROUND,
@@ -20,37 +20,45 @@ import {
 const COPY = /* glsl */ `
   layout(location = 4) in vec4 iX; layout(location = 5) in vec4 iY; layout(location = 6) in vec4 iZ; layout(location = 7) in vec4 iA; layout(location = 8) in vec4 iB; layout(location = 9) in vec4 iC;
   layout(location = 10) in vec4 iSkin; layout(location = 11) in vec4 iTop; layout(location = 12) in vec4 iBottom; layout(location = 13) in vec4 iHair;`;
-/** Bends people at their joints. The paint holds the part of a person that a corner belongs to. */
+/** Dresses people and bends them at their joints. Their paint holds what may cover a corner (ZONE), what carries it along (PART), how much of the sky it sees, and how much of its joint's turn it follows. */
 export const POSED = /* glsl */ `
-  layout(location = 0) in vec3 aAt; layout(location = 1) in vec4 aFacing; layout(location = 2) in vec4 aPaint;${COPY}
+  layout(location = 0) in vec3 aAt; layout(location = 1) in vec4 aFacing; layout(location = 2) in vec4 aPaint; layout(location = 3) in vec2 aMore;${COPY}
   // A matrix would read better in the next two, but Safari takes much longer to prepare a shader that has any.
   vec2 turned(vec2 p, float a) { return p * cos(a) + vec2(-p.y, p.x) * sin(a); }
   /** Turns a point and a direction forward or back at a joint this high. */
   void bend(inout vec3 at, inout vec3 facing, float high, float a) { vec2 o = vec2(high, 0.0); at.yz = turned(at.yz - o, a) + o; facing.yz = turned(facing.yz, a); }
-  void posed(inout vec3 at, inout vec3 facing) {
-    float part = floor(aPaint.g * 255.0 + .5); bool limb = part > 1.5 && part < 9.5, arm = limb && part < 5.5, left = arm ? part < 3.5 : part < 7.5, skirt = part == 12.0;
+  /** Returns all that the person has on. */
+  int posed(inout vec3 at, inout vec3 facing) {
+    ivec4 k = ivec4(vec4(iSkin.a, iTop.a, iBottom.a, iHair.a) * 255.0 + .5); int worn = k.x | k.y << 8 | k.z << 16 | k.w << 24, part = int(aPaint.g * 255.0 + .5);
+    if (part >= ${PART.skirt} && (worn >> (part + ${WORN.part}) & 1) == 0) { at = vec3(0.0, -99.0, 0.0); return worn; }
     #ifdef FINE
+    // Cloth stands off the skin, and a woman's body has other measurements.
+    at += facing * ((worn < 0 ? aMore.x : 0.0) + ((worn >> int(aPaint.r * 255.0 + .5) & 1) == 1 ? aMore.y : 0.0));
+    float w = aPaint.a; bool arm = part == ${PART.armL} || part == ${PART.armR}, leg = part == ${PART.legL} || part == ${PART.legR}, skirt = part == ${PART.skirt}, left = (part & 1) == 0, head = part == ${PART.head} || part >= ${PART.hair};
     vec4 j = left ? iA : iB; vec2 l = left ? iC.xy : iC.zw; float side = left ? -1.0 : 1.0;
-    if (limb && fract(part * .5) > .1) bend(at, facing, arm ? 1.14 : .48, arm ? j.z : -l.y); // elbows and knees
+    if (skirt) at.xz *= 1.0 - vec2(.2, .4) * w * max(sin((iC.x + iC.z) * .5), 0.0); // it lies down on the legs of whoever sits
+    if (arm || leg) bend(at, facing, arm ? 1.14 : .48, (arm ? j.z : -l.y) * w); // elbows and knees
     if (arm) { vec2 o = vec2(side * .19, 1.42); at.xy = turned(at.xy - o, side * j.y) + o; facing.xy = turned(facing.xy, side * j.y); }
-    if (part == 1.0 || part == 11.0) { at.xz = turned(at.xz, -iB.w); facing.xz = turned(facing.xz, -iB.w); } // heads turn
-    if (limb || skirt) bend(at, facing, arm ? 1.42 : skirt ? .95 : .92, arm ? j.x : skirt ? (iC.x + iC.z) * .5 : l.x);
-    if (arm || !limb && !skirt) bend(at, facing, .95, -iA.w);
+    if (head) { at.xz = turned(at.xz, -iB.w * w); facing.xz = turned(facing.xz, -iB.w * w); }
+    if (arm || leg || skirt) bend(at, facing, arm ? 1.42 : skirt ? .95 : .92, arm ? j.x : skirt ? (iC.x + iC.z) * .5 * w : l.x);
+    if (!leg && !skirt) bend(at, facing, .95, -iA.w * (arm || head ? 1.0 : w));
     #endif
-    if ((part == 10.0 && iTop.a < .002) || (part == 11.0 && iHair.a < .002) || (skirt && iBottom.a < .002)) at = vec3(0.0, -99.0, 0.0); // not everyone wears a vest, a hat or a skirt
+    return worn;
   }`;
 
 export const vertex = /* glsl */ `${HEAD}
-  ${POSED} layout(location = 3) in vec2 aMore;
+  ${POSED}
   uniform vec4 uClip[4], uSunward[3], uBox; uniform float uPass, uEdge;
   out vec3 vWorld, vFacing, vMore, vShade; out vec4 vPaint;
-  /** The color that a part of a person takes: skin, top, bottom, hair, shoe, vest or hat. */
-  void dressed() {
-    float slot = floor(aPaint.r * 255.0 + .5), flag;
-    if (slot < .5) vPaint = iSkin; else if (slot < 1.5) vPaint = iTop; else if (slot < 2.5) vPaint = iBottom; else if (slot < 3.5) vPaint = iHair;
-    else if (slot < 4.5) vPaint.rgb = iSkin.a > .002 ? iSkin.rgb : vec3(.86, .85, .82);
-    else if (slot < 5.5) { flag = floor(iTop.a * 255.0 + .5); vPaint.rgb = flag < 1.5 ? vec3(.86, .17, .13) : flag < 2.5 ? vec3(.12, .36, .78) : flag < 3.5 ? vec3(.72, .88, .16) : vec3(.98, .5, .1); }
-    else { flag = floor(iHair.a * 255.0 + .5); vPaint.rgb = flag < 1.5 ? vec3(.96) : flag < 2.5 ? vec3(.13, .2, .33) : flag < 3.5 ? vec3(.87, .77, .53) : vec3(.8, .2, .18); }
+  /** The color of a corner of a person, and how much it shines: skin and hair a little, cloth hardly, and glasses like glass. vMore tells how much of the sky it sees, and 1 for skin, or the place among the stripes of a shirt. */
+  void dressed(int worn) {
+    int zone = int(aPaint.r * 255.0 + .5), hat = worn >> ${WORN.hat} & 3, vest = worn >> ${WORN.vest} & 3; bool on = (worn >> zone & 1) == 1;
+    vPaint = vec4(iSkin.rgb, .26); vMore.xy = vec2(aPaint.b, zone < ${ZONE.hair} && !on || zone == ${ZONE.lips} ? 1.0 : zone < ${ZONE.hip} && (worn >> ${WORN.stripes} & 1) == 1 ? 2.0 + aAt.y * 15.0 : 0.0);
+    if (zone < ${ZONE.hair}) { if (on) vPaint = vec4(zone < ${ZONE.hip} ? iTop.rgb : zone < ${ZONE.foot} ? iBottom.rgb : vec3(.86, .85, .82), .0); }
+    else if (zone == ${ZONE.hat} || zone == ${ZONE.crown} && on) vPaint = vec4(hat < 1 ? vec3(.96) : hat < 2 ? vec3(.13, .2, .33) : hat < 3 ? vec3(.87, .77, .53) : vec3(.8, .2, .18), .0);
+    else if (zone < ${ZONE.hat}) vPaint = vec4(iHair.rgb, .2);
+    else if (zone == ${ZONE.vest}) vPaint = vec4(vest < 1 ? vec3(.86, .17, .13) : vest < 2 ? vec3(.12, .36, .78) : vest < 3 ? vec3(.72, .88, .16) : vec3(.98, .5, .1), .08);
+    else if (zone == ${ZONE.dark}) vPaint = vec4(vec3(.05), .9); else vPaint = vec4(iSkin.rgb * vec3(.9, .62, .6), .4);
   }
   /** Beats a gull's wings: iA holds the place in the beat, how wide it is, and 1 when they are folded. */
   void gull(inout vec3 at) {
@@ -61,7 +69,7 @@ export const vertex = /* glsl */ `${HEAD}
   }
   void main() {
     float made = floor(aFacing.w * 127.0 + .5); vec3 at = aAt, facing = aFacing.xyz; vPaint = aPaint; vMore = vec3(aMore, made);
-    if (made == ${MADE.person}.0) { posed(at, facing); dressed(); }
+    if (made == ${MADE.person}.0) dressed(posed(at, facing));
     #ifdef FINE
     else if (made == ${MADE.gull}.0) gull(at);
     #endif
@@ -143,10 +151,15 @@ export const fragment = /* glsl */ `${HEAD}
     #ifdef FINE
     if (made != ${MADE.wall} && made != ${MADE.hills}) sun *= shadowAt(vShade);
     // Light off the water on low faces keeps hulls from going black underneath.
-    if (made == ${MADE.gloss} || made == ${MADE.baja}) c = coated(base, round, n, see, sun, made == ${MADE.gloss} ? mix(.92, .1, sqrt(vPaint.a)) : .3, .75) + base * (vec3(.10, .10, .10) * smoothstep(1.4, .0, vWorld.y) + SUNLIGHT * (.06 + 1.5 * web(vWorld)) * max(dot(n, vec3(SUN.x, -SUN.y, SUN.z)), 0.0) * exp(-max(vWorld.y, 0.0) * 1.4) * lit * .55);
+    bool person = made == ${MADE.person}; float open = person ? vMore.x : made == ${MADE.gloss} ? 1.0 - vMore.x : 1.0; round *= open; // how much of the sky it sees
+    if (person && vMore.y > 1.5) { float f = abs(fract(vMore.y) - .5), w = fwidth(vMore.y); base = mix(base, base.g > .4 ? vec3(.02, .05, .14) : vec3(.86), smoothstep(.33 - w, .33 + w, f) * smoothstep(1.2, .5, w)); }
+    if (person || made == ${MADE.gloss} || made == ${MADE.baja}) c = coated(base, round, n, see, sun, made == ${MADE.baja} ? .3 : mix(.92, .1, sqrt(vPaint.a)), .75 * open) + base * open * (vec3(.10, .10, .10) * smoothstep(1.4, .0, vWorld.y) + SUNLIGHT * (.06 + 1.5 * web(vWorld)) * max(dot(n, vec3(SUN.x, -SUN.y, SUN.z)), 0.0) * exp(-max(vWorld.y, 0.0) * 1.4) * lit * .55);
     else
     #endif
     c = base * (SUNLIGHT * max(dot(n, SUN), 0.0) * sun + round);
+    #ifdef FINE
+    if (person && vMore.y == 1.0) { float l = dot(n, SUN); c += base * SUNLIGHT * vec3(.30, .10, .06) * lit * smoothstep(-.45, .05, l) * smoothstep(.6, .0, l); } // light goes a little way through skin, so its shade begins softly
+    #endif
     if (made == ${MADE.gull}) c += base * (SKYLIGHT * .45 + SUNLIGHT * .07 * lit);
     else if (made == ${MADE.cloth}) c += base * SUNLIGHT * lit * .42 * vPaint.a * max(0.0, -dot(n, SUN)); // thin cloth glows when the sun is behind it
     c += base * SUNLIGHT * lit * upright * .34; // blades of grass stand upright, so they catch a low sun that the flat ground hardly feels

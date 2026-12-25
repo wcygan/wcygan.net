@@ -24,6 +24,8 @@ interface Tip {
   t: number;
 }
 
+/** What may follow after the next bend. */
+const BENDS = [0, -0.0065, 0.0065, -0.013, 0.013, -0.0195, 0.0195];
 /** How hard the boat turns, in m/s² to the side. */
 const GRIP = 2.9,
   CELL = 40,
@@ -37,6 +39,16 @@ const GRIP = 2.9,
   ];
 /** Metres planned ahead of the boat, at least. The camera looks this far too. */
 export const AHEAD = 300;
+/** How near something worth seeing has to be to count, in metres, and what it is worth. */
+const SIGHT = 130,
+  JOY = 5;
+/** The bay in squares, `CELL` metres wide: how many there are across and down, and the numbers of the first ones. */
+const ACROSS = 32,
+  DOWN = 32,
+  FROM_X = -8,
+  FROM_Z = -16;
+/** Beyond this distance to a place where it must not be, another boat no longer matters. */
+const SHY = 20;
 
 export class Voyage {
   /** One sample per metre. `bend` is how fast the heading changes, in radians per metre; `fast` the speed that suits the place. */
@@ -48,11 +60,16 @@ export class Voyage {
   /** Metres already forgotten at the start of the lists. */
   private gone = 0;
   private random: () => number;
-  private readonly heat = new Map<number, number>();
+  /** How often the boat has been in each square lately. */
+  private readonly heat = new Float64Array(ACROSS * DOWN);
   /** Turning so far, fading with distance, so the boat does not go round and round. */
   private wound = 0;
   private mood = 12;
-  private readonly seen = new Map<number, number>();
+  /** How lately the boat passed each of the things in WORTH, from 0 to 1. */
+  private readonly seen = new Float64Array(WORTH.length);
+  /** The others, set out for quick reading: how far to stay away from each, and where they all are in each second, x and z. */
+  private reaches = new Float64Array(0);
+  private places = new Float64Array(0);
 
   constructor(
     private readonly waters: Waters,
@@ -109,15 +126,19 @@ export class Voyage {
 
   /** Add to the way until it reaches far enough past `s`. */
   extend(s: number, others: Forecast[]) {
+    if (this.end - s < AHEAD) this.listen(others);
     while (this.end - s < AHEAD) {
       const n = this.x.length - 1;
       let t = 0;
       for (let i = Math.max(0, Math.round(s - this.gone)); i < n; i++)
         t += 1 / this.fast[i];
-      this.leg(
-        { x: this.x[n], z: this.z[n], yaw: this.yaw[n], bend: this.bend[n], t },
-        others,
-      );
+      this.leg({
+        x: this.x[n],
+        z: this.z[n],
+        yaw: this.yaw[n],
+        bend: this.bend[n],
+        t,
+      });
     }
     if (s - this.gone > 3000) {
       for (const list of [this.x, this.z, this.yaw, this.bend, this.fast])
@@ -138,8 +159,21 @@ export class Voyage {
         this.wound * Math.exp(-1 / 420) + this.yaw[i] - this.yaw[i - 1];
   }
 
+  private listen(others: Forecast[]) {
+    const many = others.length,
+      seconds = Math.min(...others.map((o) => o.path.length / 2));
+    this.reaches = Float64Array.from(others, (o) => o.reach);
+    this.places = new Float64Array(many ? 2 * many * seconds : 0);
+    others.forEach(({ path }, i) => {
+      for (let a = 0; a < seconds; a++) {
+        this.places[2 * (a * many + i)] = path[2 * a];
+        this.places[2 * (a * many + i) + 1] = path[2 * a + 1];
+      }
+    });
+  }
+
   /** Choose the next bend: try many, follow the most promising ones through two more bends, and take the first step of the best way found. */
-  private leg(tip: Tip, others: Forecast[]) {
+  private leg(tip: Tip) {
     const { random } = this,
       list: { tip: Tip; cost: number; first: Bend }[] = [];
     if (random() < 0.4) this.mood = 9.6 + random() * 3.8;
@@ -154,7 +188,7 @@ export class Voyage {
             ),
             end = { ...tip },
             cost =
-              this.judge(end, first, others, 1) +
+              this.judge(end, first, 1, Infinity) +
               random() * 7 +
               size * 130 +
               (k < 2 ? 0 : 6),
@@ -165,27 +199,34 @@ export class Voyage {
     for (const [hold, weight, keep] of [
       [80, 0.4, 14],
       [130, 0.25, 1],
-    ])
-      best = best
-        .flatMap(({ tip, cost, first }) =>
-          [0, -0.0065, 0.0065, -0.013, 0.013, -0.0195, 0.0195].map((curve) => {
-            const end = { ...tip };
-            return {
+    ]) {
+      // The best ways so far, best first. Whatever costs more than the last of them is not followed to its end.
+      const top: typeof list = [];
+      for (const { tip, cost, first } of best.sort((a, b) => a.cost - b.cost))
+        for (const curve of BENDS) {
+          const limit = top.length < keep ? Infinity : top[keep - 1].cost;
+          if (cost - weight * JOY > limit) break;
+          const end = { ...tip },
+            way = {
               tip: end,
               cost:
                 cost +
                 this.judge(
                   end,
                   this.shape(tip.bend, curve, hold),
-                  others,
                   weight,
+                  limit - cost,
                 ),
               first,
             };
-          }),
-        )
-        .sort((a, b) => a.cost - b.cost)
-        .slice(0, keep);
+          if (way.cost >= limit) continue;
+          let i = top.length;
+          while (i && top[i - 1].cost > way.cost) i--;
+          top.splice(i, 0, way);
+          if (top.length > keep) top.pop();
+        }
+      best = top;
+    }
     this.grow(tip, best[0].first);
   }
 
@@ -193,48 +234,61 @@ export class Voyage {
     return { curve, ramp: 36 + 1300 * Math.abs(curve - from), hold };
   }
 
-  /** Follow a bend from `tip`, which moves along, and add up what is wrong with it. */
+  /** Follow a bend from `tip`, which moves along, and add up what is wrong with it. It stops early when that is sure to be more than `limit`. */
   private judge(
     tip: Tip,
     { curve, ramp, hold }: Bend,
-    others: Forecast[],
     weight: number,
+    limit: number,
   ) {
     const step = 5,
       from = tip.bend,
-      n = Math.round((ramp + hold) / step);
+      n = Math.round((ramp + hold) / step),
+      { waters, heat, reaches, places } = this,
+      many = reaches.length,
+      last = many ? places.length / (2 * many) - 1 : 0,
+      enough = limit + weight * JOY;
     let cost = 0,
-      near = Infinity,
+      near = SIGHT * SIGHT,
       what = -1;
     for (let i = 1; i <= n; i++) {
       const k = ease(from, curve, (i * step) / ramp);
       advance(tip, k, step);
+      const { x, z } = tip;
       tip.t += step / this.speed(k);
-      const room = this.waters.room(tip.x, tip.z);
+      const room = waters.room(x, z);
       if (room < 0) cost += 400 - room * 60;
       else if (room < 14) cost += (14 - room) * 0.12;
-      for (const { path, reach } of others) {
-        const a = Math.min(path.length / 2 - 1, Math.round(tip.t)),
-          d = Math.hypot(path[2 * a] - tip.x, path[2 * a + 1] - tip.z);
-        if (d < reach) cost += 400 + (reach - d) * 40;
-        else if (d < reach + 20) cost += (reach + 20 - d) * 0.05;
+      for (
+        let j = 0, o = 2 * many * Math.min(last, Math.round(tip.t));
+        j < many;
+        j++, o += 2
+      ) {
+        const dx = places[o] - x,
+          dz = places[o + 1] - z,
+          far = dx * dx + dz * dz,
+          reach = reaches[j];
+        if (far >= (reach + SHY) * (reach + SHY)) continue;
+        const d = Math.sqrt(far);
+        cost += d < reach ? 400 + (reach - d) * 40 : (reach + SHY - d) * 0.05;
       }
       cost +=
-        weight *
-        ((this.heat.get(cellOf(tip.x, tip.z)) ?? 0) * 0.55 +
-          Math.max(0, tip.z - 20) * 0.0022);
+        weight * (heat[cellOf(x, z)] * 0.55 + Math.max(0, z - 20) * 0.0022);
+      if (cost > enough) return cost;
       if (i % 4 === 0)
-        WORTH.forEach(([x, z], j) => {
-          const d = Math.hypot(x - tip.x, z - tip.z);
-          if (d < near) {
-            near = d;
+        for (let j = 0; j < WORTH.length; j++) {
+          const dx = WORTH[j][0] - x,
+            dz = WORTH[j][1] - z,
+            far = dx * dx + dz * dz;
+          if (far < near) {
+            near = far;
             what = j;
           }
-        });
+        }
     }
     tip.bend = curve;
     // Passing close to something worth seeing is good, more so if the boat has not been there lately.
-    if (near < 130) cost -= weight * 5 * (1 - (this.seen.get(what) ?? 0));
+    if (what >= 0) cost -= weight * JOY * (1 - this.seen[what]);
     return cost;
   }
 
@@ -254,13 +308,16 @@ export class Voyage {
       this.push(tip);
     }
     this.wound = this.wound * Math.exp(-n / 420) + tip.yaw - start;
-    for (const [k, v] of this.heat) this.heat.set(k, v * Math.exp(-n / 2600));
-    for (const [k, v] of this.seen) this.seen.set(k, v * Math.exp(-n / 1500));
+    const { heat, seen } = this,
+      cool = Math.exp(-n / 2600),
+      forget = Math.exp(-n / 1500);
+    for (let i = 0; i < heat.length; i++) heat[i] *= cool;
+    for (let i = 0; i < seen.length; i++) seen[i] *= forget;
     for (let i = this.x.length - n; i < this.x.length; i += 8) {
       const c = cellOf(this.x[i], this.z[i]);
-      this.heat.set(c, Math.min(1.6, (this.heat.get(c) ?? 0) + 0.2));
+      heat[c] = Math.min(1.6, heat[c] + 0.2);
       WORTH.forEach(([x, z], j) => {
-        if (Math.hypot(x - this.x[i], z - this.z[i]) < 130) this.seen.set(j, 1);
+        if (Math.hypot(x - this.x[i], z - this.z[i]) < SIGHT) seen[j] = 1;
       });
     }
   }
@@ -284,7 +341,8 @@ function advance(tip: Tip, bend: number, step: number) {
   tip.bend = bend;
 }
 const cellOf = (x: number, z: number) =>
-  Math.floor(x / CELL) * 4096 + Math.floor(z / CELL);
+  clamp(Math.floor(x / CELL) - FROM_X, 0, ACROSS - 1) * DOWN +
+  clamp(Math.floor(z / CELL) - FROM_Z, 0, DOWN - 1);
 /** From one bend to the next with no jerk at either end. */
 const ease = (a: number, b: number, u: number) => {
   const t = clamp(u);

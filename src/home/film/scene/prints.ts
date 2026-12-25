@@ -28,11 +28,20 @@ export const CELL = {
   usa: 1,
   burgee: 2,
   stripes: 3,
-  sails: 8,
   kites: 20,
 } as const;
-export const SAIL_COUNT = 12,
-  KITE_COUNT = 10;
+/** The cells of the scows' mainsails, each with a number of its own. */
+export const SAILS = {
+  A: [8, 9, 4, 5],
+  E: [10, 11, 12, 13, 14, 15, 6, 7],
+  C: [16, 17, 18, 19, 30, 31],
+} as const;
+export const KITE_COUNT = 10;
+const NUMBERS = {
+  A: [7, 19, 44, 3],
+  E: [12, 41, 5, 88, 26, 63, 71, 34],
+  C: [14, 37, 52, 9, 66, 21],
+} as const;
 
 // Both drawings are upside down, because graphics cards count rows from the bottom.
 /** Sail numbers, spinnaker panels and flags. */
@@ -91,11 +100,8 @@ export function drawCloth(blank: Blank) {
       c.fillRect(0, (i * h) / 8, w, h / 8 + 1);
     }
   });
-  const classes = ["A", "A", "E", "E", "E", "E", "E", "E", "C", "C", "C", "C"],
-    numbers = [7, 19, 12, 41, 5, 88, 26, 63, 14, 37, 52, 9],
-    inks = ["#1c3f77", "#b3262b", "#20262b", "#1c3f77", "#b3262b", "#20262b"];
-  for (let i = 0; i < SAIL_COUNT; i++)
-    cell(CELL.sails + i, () => {
+  const inks = ["#1c3f77", "#b3262b", "#20262b"],
+    sail = (kind: string, number: number, i: number) => {
       c.fillStyle = "#fbfaf5";
       c.fillRect(0, 0, w, h);
       c.strokeStyle = "rgba(70,90,110,.28)";
@@ -118,10 +124,14 @@ export function drawCloth(blank: Blank) {
       c.textAlign = "center";
       c.textBaseline = "middle";
       c.font = "800 40px system-ui, sans-serif";
-      c.fillText(classes[i], w * 0.46, h * 0.3);
+      c.fillText(kind, w * 0.46, h * 0.3);
       c.font = "700 30px system-ui, sans-serif";
-      c.fillText(String(numbers[i]), w * 0.46, h * 0.47);
-    });
+      c.fillText(String(number), w * 0.46, h * 0.47);
+    };
+  for (const kind of ["A", "E", "C"] as const)
+    SAILS[kind].forEach((n, i) =>
+      cell(n, () => sail(kind, NUMBERS[kind][i], n)),
+    );
   const kites: [string, string, string][] = [
     ["#d9343a", "#ffffff", "#1f4f9e"],
     ["#1f7fc4", "#ffd23f", "#1f7fc4"],
