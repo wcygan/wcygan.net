@@ -2,102 +2,25 @@
 title: Kubernetes in the Basement
 date: May 23, 2025
 description: Building a Kubernetes cluster in my basement
+idea: Three small computers in my basement answer requests from the internet.
 tags: [Kubernetes, Talos, Homelab]
+image: /anton/cluster.webp
+imageAlt: A black rack in front of a wood-paneled wall, with three small computers that each show a blue light
+imageCaption: The three with blue lights are the cluster.
 ---
 
-import { EchoLivenessCheck } from "~/components/EchoLivenessCheck";
+import { Tunnel } from "./anton";
 
-<section className="anton-hero" aria-label="Anton cluster overview">
-  <div className="anton-hero-description">
-    <p className="anton-kicker">Homelab Kubernetes</p>
-    <p className="anton-hero-lede">
-      {
-        "Anton is the Kubernetes cluster in my basement. It runs three Talos control-plane nodes and exposes selected services to the internet through Cloudflare Tunnel and Envoy Gateway."
-      }
-    </p>
-  </div>
+This is Anton, my Kubernetes cluster. Each computer is a [MINISFORUM MS‑01](https://www.minisforum.com/collections/station-mini-series/products/minisforum-ms-01) with an i9-13900H, 96 GB of memory and a 500 GB drive. One of them can fail, and the other two carry on.
 
-<dl className="anton-metrics anton-hero-stats">
-  <div>
-    <dt>Nodes</dt>
-    <dd>3</dd>
-  </div>
-  <div>
-    <dt>Kubernetes</dt>
-    <dd>v1.36.0</dd>
-  </div>
-  <div>
-    <dt>Role</dt>
-    <dd>HA control plane</dd>
-  </div>
-</dl>
+`cloudflared` runs in the basement and [connects out to Cloudflare](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/), so nothing at home has to accept connections from the internet. A request comes in over a connection that is already open:
 
-  <figure className="anton-hero-image">
-    <img src="/anton.jpg" alt="Anton Kubernetes cluster hardware" />
-    <figcaption>
-      Three-node Talos control plane running on MS-01 mini PCs.
-    </figcaption>
-  </figure>
-</section>
+<Tunnel />
 
-<EchoLivenessCheck />
+[Envoy Gateway](https://gateway.envoyproxy.io/) passes the request to `echo`, a small service that echoes it back.
 
-## Request Topology
+## Talos
 
-<figure className="static-mermaid-figure">
-  <div className="static-mermaid-frame">
-    <img
-      className="static-mermaid-diagram"
-      src="/anton/request-topology.svg"
-      alt="Sequence diagram of a request to echo.wcygan.net flowing from the browser through the Cloudflare edge, Cloudflare Tunnel, and Envoy Gateway to the echo service, and the JSON response returning back along the same path."
-      width={1121}
-      height={539}
-    />
-  </div>
-  <figcaption>
-    A request to echo.wcygan.net travels from the browser through the Cloudflare
-    edge and Tunnel to Envoy Gateway, which routes by Host header to the echo
-    service before the response returns along the same path.
-  </figcaption>
-</figure>
+The computers run [Talos Linux](https://github.com/siderolabs/talos), an operating system made only for Kubernetes. There is no shell to log in to. I describe the whole machine in YAML, and Talos makes it so.
 
-## The Hardware
-
-Anton consists of three identical
-[MINISFORUM MS-01](https://www.minisforum.com/collections/station-mini-series/products/minisforum-ms-01)
-mini PCs:
-
-| Name  | Model | CPU       | Storage    | RAM  | OS    | Role          |
-| ----- | ----- | --------- | ---------- | ---- | ----- | ------------- |
-| k8s-1 | MS-01 | i9-13900H | 500GB NVMe | 96GB | Talos | Control Plane |
-| k8s-2 | MS-01 | i9-13900H | 500GB NVMe | 96GB | Talos | Control Plane |
-| k8s-3 | MS-01 | i9-13900H | 500GB NVMe | 96GB | Talos | Control Plane |
-
-## The Software Stack
-
-### Operating System: Talos Linux
-
-Anton runs on [Talos Linux](https://github.com/siderolabs/talos), an immutable
-Kubernetes-focused operating system. Talos:
-
-- Has no SSH access or package manager
-- Is configured entirely through declarative YAML
-- Provides atomic updates and rollbacks
-- Offers enhanced security through immutability
-
-### Kubernetes Distribution
-
-The cluster runs vanilla Kubernetes deployed through Talos to achieve:
-
-- **High Availability**: Three control-plane nodes ensure the cluster survives
-  hardware failures
-- **Workload Flexibility**: All nodes can run workloads, maximizing resource
-  utilization
-- **Latest Features**: Direct access to upstream Kubernetes releases
-
-## Conclusion
-
-Anton is based on
-[cluster-template](https://github.com/onedr0p/cluster-template), a GitOps
-Kubernetes homelab template that provides the starting structure for Talos,
-Flux, and common cluster services.
+I started from [cluster-template](https://github.com/onedr0p/cluster-template), which sets up Talos, Flux and the usual cluster services.

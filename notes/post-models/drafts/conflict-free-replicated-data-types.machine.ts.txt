@@ -1,0 +1,490 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Player,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A butterfly with wet paint. Its left wings are copy A of a counter, and its right
+ * wings are copy B. On both sides, the upper wing has a spot for each time A has
+ * counted, and the lower wing one for each time B has.
+ *
+ * To merge, the wings close. Both sides have the same places, so paint prints where
+ * it belongs, and paint on paint is still one spot. That is how a merge keeps the
+ * larger number in each place. No paint comes off, so no number gets smaller.
+ */
+export const places = 5;
+export const names = ["A", "B"] as const;
+export type Name = (typeof names)[number];
+/** How often A and B have counted, as far as one copy knows. */
+export type Copy = Record<Name, number>;
+export const total = ({ A, B }: Copy) => A + B;
+
+export interface Counter {
+  A: Copy;
+  B: Copy;
+  /**
+   * What the last merge joined: both totals, and how many counts were in both.
+   * Nothing, if somebody has counted since.
+   */
+  met?: Copy & { shared: number };
+  merging: boolean;
+  /** Who was told to count, but has no place left. */
+  full?: Name;
+}
+
+const each = <T>(make: (name: Name) => T): Record<Name, T> => ({
+  A: make("A"),
+  B: make("B"),
+});
+/** They agreed at 2 and 1. Then A counted once, and B three times. */
+const start = { A: { A: 3, B: 1 }, B: { A: 2, B: 4 } } as const;
+const opening = (): Record<Name, Copy> => each((copy) => ({ ...start[copy] }));
+
+/** Degrees that a wing is lifted: when nobody pulls, and when it touches the other. */
+export const lift = { rests: 15, touches: 90 } as const;
+/** How many millimeters the bead goes down until the wings touch. */
+const travel = 8.5;
+
+export class ButterflyMachine extends Machine<Counter> {
+  copies = opening();
+  /** One cord pulls both sides, so they move the same. */
+  readonly wings = new Swing(lift.rests, {
+    stiff: 36,
+    loose: 0.35,
+    high: lift.touches,
+  });
+  /** How much of each spot is there: on which copy, of whose count, in which place. */
+  readonly spots = each((copy) =>
+    each((who) =>
+      Array.from({ length: places }, (_, i) => {
+        const there = i < start[copy][who] ? 1 : 0;
+        return new Glide(there, { fast: 6, quick: 50 });
+      }),
+    ),
+  );
+  readonly buttons = each(() => new Glide(0, { fast: 40 }));
+  readonly #fingers = each(() => new Player());
+  readonly #hand = new Player();
+  /** How far down the bead was when the reader took it. */
+  #held?: number;
+  #touching = false;
+  #met: Counter["met"];
+  #full: Counter["full"];
+
+  protected greet() {
+    this.merge();
+  }
+  /** Pulls the cord until the wings touch, and lets go. */
+  merge() {
+    this.#full = undefined;
+    this.#hand.play(this.#close());
+    this.begin();
+  }
+  *#close(): Script {
+    this.wings.goal = lift.touches;
+    yield () => this.#touching;
+    yield 0.3;
+    this.wings.goal = lift.rests;
+    yield () => this.wings.at < lift.rests + 2;
+  }
+  /** The reader has moved the bead so many millimeters, or lets it go. */
+  pull(moved?: number) {
+    this.#full = undefined;
+    this.#hand.stop();
+    this.#held = moved === undefined ? undefined : (this.#held ?? this.pulled);
+    const down = moved === undefined ? 0 : this.#held! + moved;
+    this.wings.goal = mix(lift.rests, lift.touches, clamp(down / travel));
+    this.begin();
+  }
+  /** A machine only ever adds to its own number, and only on its own copy. */
+  count(name: Name) {
+    const copy = this.copies[name];
+    if (copy[name] < places) {
+      copy[name] += 1;
+      this.#met = this.#full = undefined;
+    } else this.#full = name;
+    this.#fingers[name].play(this.#press(this.buttons[name]));
+    this.begin();
+  }
+  *#press(button: Glide): Script {
+    button.goal = -2.5;
+    yield () => button.still;
+    button.goal = 0;
+  }
+  /** Another butterfly, painted like the first one. Nobody holds its cord. */
+  again() {
+    this.copies = opening();
+    this.#met = undefined;
+    this.pull();
+  }
+
+  protected read(): Counter {
+    const { A, B } = this.copies;
+    return {
+      A: { ...A },
+      B: { ...B },
+      met: this.#met,
+      merging: this.#hand.busy,
+      full: this.#full,
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#hand.step(seconds);
+    moving = this.wings.step(seconds) || moving;
+    if (this.wings.at >= lift.touches) this.#print();
+    else if (this.wings.at < lift.touches - 5) this.#touching = false;
+    for (const name of names) {
+      moving = this.#fingers[name].step(seconds) || moving;
+      moving = this.buttons[name].step(seconds) || moving;
+      for (const who of names)
+        this.spots[name][who].forEach((spot, i) => {
+          spot.goal = i < this.copies[name][who] ? 1 : 0;
+          moving = spot.step(seconds) || moving;
+        });
+    }
+    return moving;
+  }
+  /** While the wings touch, what is on one side is on the other side as well. */
+  #print() {
+    const { A, B } = this.copies;
+    const met = { A: total(A), B: total(B), shared: B.A + A.B };
+    const news = met.A > met.shared || met.B > met.shared;
+    if (news || !this.#touching) this.#met = met;
+    this.#touching = true;
+    for (const who of names) {
+      A[who] = B[who] = Math.max(A[who], B[who]);
+      for (const copy of names)
+        this.spots[copy][who].slice(0, A[who]).forEach((spot) => spot.put(1));
+    }
+  }
+  /** How many millimeters the bead is down. */
+  get pulled() {
+    const { rests, touches } = lift;
+    return (travel * (this.wings.at - rests)) / (touches - rests);
+  }
+}
+
+export const machine = () => new ButterflyMachine();
+
+const says = ({ A, B, met, full }: Counter) => {
+  const [a, b, shared] = [total(A), total(B), B.A + A.B];
+  if (full)
+    return `${full}'s wing is full at ${places} spots. A real counter would go on.`;
+  if (met && met.shared < a)
+    return `Merged, ${met.A} and ${met.B} make ${a}, not ${met.A + met.B}, because both already had the same ${met.shared} counts.`;
+  if (met)
+    return `They merged again, and nothing changed. Both copies still say ${a}.`;
+  if (b === shared)
+    return `Copy A says ${a}. Copy B still says ${b}, until they merge again.`;
+  if (a === shared)
+    return `Copy B says ${b}. Copy A still says ${a}, until they merge again.`;
+  if (a === b)
+    return `Both copies say ${a}, but not the same ${a}. Merged, they will say ${a + b - shared}.`;
+  return `Copy A says ${a}, copy B says ${b}. They agreed at ${shared}, then both counted on.`;
+};
+
+// ---- how it looks
+
+const RADIANS = Math.PI / 180;
+const side = { A: -1, B: 1 } as const;
+const foot = { radius: 61, high: 15 } as const;
+/** Its body leans back, so that open wings face the reader. */
+const steep = 62 * RADIANS;
+const heart = { y: 84, z: -2 } as const;
+/** Toward its head, and out of its back. */
+const ahead: Vector = [0, Math.sin(steep), -Math.cos(steep)];
+const above: Vector = [0, Math.cos(steep), Math.sin(steep)];
+/** A place on it: so far to the right, toward its head, and out of its back. */
+const body = (x: number, far: number, out = 0): Vector => [
+  x,
+  heart.y + far * ahead[1] + out * above[1],
+  heart.z + far * ahead[2] + out * above[2],
+];
+/** How far its chest and its tail reach. The chest is a hinge of four rings. */
+const chest = 26.4;
+const tail = -42;
+
+/**
+ * The right wings, as seen from above its back: the upper one for A's counts, and the
+ * lower one for B's. `face` is how high the wood lies, and `high` how high a spot
+ * stands on it. `row` are the places, from the body outward, and `corners` is what the
+ * edge bends around. The lower wing lies a bit deeper, so its spots are higher. That
+ * way every spot reaches the other side when the wings close.
+ */
+const wings = {
+  A: {
+    paint: "follow",
+    face: -0.7,
+    high: 1.3,
+    row: [
+      [25, 17],
+      [43, 27],
+      [62, 35],
+      [83, 40],
+      [104, 41],
+    ],
+    corners: [
+      [7.6, 30],
+      [32, 51],
+      [70, 64],
+      [107, 68],
+      [131, 52],
+      [115, 20],
+      [99, -10],
+      [64, -11],
+      [30, -5],
+      [7.6, -5],
+      [7.6, 12],
+    ],
+  },
+  B: {
+    paint: "second",
+    face: -1,
+    high: 1.9,
+    row: [
+      [24, -20],
+      [34, -35],
+      [48, -46],
+      [65, -47],
+      [79, -35],
+    ],
+    corners: [
+      [7.6, 10],
+      [40, 9],
+      [78, 6],
+      [101, -10],
+      [98, -43],
+      [76, -63],
+      [46, -72],
+      [25, -57],
+      [15, -34],
+      [7.6, -14],
+    ],
+  },
+} as const;
+/** How thick a wing is, and how wide the gray frame around its white. */
+const thick = 2.6;
+const frame = 1.6;
+
+/** A line that bends around some corners, from the middle of one side to the next. */
+const curve = (corners: readonly Point[]): Point[] =>
+  corners.flatMap((corner, i) => {
+    const before = corners.at(i - 1)!;
+    const after = corners[(i + 1) % corners.length]!;
+    const sharp = Math.hypot(
+      before[0] + after[0] - 2 * corner[0],
+      before[1] + after[1] - 2 * corner[1],
+    );
+    // Straight pieces that stay within 0.03 mm of the curve look round.
+    const steps = Math.ceil(2 * Math.sqrt(sharp));
+    return Array.from({ length: steps }, (_, step): Point => {
+      const t = step / steps;
+      const at = (k: 0 | 1) =>
+        mix(
+          mix(before[k], corner[k], (1 + t) / 2),
+          mix(corner[k], after[k], t / 2),
+          t,
+        );
+      return [at(0), at(1)];
+    });
+  });
+/** The same line, so much further inside. */
+const within = (outline: readonly Point[], by: number): Point[] =>
+  outline.map(([x, y], i) => {
+    const [a, b] = [outline.at(i - 1)!, outline[(i + 1) % outline.length]!];
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) / by;
+    return [x + (b[1] - a[1]) / long, y - (b[0] - a[0]) / long];
+  });
+/** A spot of paint, from its edge to its top: a slice of a large ball. */
+const dome = (radius: number, high: number): Point[] => {
+  const ball = (radius ** 2 + high ** 2) / (2 * high);
+  const edge = Math.asin(radius / ball);
+  return [1, 0.66, 0.2, 0].map((part) => [
+    ball * Math.sin(edge * part),
+    ball * Math.cos(edge * part) - ball + high,
+  ]);
+};
+/**
+ * The places that are empty as the page opens. What the first merge prints comes all
+ * at once, so it shares a joint. Later spots come one by one.
+ */
+const later = (copy: Name, who: Name): number[][] => {
+  const [here, there] = [start[copy][who], start[who][who]];
+  const all = Array.from({ length: places }, (_, i) => i);
+  const first = all.slice(here, there);
+  return [
+    ...(first.length ? [first] : []),
+    ...all.slice(there).map((i) => [i]),
+  ];
+};
+
+export const scene: ModelScene<ButterflyMachine> = {
+  label:
+    "A wooden butterfly on a round foot. Its left wings are copy A, and its right wings are copy B. On both sides, orange spots of wet paint on the upper wing are A's number, and blue ones on the lower wing are B's. To merge, the wings close and print their spots onto each other, so both sides end up with the longer row on every wing.",
+  says,
+  size: [644, 440],
+  view: { turn: -10, lean: 27, at: [-1, 71, 5], across: 279 },
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+    const { radius, high } = foot;
+    const disc: Point[] = [
+      [radius, 0],
+      [radius, high - 1.5],
+      [radius - 0.2, high - 0.75],
+      [radius - 0.75, high - 0.2],
+      [radius - 1.5, high],
+    ];
+    add(bench.turned(disc), "board");
+    const stem: Point[] = [
+      [14, 0],
+      [10.5, 1.2],
+      [8, 4],
+      [6.2, 10],
+      [5, 22],
+      [4.4, 40],
+      [4.2, heart.y - high - 5],
+    ];
+    add(bench.turned(stem), "board", { at: [0, high, 0] });
+    // Each word stands below what it names, as the reader sees it.
+    for (const [text, angle] of [
+      ["copy A", -40],
+      ["merge", -6],
+      ["copy B", 28.5],
+    ] as const) {
+      const [s, c] = [Math.sin(angle * RADIANS), Math.cos(angle * RADIANS)];
+      const at = [radius * s, high / 2, radius * c] as const;
+      print(text, 7.2, { at, up: [s, 0, c], bend: radius });
+    }
+
+    const belly: Point[] = [
+      [0.9, 0],
+      [1.7, 0.8],
+      [2.4, 4],
+      [3.6, 12],
+      [4.6, 21],
+      [5.1, 30],
+      [5.1, 37],
+      [4.6, 41.9],
+    ];
+    add(bench.turned(belly), "pin", { at: body(0, tail), up: ahead });
+    add(bench.ball(5.3), "pin", { at: body(0, chest + 4.9) });
+    for (const x of [-1, 1]) {
+      // It rises from the head, and then bends to the side.
+      const feeler = (t: number) =>
+        body(
+          x * (1.6 + 4 * t + 20 * t ** 3),
+          33 + 62 * t - 26 * t ** 2,
+          2 + 6 * t - 3 * t ** 2,
+        );
+      const line = Array.from({ length: 15 }, (_, i) => feeler(i / 14));
+      add(bench.tube(line, 0.65), "pin");
+      add(bench.tube([feeler(0.94), feeler(1)], 1.5), "pin");
+    }
+
+    for (const copy of names) {
+      const x = side[copy];
+      const wing = `wing${copy}`;
+      const lies = { up: above, on: wing };
+      joint(wing, { at: body(0, 0), axis: ahead });
+      // Two rings of the hinge turn with each side.
+      for (const i of copy === "A" ? [1, 3] : [0, 2]) {
+        const [from, long] = [(i * chest) / 4, chest / 4 - 0.1];
+        const r = [5.9, 6.5, 6.5, 5.9][i]!;
+        const ring: Point[] = [
+          [r - 0.6, 0],
+          [r, long * 0.2],
+          [r, long * 0.8],
+          [r - 0.6, long],
+        ];
+        add(bench.turned(ring), "pin", {
+          at: body(0, from),
+          up: ahead,
+          on: wing,
+        });
+        const leaf = bench.rect(6, long - 2, 0, [x * 8, from + long / 2]);
+        add(bench.slab(leaf, 1.4, { round: 0 }), "pin", {
+          at: body(0, 0, -2.9),
+          ...lies,
+        });
+      }
+      for (const who of names) {
+        const { paint, face, high, row, corners } = wings[who];
+        const edge = curve(corners);
+        const mirrored = (outline: readonly Point[]) =>
+          outline.map(([a, b]): Point => [a * x, b]);
+        // White on both sides, in a gray frame.
+        add(bench.slab(mirrored(edge), thick, { round: 0.69 }), "pin", {
+          at: body(0, 0, face - thick),
+          ...lies,
+        });
+        const white = mirrored(within(edge, frame));
+        add(bench.slab(white, thick + 0.24, { round: 0 }), "board", {
+          at: body(0, 0, face - thick - 0.12),
+          ...lies,
+        });
+        const place = (i: number) =>
+          body(row[i]![0] * x, row[i]![1], face + 0.1);
+        const spot = bench.turned(dome(6.6, high));
+        // The ring of an empty place. Paint covers it completely.
+        const empty = bench.slab(bench.circle(6.1), 0.14, {
+          round: 0,
+          holes: [bench.circle(5.3)],
+        });
+        for (let i = 0; i < start[copy][who]; i += 1)
+          add(spot, paint, { at: place(i), ...lies });
+        for (const group of later(copy, who)) {
+          const name = `${copy}${who}${group[0]}`;
+          joint(name, { axis: above, on: wing });
+          for (const i of group) {
+            add(empty, "pin", { at: place(i), ...lies });
+            add(spot, paint, { at: place(i), up: above, on: name });
+          }
+        }
+      }
+    }
+
+    // The cord hangs from its tail, and pulls both sides.
+    const [, y, z] = body(0, -34);
+    const bead: Vector = [0, high + 16, z];
+    joint("merge", { at: bead, axis: "-y" });
+    add(bench.ball(6.4), "machine", { at: bead, on: "merge" });
+    const cord = bench.rod(0.6, y + 6 - bead[1]);
+    add(cord, "machine", { at: bead, on: "merge" });
+    for (const copy of names)
+      bench.button(`count${copy}`, {
+        at: [side[copy] * 28, high, 32],
+        radius: 7.6,
+      });
+  },
+  press: {
+    countA: (one) => one.count("A"),
+    merge: (one) => one.merge(),
+    countB: (one) => one.count("B"),
+  },
+  pull: { merge: (one, moved) => one.pull(moved) },
+  set(rig, one) {
+    return () => {
+      rig.slide("merge", one.pulled);
+      for (const copy of names) {
+        rig.turn(`wing${copy}`, -side[copy] * one.wings.at);
+        rig.slide(`count${copy}`, one.buttons[copy].at);
+        for (const who of names)
+          for (const [i] of later(copy, who)) {
+            const there = one.spots[copy][who][i!]!.at;
+            // It comes out of the wood, and grows in its ring.
+            rig.slide(`${copy}${who}${i}`, (there - 1) * wings[who].high);
+            rig.show(`${copy}${who}${i}`, there > 0);
+          }
+      }
+    };
+  },
+};

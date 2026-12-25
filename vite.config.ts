@@ -14,10 +14,12 @@ import {
   readBlogPosts,
 } from "./scripts/blog-post-index-plugin";
 import { homeFilmPlugin } from "./scripts/home-film-plugin";
+import { modelPlugin } from "./scripts/model-plugin";
 import { siteMetadataPlugin } from "./scripts/site-metadata-plugin";
 import { postReloadPlugin } from "./scripts/post-reload-plugin";
 import { recmaPostToc, remarkPostToc } from "./scripts/remark-post-toc";
 import { idleToesTheme } from "./src/lib/syntax/idle-toes-theme";
+import { followLines } from "./src/pieces/code";
 
 const devCacheKey = process.env.PORT || process.pid;
 
@@ -51,6 +53,7 @@ export default defineConfig(({ command }) => ({
   plugins: [
     blogPostIndexPlugin(),
     homeFilmPlugin(),
+    modelPlugin(),
     mdx({
       remarkPlugins: [
         remarkFrontmatter,
@@ -84,18 +87,14 @@ export default defineConfig(({ command }) => ({
               "yaml",
             ],
             transformers: [
-              {
-                name: "add-line-numbers",
-                line(node, line) {
-                  node.properties["data-line"] = line;
-                },
-              } satisfies ShikiTransformer,
+              followLines(),
               {
                 name: "add-code-copy-button",
                 code(node) {
                   node.properties.tabIndex = 0;
                 },
                 pre(node) {
+                  node.properties["data-language"] = this.options.lang;
                   node.children.push({
                     type: "element",
                     tagName: "button",

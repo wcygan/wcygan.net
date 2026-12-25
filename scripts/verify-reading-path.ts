@@ -82,7 +82,7 @@ async function open(route: string) {
     "--fn",
     route === "/writing"
       ? "!!document.querySelector('#writing + .home-writing-list a')"
-      : "!!document.querySelector('.post-content') && document.querySelector('.post-content').textContent.trim().length > 80 && !/^Loading\\.{3}$/.test(document.querySelector('.post-content').textContent.trim())",
+      : "!!document.querySelector('.e-content') && document.querySelector('.e-content').textContent.trim().length > 80 && !/^Loading\\.{3}$/.test(document.querySelector('.e-content').textContent.trim())",
   );
   await evaluate(
     "document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))",
@@ -103,7 +103,7 @@ async function inspect(route: string, viewport: string) {
     const failures = [];
     const check = (condition, message) => { if (!condition) failures.push(message); };
     const main = document.querySelector('main#main-content');
-    const article = document.querySelector('article.blog-post');
+    const article = document.querySelector('article.pieces-post');
     const toc = document.querySelector('nav[aria-label="Table of contents"]');
     const visible = element => !!element && element.getClientRects().length > 0;
     const text = element => element?.textContent.trim() ?? '';
@@ -123,7 +123,7 @@ async function inspect(route: string, viewport: string) {
     check(document.title.includes('Will Cygan'), 'Page title is missing site identity');
     check(!!document.querySelector('meta[name="description"]')?.content.trim(), 'Description metadata is missing');
     check(!!document.querySelector('meta[name="viewport"]'), 'Responsive viewport metadata is missing');
-    const nestedLinks = [...document.querySelectorAll('.post-content > ul a, .post-content > ol a, .post-content > blockquote a')].map(link => {
+    const nestedLinks = [...document.querySelectorAll('.e-content > ul a, .e-content > ol a, .e-content > blockquote a')].map(link => {
       const style = getComputedStyle(link);
       check(style.color === 'rgb(33, 32, 28)', 'Editorial list/quote link has unexpected color: ' + text(link) + ' (' + style.color + ')');
       check(style.textDecorationLine.includes('underline'), 'Editorial list/quote link needs an underline: ' + text(link));
@@ -138,6 +138,9 @@ async function inspect(route: string, viewport: string) {
       check(button.getBoundingClientRect().height >= 44 && button.getBoundingClientRect().width >= 44, 'Code-copy target must be at least 44px square');
       return { text: text(label), state: button.dataset.copyState, ...rect(button) };
     });
+    for (const line of document.querySelectorAll('.shiki .line[data-follow]')) {
+      check(line.getBoundingClientRect().width >= line.closest('code').scrollWidth - 1, 'A marked line must stay marked when the code is scrolled sideways: ' + text(line));
+    }
     if (article) {
       const navigation = [...article.querySelectorAll('a.post-back-link')];
       check(navigation.length === 2, 'Expected top and bottom Writing links');
@@ -164,7 +167,7 @@ async function inspect(route: string, viewport: string) {
       title: document.title, heading: text(document.querySelector('h1')),
       container: rect(document.querySelector('.site-container')),
       h1Typography: typography(document.querySelector('h1')),
-      proseTypography: typography(document.querySelector('.post-content > p')),
+      proseTypography: typography(document.querySelector('.e-content > p')),
       tocVisible: visible(toc), nestedLinks, copyButtons,
       localLinks: [...new Set([...document.querySelectorAll('main a[href], .home-writing-list a[href]')]
         .map(link => new URL(link.href, location.href))
@@ -219,7 +222,7 @@ async function checkKeyboard() {
   await browser(
     "wait",
     "--fn",
-    "location.pathname === '/ascii-animation' && document.querySelector('.post-content')?.textContent.trim().length > 80",
+    "location.pathname === '/ascii-animation' && document.querySelector('.e-content')?.textContent.trim().length > 80",
   );
   await evaluate("scrollTo({ top: 400, behavior: 'instant' })");
   await browser("wait", "--fn", "Math.abs(scrollY - 400) < 2");
@@ -235,7 +238,7 @@ async function checkKeyboard() {
   await browser(
     "wait",
     "--fn",
-    `location.pathname === '/ascii-animation' && document.querySelector('.post-content')?.textContent.trim().length > 80 && Math.abs(scrollY - ${articleY}) < 2`,
+    `location.pathname === '/ascii-animation' && document.querySelector('.e-content')?.textContent.trim().length > 80 && Math.abs(scrollY - ${articleY}) < 2`,
   );
   await screenshot("history-article-forward");
   reports.push({ check: "history-scroll-restoration", homeY, articleY });
@@ -246,7 +249,7 @@ async function checkKeyboard() {
 
 async function checkToc() {
   context = "TOC breakpoint and current location";
-  await open("/change-data-capture");
+  await open("/the-big-database-at-work");
   for (const width of [1179, 1180]) {
     await browser("set", "viewport", String(width), "900");
     const visible = await evaluate<boolean>(
@@ -256,14 +259,14 @@ async function checkToc() {
       visible === (width === 1180),
       `TOC visibility is incorrect at ${width}px`,
     );
-    await inspect("/change-data-capture", `${width}x900`);
+    await inspect("/the-big-database-at-work", `${width}x900`);
   }
   const target = await evaluate<string>(
     "document.querySelectorAll('nav[aria-label=\"Table of contents\"] a')[1]?.getAttribute('href')",
   );
   assert(
     target,
-    "CDC article needs a section link for current-location verification",
+    "The Big Database at Work needs a section link for current-location verification",
   );
   await browser(
     "click",
@@ -298,7 +301,7 @@ try {
       const name = route.slice(1);
       await screenshot(`${name}-${width}`);
       const primitive = await evaluate<string | null>(
-        "document.querySelector('.post-content pre') ? '.post-content pre' : document.querySelector('.post-content figure') ? '.post-content figure' : null",
+        "document.querySelector('.e-content pre') ? '.e-content pre' : document.querySelector('.e-content figure') ? '.e-content figure' : null",
       );
       if (primitive) {
         await browser("scrollintoview", primitive);

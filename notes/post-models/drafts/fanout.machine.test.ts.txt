@@ -1,0 +1,138 @@
+import { MeshBasicMaterial } from "three";
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import { assemble } from "~/pieces/model/bench";
+import { createRig } from "~/pieces/model/rig";
+import { machine, scene, type SewingMachine } from "./fanout.machine";
+
+/** The shortest step, so that no answer to "does anything still move?" is lost. */
+const moment = 1 / 240;
+const rest = (one: SewingMachine, look = () => {}) => {
+  let seconds = 0;
+  while (one.step(moment)) {
+    look();
+    expect((seconds += moment)).toBeLessThan(20);
+  }
+};
+const says = (one: SewingMachine) => scene.says(one.now());
+
+describe("the sewing machine", () => {
+  it("opens in the middle of a request, and finishes it", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ calls: 3, made: 2, open: true });
+    expect(one.sews).toBe(true);
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({ made: 3, open: false, turning: false });
+    expect(one.sews).toBe(false);
+  });
+  it("runs the whole service again for each call, and never without one", () => {
+    const one = machine();
+    for (const [calls, sentence] of [
+      "One request made no calls. The service below had nothing to do.",
+      "One request made 1 call, and it made 2 database reads.",
+      "One request made 2 calls, and they made 4 database reads.",
+      "One request made 3 calls, and they made 6 database reads.",
+    ].entries()) {
+      one.ask(calls);
+      rest(one);
+      let runs = 0;
+      let sewed = false;
+      one.send();
+      rest(one, () => {
+        if (one.sews && !sewed) runs += 1;
+        sewed = one.sews;
+        if (!calls) expect(one.down).toBe(0);
+      });
+      expect(runs).toBe(calls);
+      expect(says(one)).toBe(sentence);
+    }
+  });
+  it("moves the ribbon on by the same length for every request", () => {
+    const one = machine();
+    one.arrive();
+    rest(one);
+    for (const calls of [3, 0, 1, 2]) {
+      one.ask(calls);
+      one.send();
+      const from = one.fed;
+      let before = from;
+      rest(one, () => {
+        // Needles that are in the ribbon would tear it.
+        if (one.sews) expect(one.fed).toBe(before);
+        before = one.fed;
+      });
+      expect(one.fed - from).toBe(4);
+    }
+  });
+  it("keeps a change of the calls for the next request", () => {
+    const one = machine();
+    one.ask(1);
+    one.step(0.1);
+    expect(says(one)).toBe(
+      "This request has made 2 calls so far, and 4 database reads.",
+    );
+    rest(one);
+    expect(one.now()).toMatchObject({ calls: 1, made: 3 });
+    expect(says(one)).toBe("The next request will make only 1 call.");
+    one.send();
+    one.step(0.1);
+    one.flip(2);
+    rest(one);
+    expect(one.now()).toMatchObject({ calls: 2, made: 1 });
+    expect(says(one)).toBe("The next request will make 2 calls.");
+  });
+  it("skips no call and invents none, whatever the reader does", () => {
+    const next = dice(11);
+    const one = machine();
+    one.arrive();
+    const watch = () => {
+      const from = one.crank.at;
+      const goes = one.step(moment);
+      expect(one.crank.at).toBeGreaterThanOrEqual(from);
+      // A bump that was under the lever in this moment is in the seam, and no other.
+      const call = Math.ceil(one.crank.at / 90) - 1;
+      if (call * 90 >= from)
+        expect(one.seam.includes(call)).toBe(
+          call % 4 > 0 && one.bumps[(call % 4) - 1]!.at > 0,
+        );
+      return goes;
+    };
+    let dragged = 0;
+    for (let i = 0; i < 300; i += 1) {
+      const what = next();
+      if (what < 0.2) one.send();
+      else if (what < 0.35) one.ask(Math.floor(next() * 4));
+      else if (what < 0.5) one.flip(Math.floor(next() * 3));
+      else if (what < 0.8) one.turn((dragged += (next() - 0.3) * 300));
+      else {
+        one.turn();
+        dragged = 0;
+      }
+      for (let k = next() * 160; k > 0; k -= 1) watch();
+    }
+    one.turn();
+    for (let k = 0; watch(); k += 1) expect(k * moment).toBeLessThan(20);
+    expect(one.crank.at % 360).toBe(0);
+    expect(one.now()).toMatchObject({ open: false, turning: false });
+    expect(one.bumps.map(({ at }) => at > 0)).toEqual(one.asked);
+  });
+  it("shows the calls of the last requests at every moment", () => {
+    const one = machine();
+    const shapes = assemble(scene.build!);
+    const { rig, model } = createRig(shapes, () => new MeshBasicMaterial());
+    const place = scene.set(rig, one);
+    const look = () => {
+      place();
+      let calls = 0;
+      for (const { name, visible } of model.children)
+        if (visible && /^(request|bent|newest)/.test(name))
+          calls += name.split(" ")[1]?.length ?? 1;
+      expect(calls).toBeGreaterThanOrEqual(8);
+      expect(calls).toBeLessThanOrEqual(9);
+    };
+    look();
+    one.send();
+    rest(one, look);
+  });
+});

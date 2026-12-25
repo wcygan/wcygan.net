@@ -1,0 +1,556 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Player,
+  smooth,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A rake on a tray of sand. The far end is the database: ten orders in orange, and two
+ * in white that the app has no ID for. The near end is the app, with a dent for each
+ * order ID on its list.
+ *
+ * A trip is one pull of the rake, there and back. A tooth that is down is an order ID
+ * in its query, and a disc only comes along if such a tooth is behind it. There is one
+ * rake, so that a trip can't begin before the last one is over.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const orders = 10;
+/** How many order IDs a query has. */
+export type Each = 1 | 10;
+/** How many milliseconds a trip takes. Ten discs are harder to pull than one. */
+export const takes: Readonly<Record<Each, number>> = { 1: 25, 10: 35 };
+/** When the rake is at the database, and when it is let down behind the discs. */
+const there = 10;
+const lowered = 12;
+/** How many seconds a millisecond takes on the page, whatever the query. */
+const pace = 0.02;
+
+/** Where the discs of the database lie, up the tray from the dents of the app. */
+export const database = 108;
+const disc = { radius: 6.2, high: 5 } as const;
+const dent = { radius: 6.9, deep: 2 } as const;
+const tooth = { radius: 2.8, low: 0.4, up: 9.2 } as const;
+/** From the middle of a disc to the middle of a tooth that touches it. */
+const touch = disc.radius + tooth.radius;
+/** The rake waits behind the dents. It pulls from behind the discs of the database. */
+const home = touch;
+const behind = database + 12;
+/** From here, it can push all discs back. */
+const front = -touch - 0.8;
+/** The handle lies on a rest, and tips on it like an oar. */
+const rest = { at: -21.5, high: 13.8, tips: 3 } as const;
+
+export interface Asked {
+  each: Each;
+  /** How many orders the app has, and how many trips they took. */
+  got: number;
+  trips: number;
+  /** Whether a trip is under way, and whether it goes on until all orders are there. */
+  away: boolean;
+  busy: boolean;
+}
+
+const RADIANS = Math.PI / 180;
+/** Starts and stops gently, and the other way around: when it is so far. */
+const sway = (part: number) => (1 - Math.cos(Math.PI * clamp(part))) / 2;
+const unsway = (part: number) => Math.acos(1 - 2 * clamp(part)) / Math.PI;
+/** Where the rake is, so many milliseconds into a trip. */
+const place = (clock: number, each: Each) =>
+  clock < lowered
+    ? mix(home, behind, sway(clock / there))
+    : mix(behind, home, sway((clock - lowered) / (takes[each] - lowered)));
+/** When a trip gets the rake to where a hand wants it. It never goes back in time. */
+const reaches = (hand: number, clock: number, each: Each) => {
+  const far = clamp((hand - home - 2) / (behind - home - 4));
+  return clock < there
+    ? there * unsway(far)
+    : lowered + (takes[each] - lowered) * unsway(1 - far);
+};
+
+/** The page opens while the rake is halfway back with the fourth order. */
+const opening = { got: 3, clock: 18.5 } as const;
+
+export class RakeMachine extends Machine<Asked> {
+  each: Each = 1;
+  /** Trips that are over, and how long the one under way has taken. */
+  trips: number = opening.got;
+  clock: number = opening.clock;
+  readonly rake = new Glide(place(opening.clock, 1), { fast: 520 });
+  /** Where each order lies, up the tray. In its dent it is at 0. */
+  readonly discs = Array.from({ length: orders }, (_, i) =>
+    i < opening.got
+      ? 0
+      : i === opening.got
+        ? this.rake.at - touch
+        : database,
+  );
+  /** How far the handle is tipped, so that the teeth go over the discs: 0 to 1. */
+  readonly oar = new Glide(0, { fast: 12 });
+  /** The tooth of the order `id` can be up: 1, or down: 0. So can the nine others. */
+  id: number = opening.got;
+  readonly one = new Glide(0, { fast: 20, quick: 500 });
+  readonly nine = new Glide(1, { fast: 12, quick: 160 });
+  /** Where the pointer is on the ruler, in milliseconds. */
+  readonly time = new Glide(opening.got * takes[1] + opening.clock, {
+    fast: 500,
+  });
+  /** Which teeth have to be down: those of the query, all, or none. */
+  #down: "asked" | "all" | "none" = "asked";
+  /** The order that a query for one asks for. */
+  #next: number = opening.got;
+  /** It makes trips until the app has so many orders. */
+  #until = 0;
+  /** Puts the orders back. */
+  readonly #player = new Player();
+  /** Where the reader took the rake, and where they want it. */
+  #taken?: number;
+  #hand?: number;
+  #speed = 0;
+  #hurry = 9;
+
+  get got() {
+    return this.discs.filter((at) => at === 0).length;
+  }
+  protected greet() {
+    this.#speed = -0.12;
+    this.#hurry = 0.34;
+    this.begin();
+  }
+  /** Asks for all orders that are missing. If none is, it puts them back first. */
+  get() {
+    if (this.got === orders && !this.#player.busy)
+      this.#player.play(this.#putBack());
+    this.#hurry = 9;
+    this.#until = orders;
+    this.begin();
+  }
+  /** Decides how many order IDs each query has. Then it waits, without any orders. */
+  choose(each: Each) {
+    if (each === this.each) return;
+    this.each = each;
+    this.#until = 0;
+    if (!this.#player.busy) this.#player.play(this.#putBack());
+    this.begin();
+  }
+  /** The reader moves the rake by hand. When they let go, it finishes the trip. */
+  pull(moved?: number) {
+    if (moved === undefined) this.#hand = this.#taken = undefined;
+    else {
+      this.#taken ??= this.rake.at;
+      this.#hand = this.#taken + moved;
+      const again = this.got === orders && this.#hand > home + touch;
+      if (again && !this.#player.busy) this.#player.play(this.#putBack());
+    }
+    this.#speed = 0;
+    this.#hurry = 9;
+    this.begin();
+  }
+
+  /** Takes the teeth to the other side of the discs, and pushes them all back. */
+  *#putBack(): Script {
+    const { rake, oar, time, one, nine } = this;
+    if (this.discs.some((at) => at < database)) {
+      this.#down = "none";
+      yield () => one.at === 1 && nine.at === 1;
+      oar.goal = 0;
+      rake.goal = front;
+      yield () => oar.still && rake.still;
+      this.#down = "all";
+      yield () => one.at === 0 && nine.at === 0;
+      time.goal = 0;
+      rake.goal = database - touch;
+      yield () => rake.still;
+      this.#down = "asked";
+      rake.goal = home;
+      yield () => rake.still && time.still;
+    }
+    this.trips = this.clock = this.#next = 0;
+    yield () => this.#ready;
+  }
+  /** Whether just the teeth of the query are down. */
+  get #ready() {
+    return this.id === this.#next && this.one.still && this.nine.still;
+  }
+
+  protected read(): Asked {
+    const back = this.#player.busy;
+    return {
+      each: this.each,
+      got: back ? 0 : this.got,
+      trips: back ? 0 : this.trips,
+      away: !back && this.clock > 0,
+      busy: this.#until === orders,
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    if (!this.#player.busy) moving = this.#trip(seconds) || moving;
+    const { one, nine } = this;
+    const all = this.each === 10 ? this.#down !== "none" : this.#down === "all";
+    nine.goal = all ? 0 : 1;
+    one.goal = this.id === this.#next && this.#down !== "none" ? 0 : nine.goal;
+    // The tooth of the last order goes up. As soon as all are alike, another can go down.
+    if (one.at === nine.at) this.id = this.#next;
+    for (const part of [this.rake, this.oar, one, nine, this.time])
+      moving = part.step(seconds) || moving;
+    this.#push();
+    return moving;
+  }
+  /** Goes on with a trip, or begins the next one. */
+  #trip(seconds: number) {
+    const most = takes[this.each];
+    let by = seconds / pace;
+    if (this.#hand !== undefined) {
+      by = Math.min(
+        reaches(this.#hand, this.clock, this.each) - this.clock,
+        by * 2.5,
+      );
+      if (by <= 0) return false;
+    } else {
+      if (!this.clock && this.got >= this.#until) return false;
+      this.#speed = Math.min(1, this.#speed + this.#hurry * seconds);
+      by *= Math.max(0, this.#speed);
+    }
+    if (!this.clock) this.#next = this.each === 1 ? this.got : 0;
+    this.clock += by;
+    // It can't pull before its teeth are down.
+    if (!this.#ready) this.clock = Math.min(this.clock, there);
+    if (this.clock >= most) {
+      this.trips += 1;
+      this.clock = 0;
+      this.#speed = 1;
+    }
+    this.rake.put(place(this.clock, this.each));
+    this.oar.put(
+      smooth(this.clock / 4) -
+        smooth((this.clock - there) / (lowered - there)),
+    );
+    this.time.put(this.trips * most + this.clock);
+    this.#push();
+    if (this.got >= this.#until) this.#until = 0;
+    return true;
+  }
+
+  /** How high the tooth of an order is above the sand. */
+  tip(order: number) {
+    const up = order === this.id ? this.one.at : this.nine.at;
+    const far = this.rake.at - rest.at;
+    const lifted = far * Math.tan(this.oar.at * rest.tips * RADIANS);
+    return tooth.low + up * tooth.up + lifted;
+  }
+  /** A tooth that is down takes along the disc of its order, if it runs into it. */
+  #push() {
+    const { at } = this.rake;
+    this.discs.forEach((from, order) => {
+      const off = from - at;
+      if (Math.abs(off) < touch && this.tip(order) < disc.high - 0.3)
+        this.discs[order] = at + (off < 0 ? -touch : touch);
+    });
+  }
+}
+
+export const machine = () => new RakeMachine();
+
+/** How a disc lies when it is so far from its dent: how high, and how much it nods. */
+function lies(from: number) {
+  const over = dent.radius - from;
+  if (over <= 0) return { high: 0, nods: 0 };
+  // Its far side still lies on the edge of the dent, and its near side hangs in it.
+  const slant = (dent.deep / (over + disc.radius)) * smooth(over / 2.6);
+  const flat = smooth(1 - from / 1.8);
+  return {
+    high: mix(-over * slant, -dent.deep, flat),
+    nods: (slant / RADIANS) * (1 - flat),
+  };
+}
+
+// The tray leans toward the reader.
+const [sin, cos] = [Math.sin(10 * RADIANS), Math.cos(10 * RADIANS)];
+/** Out of the sand, up the tray, and down the tray. */
+const above: Vector = [0, cos, sin];
+const along: Vector = [0, sin, -cos];
+const toReader: Vector = [0, -sin, cos];
+/** A place on the tray: to the right, up from the dents, and above the sand. */
+const on = (x: number, up: number, high = 0): Vector => [
+  x,
+  16.4 + up * sin + high * cos,
+  58 - up * cos + high * sin,
+];
+/** Twelve orders lie in the database. The app has no ID for two of them. */
+const column = (i: number) => (i - 5.5) * 15;
+const others = [3, 8].map(column);
+const wanted = Array.from({ length: 12 }, (_, i) => column(i)).filter(
+  (x) => !others.includes(x),
+);
+
+const sand = { left: -93, right: 93, near: -17, far: 125 } as const;
+const tray = { left: -102, right: 131, near: -26, far: 134 } as const;
+const rim = 6.5;
+/** The ruler, from 0 to 250 ms. Its numbers begin where its pointer ends. */
+const ruler = { at: 99, numbers: 107.5 } as const;
+const mark = (ms: number) => -10 + ms * 0.456;
+/** The handle, above the sand, and how far its end is from the teeth. */
+const handle = { high: 17.4, long: 137, grip: 40, radius: 3.3 } as const;
+
+const ordinal =
+  "first second third fourth fifth sixth seventh eighth ninth tenth".split(" ");
+
+export const scene: ModelScene<RakeMachine> = {
+  label:
+    "A wooden rake lies on a tray of sand that leans toward you. Ten orange discs, the orders, lie at the far end, which says database, among two white ones. At the near end, which says app, is a dent for each of the ten order IDs. A pull of the rake is a trip, each tooth that is down is an order ID in its query, and a pointer shows on a ruler from 0 to 250 ms how long the trips take.",
+  says({ each, got, trips, away }) {
+    const took = `${trips * takes[each]} ms`;
+    if (got === orders)
+      return each === 1
+        ? `All 10 orders took 10 trips, one after the other: ${took}.`
+        : `All 10 orders took 1 trip: ${took} instead of 250.`;
+    if (!away && !got) return "The app has ten order IDs, but no orders yet.";
+    if (each === 10)
+      return "The app has no orders yet. All ten are on their way.";
+    const has = got
+      ? `The app has ${got} of 10 orders after ${trips} trip${trips === 1 ? "" : "s"}`
+      : "The app has no orders yet";
+    return away
+      ? `${has}. The ${ordinal[got]} is on its way.`
+      : `${has}: ${took}.`;
+  },
+  size: [644, 440],
+  view: { turn: -36, lean: 30, at: [11.5, 17, 6], across: 293 },
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+    const wide = tray.right - tray.left;
+    const [middle, half] = [(tray.left + tray.right) / 2, wide / 2];
+    const flat = (x: number, up: number, high: number) => ({
+      at: on(x, up, high),
+      up: above,
+    });
+    const field = (more = 0) =>
+      bench.rect(
+        sand.right - sand.left + more,
+        sand.far - sand.near + more,
+        7,
+        [0, (sand.near + sand.far) / 2],
+      );
+    const slot = bench.rect(2.6, mark(250) - mark(0) + 5, 1.25, [
+      ruler.at,
+      mark(125),
+    ]);
+    const frame = bench.rect(wide, tray.far - tray.near, 15, [
+      middle,
+      (tray.near + tray.far) / 2,
+    ]);
+    add(
+      bench.slab(frame, 12 + rim, { round: 2.4, holes: [field(), slot] }),
+      "board",
+      flat(0, 0, -12),
+    );
+    add(bench.slab(field(1), 9, { round: 0.1 }), "board", flat(0, 0, -11));
+    add(
+      bench.block(8, 14, 130, { round: 0.1 }),
+      "well",
+      flat(ruler.at, mark(125), -11),
+    );
+    // The sand, with a dent for each order ID, and a raked line up to its order.
+    const holes = wanted.flatMap((x, i) => [
+      bench.moved(bench.rotated(bench.circle(dent.radius), 3 + i * 0.4), [x, 0]),
+      bench.rect(4.2, database - 26, 2.05, [x, database / 2]),
+    ]);
+    add(
+      bench.slab(field(1), dent.deep, { round: 0.4, holes }),
+      "well",
+      flat(0, 0, -dent.deep),
+    );
+    const piece = bench.turned([
+      [disc.radius, 0],
+      [disc.radius, 4],
+      [5.9, 4.7],
+      [5.2, disc.high],
+      [0, disc.high],
+    ]);
+    for (const x of wanted) {
+      add(bench.flat(bench.circle(7.3)), "pin", flat(x, 0, -dent.deep));
+      // The database keeps its rows: a flat disc stays where each one lay.
+      add(bench.flat(bench.circle(disc.radius)), "follow", flat(x, database, 0));
+    }
+    for (const x of others) add(piece, "record", flat(x, database, 0));
+
+    // The tray hangs on a board that stands behind it.
+    const arch = Array.from({ length: 41 }, (_, i): Point => {
+      const angle = (i / 40) * Math.PI;
+      return [half * Math.cos(angle), 49 + 20 * Math.sin(angle) ** 0.8];
+    });
+    const foot: Point[] = [
+      [-half, 0],
+      [-half + 18, 0],
+      [-half + 26, 12],
+      [half - 26, 12],
+      [half - 18, 0],
+      [half, 0],
+    ];
+    const [, , back] = on(0, tray.far);
+    const leans: Vector = [0, Math.sin(8 * RADIANS), Math.cos(8 * RADIANS)];
+    add(bench.slab([...foot, ...arch], 9, { round: 2.4 }), "board", {
+      at: [middle, 0, back + 2],
+      up: leans,
+    });
+    print("database", 12, {
+      at: [
+        -3,
+        57 * leans[2] + 9 * leans[1],
+        back + 2 - 57 * leans[1] + 9 * leans[2],
+      ],
+      up: leans,
+    });
+    print("app", 10, { at: on(-62, tray.near, -1), up: toReader });
+
+    // The ruler. A number is where the pointer is after so many milliseconds.
+    for (let ms = 0; ms <= 250; ms += 50)
+      print(`${ms}`, 8, {
+        ...flat(ruler.numbers, mark(ms), rim),
+        align: "left",
+      });
+    for (let ms = 25; ms < 250; ms += 50)
+      add(
+        bench.flat(bench.rect(6, 1)),
+        "print",
+        flat(ruler.numbers + 3.6, mark(ms), rim),
+      );
+    print("ms", 6.4, {
+      ...flat(ruler.numbers, mark(250) + 13, rim),
+      align: "left",
+    });
+    joint("time", { at: on(ruler.at, mark(0), rim), axis: along });
+    const pointer = bench.polygon(
+      [
+        [-5, -4.4],
+        [1.4, -4.4],
+        [6.4, 0],
+        [1.4, 4.4],
+        [-5, 4.4],
+      ],
+      1.2,
+    );
+    add(bench.slab(pointer, 3.4, { round: 1 }), "second", {
+      ...flat(ruler.at, mark(0), rim + 0.1),
+      on: "time",
+    });
+
+    // What the handle lies on.
+    const saddle = bench.polygon(
+      [
+        [-20, 5],
+        [20, 5],
+        [13, 15.2],
+        [5.2, 15.2],
+        [2.6, rest.high],
+        [-2.6, rest.high],
+        [-5.2, 15.2],
+        [-13, 15.2],
+      ],
+      1.3,
+    );
+    add(bench.slab(saddle, 6, { round: 1 }), "board", {
+      at: on(0, rest.at + 3),
+      up: toReader,
+    });
+
+    wanted.forEach((x, i) => {
+      const name = `order${i}`;
+      joint(name, { at: on(x, 0), axis: "x" });
+      add(piece, "follow", { ...flat(x, 0, 0), on: name });
+    });
+
+    // The rake, drawn as if its teeth were in the dents.
+    joint("oar", { at: on(0, rest.at, rest.high), axis: "x" });
+    joint("rake", { at: on(0, 0, handle.high), axis: along, on: "oar" });
+    const wood = { on: "rake" };
+    add(bench.slab(bench.rect(178, 8.6, 4), 8.4, { round: 1.8 }), "record", {
+      ...flat(0, 0, 13.2),
+      ...wood,
+    });
+    add(
+      bench.rod(handle.radius, handle.long - handle.grip + 4, 0.8),
+      "record",
+      { at: on(0, 0, handle.high), up: toReader, ...wood },
+    );
+    for (const side of [-1, 1])
+      add(
+        bench.tube(
+          [
+            on(side * 1.5, -36, handle.high),
+            on(side * 5, -32, handle.high),
+            on(side * 25, -6, handle.high),
+            on(side * 28, 0, handle.high),
+          ],
+          2,
+        ),
+        "record",
+        wood,
+      );
+    const grip: Point[] = [
+      [handle.radius, 0],
+      [3.9, 2],
+      [4.1, 14],
+      [4, 32],
+      [3.6, 38],
+      [0, handle.grip],
+    ];
+    add(bench.turned(grip, { round: 1.8 }), "machine", {
+      at: on(0, handle.grip - handle.long, handle.high),
+      up: toReader,
+      ...wood,
+    });
+    // One tooth is up or down for itself. Of the nine others, those that are needed are
+    // shown.
+    const peg = bench.turned([
+      [0, 0],
+      [1.7, 0.3],
+      [tooth.radius, 2.2],
+      [tooth.radius, 20.4],
+      [2.4, 21.7],
+      [1.4, 22.5],
+      [0, 22.8],
+    ]);
+    joint("teeth", { at: on(0, 0), axis: along, on: "rake" });
+    joint("one", { at: on(0, 0), axis: above, on: "teeth" });
+    add(peg, "pin", { ...flat(0, 0, tooth.low), on: "one" });
+    wanted.forEach((without) => {
+      const name = `without ${without}`;
+      joint(name, { at: on(0, 0), axis: above, on: "teeth" });
+      for (const x of wanted)
+        if (x !== without) add(peg, "pin", { ...flat(x, 0, tooth.low), on: name });
+    });
+  },
+  press: {
+    rake: (one) => one.get(),
+    teeth: (one) => one.choose(one.each === 1 ? 10 : 1),
+  },
+  pull: {
+    rake: (one, moved) => one.pull(moved),
+    teeth: (one, moved) => one.pull(moved),
+  },
+  set(rig, one) {
+    return () => {
+      rig.slide("time", mark(one.time.at) - mark(0));
+      rig.turn("oar", one.oar.at * rest.tips);
+      rig.slide("rake", one.rake.at);
+      rig.place("one", on(wanted[one.id]!, 0, one.one.at * tooth.up));
+      wanted.forEach((x, i) => {
+        rig.show(`without ${x}`, i === one.id);
+        rig.slide(`without ${x}`, one.nine.at * tooth.up);
+        const { high, nods } = lies(one.discs[i]!);
+        rig.place(`order${i}`, on(x, one.discs[i]!, high));
+        rig.turn(`order${i}`, nods);
+      });
+    };
+  },
+};

@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  lift,
+  machine,
+  names,
+  places,
+  scene,
+  total,
+  type ButterflyMachine,
+} from "./conflict-free-replicated-data-types.machine";
+
+const rest = (one: ButterflyMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(6);
+};
+const merge = (one: ButterflyMachine) => {
+  one.merge();
+  rest(one);
+};
+const totals = ({ copies }: ButterflyMachine) =>
+  names.map((name) => total(copies[name]));
+const says = (one: ButterflyMachine) => scene.says(one.now());
+
+describe("a counter with two copies", () => {
+  it("opens with 4 and 6, and merges them by itself: 7, not 10", () => {
+    const one = machine();
+    expect(totals(one)).toEqual([4, 6]);
+    one.arrive();
+    rest(one);
+    expect(one.copies.A).toEqual({ A: 3, B: 4 });
+    expect(one.copies.B).toEqual(one.copies.A);
+    expect(says(one)).toMatch(/4 and 6 make 7, not 10/);
+  });
+  it("counts without waiting, and two different 8s make 9", () => {
+    const one = machine();
+    merge(one);
+    one.count("A");
+    expect(totals(one)).toEqual([8, 7]);
+    one.count("B");
+    expect(totals(one)).toEqual([8, 8]);
+    expect(one.copies.A).not.toEqual(one.copies.B);
+    expect(says(one)).toMatch(/not the same 8/);
+    merge(one);
+    expect(totals(one)).toEqual([9, 9]);
+    // The same news once more changes nothing.
+    merge(one);
+    expect(totals(one)).toEqual([9, 9]);
+    expect(says(one)).toMatch(/nothing changed/);
+  });
+  it("merges only when the wings touch, also by hand", () => {
+    const one = machine();
+    one.pull(6);
+    rest(one);
+    expect(one.wings.at).toBeGreaterThan(lift.rests + 30);
+    expect(totals(one)).toEqual([4, 6]);
+    one.pull(20);
+    rest(one);
+    expect(one.wings.at).toBe(lift.touches);
+    expect(totals(one)).toEqual([7, 7]);
+    one.pull();
+    rest(one);
+    expect(one.wings.at).toBe(lift.rests);
+  });
+  it("starts again after both sides are full", () => {
+    const one = machine();
+    for (const name of [...names, ...names, ...names]) one.count(name);
+    merge(one);
+    expect(totals(one)).toEqual([2 * places, 2 * places]);
+    one.count("B");
+    rest(one);
+    expect(totals(one)).toEqual([2 * places, 2 * places]);
+    expect(says(one)).toMatch(/^B's wing is full/);
+    one.again();
+    rest(one);
+    expect(one.now()).toEqual(machine().now());
+  });
+  it("keeps every number true, whatever the reader does", () => {
+    const next = dice(7);
+    const one = machine();
+    one.arrive();
+    for (let i = 0; i < 300; i += 1) {
+      const before = structuredClone(one.copies);
+      const counts = next() < 0.4 ? (next() < 0.5 ? "A" : "B") : undefined;
+      const what = next();
+      if (counts) one.count(counts);
+      else if (what < 0.4) one.merge();
+      else if (what < 0.8) one.pull(next() * 12);
+      else one.pull();
+      one.step(next() * 0.4);
+      for (const who of names) {
+        const other = who === "A" ? "B" : "A";
+        // Only a machine itself adds to its number, one at a time.
+        const own = before[who][who] + (counts === who ? 1 : 0);
+        expect(one.copies[who][who]).toBe(Math.min(own, places));
+        // The other copy may be behind, but never ahead, and never forgets.
+        const known = one.copies[other][who];
+        expect(known).toBeLessThanOrEqual(one.copies[who][who]);
+        expect(known).toBeGreaterThanOrEqual(before[other][who]);
+      }
+      expect(says(one).length).toBeLessThanOrEqual(80);
+      if (i % 50 === 49) one.again();
+    }
+    one.pull();
+    rest(one);
+    expect(one.now().merging).toBe(false);
+    for (const copy of names)
+      for (const who of names)
+        expect(one.spots[copy][who].filter((spot) => spot.at)).toHaveLength(
+          one.copies[copy][who],
+        );
+  });
+});

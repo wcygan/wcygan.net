@@ -2,6 +2,7 @@
 title: Street Maps
 date: May 15, 2026
 description: Embedding OpenStreetMap in a static blog post
+idea: A real map can live inside a static page.
 tags: [OpenStreetMap, Leaflet, Maps]
 ---
 
@@ -9,11 +10,6 @@ import { OpenStreetMap } from "~/components/OpenStreetMap";
 
 <OpenStreetMap />
 
-This page embeds a small OpenStreetMap view centered on Alexanderplatz in
-Berlin.
+This is Alexanderplatz in Berlin. [Leaflet](https://leafletjs.com/) draws the map in your browser, from [small square pictures](https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames) that [OpenStreetMap](https://www.openstreetmap.org/) sends. The browser asks only for the ones that show. The rest of the page was built ahead of time.
 
-## References
-
-- [OpenStreetMap.tsx](https://github.com/wcygan/wcygan.net/blob/main/src/components/OpenStreetMap.tsx) (the code)
-- [Leaflet](https://leafletjs.com/) for the interactive map.
-- [OpenStreetMap](https://www.openstreetmap.org/) for the map tiles and source map.
+[One component](https://github.com/wcygan/wcygan.net/blob/main/src/components/OpenStreetMap.tsx) holds all of the code.

@@ -14,7 +14,7 @@ that guarantee. Offsets are local to each partition.
 | `src/demos/kafka-partitioning/model.ts`      | Pure routing and snapshot calculations                                         |
 | `src/demos/kafka-partitioning/model.test.ts` | Key affinity, partition coverage, and local-offset invariants                  |
 | `src/demos/kafka-partitioning/Scene.tsx`     | Geometry, colors, labels, camera, and moving records                           |
-| `src/styles/app.css` (`.kafka-*`)            | Scoped stage, controls, and scene-label styling                                |
+| `src/styles/draft-figures.css` (`.kafka-*`)  | Scoped stage, controls, and scene-label styling                                |
 
 Read the post, component, model, scene, tests, and styles together when changing
 the explanation. Keep routing and offset rules in the model so they can be

@@ -1,0 +1,632 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Path,
+  smooth,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A toy laptop is the machine at home. The robot in it works on your project, and each
+ * peg in the lid that has turned orange is a step that is done.
+ *
+ * A cord runs from each of its ears to a phone: one over a cloud, and one through a pipe.
+ * Pulling a phone is a call. It moves only the head of the robot, so its hands go on
+ * during a call and after it.
+ *
+ * Shutting the lid is sleep. It folds the robot down on its spring, where the hands can't
+ * move, and draws in both cords, so that no phone can be pulled.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export type Way = "cloud" | "tailscale";
+export const steps = 6;
+
+export interface Session {
+  /** Whether the reader wants the lid to be open. */
+  open: boolean;
+  /** How they call now. */
+  call: Way | "";
+  /** What happened last: a call that is over, or that the lid was opened. */
+  last: Way | "lid" | "";
+  /** Whether this call brings new work. */
+  fresh: boolean;
+  /** Whether they tried to call while the lid was shut. */
+  tried: boolean;
+  done: number;
+}
+
+const RADIANS = Math.PI / 180;
+/** The lower half of the laptop, with a tray for the keys. The lid is as wide and as deep. */
+const deck = { wide: 120, deep: 84, corner: 17, low: 3, top: 23, floor: 14 };
+const hinge = { y: 24.4, z: -42 };
+const lid = { inside: 26.4, deep: 32.6, wall: 3.6, open: 104 };
+/** A dent in the lid's rim on both sides, where the cords come out when it is shut. */
+const notch = { z: 9, half: 13, deep: 10 };
+const keys = { top: 19, wide: 12.8, pitch: 14.6, x: 21.9, z: 11 };
+
+/** The robot turns around a point in its spring, and is measured from there. */
+const pivot: Vector = [0, 33, -22];
+const robot = {
+  neck: 24.5,
+  ear: [25, 16.5] as Point,
+  shoulder: [18, 16.5] as Point,
+  /** From the shoulder to the hand, as it was drawn. */
+  hand: [3.9, -25.5, 33] as Vector,
+  mitten: 5,
+};
+/** What the cords run over and into, and where the phones hang below. */
+const wheel = { x: -79, y: 70, z: 1, radius: 8 };
+const mouth: Vector = [61.5, 60, 0];
+const spout: Vector = [91, 68, 0];
+const cord = 1.15;
+/** From the desk to the top of each phone, as it hangs. */
+const hangs = 44;
+
+/** Turns something around the x-axis: what is up goes to the front. */
+const bow = ([x, y, z]: Vector, angle: number): Vector => {
+  const [c, s] = [Math.cos(angle * RADIANS), Math.sin(angle * RADIANS)];
+  return [x, y * c - z * s, y * s + z * c];
+};
+/** Turns something around the z-axis: what is up goes to the left. */
+const sway = ([x, y, z]: Vector, angle: number): Vector => {
+  const [c, s] = [Math.cos(angle * RADIANS), Math.sin(angle * RADIANS)];
+  return [x * c - y * s, x * s + y * c, z];
+};
+const plus = (a: Vector, b: Vector): Vector => [
+  a[0] + b[0],
+  a[1] + b[1],
+  a[2] + b[2],
+];
+const between = (a: Vector, b: Vector) =>
+  Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/** How far the rim of the lid is cut out there. */
+const dent = (z: number) =>
+  notch.deep * smooth(1.35 * (1 - Math.abs(z - notch.z) / notch.half));
+
+export class RobotMachine extends Machine<Session> {
+  readonly lid = new Glide(lid.open, { fast: 190, quick: 760 });
+  /** How far the robot is folded down: 0 is upright. */
+  fold = 0;
+  /** To the left. */
+  readonly lean = new Swing(0, { stiff: 90, loose: 0.6 });
+  readonly tilt = new Swing(0, { stiff: 110, loose: 0.6 });
+  readonly nod = new Swing(6, { stiff: 110, loose: 0.6 });
+  /** How often it has struck a key for this work: ten times for each step. */
+  typed = 30.5;
+
+  protected greet() {
+    this.begin();
+  }
+  call(way: Way) {
+    this.begin();
+    return way;
+  }
+  pull(way: Way, far?: number) {
+    this.begin();
+    return [way, far];
+  }
+  shut(open: boolean) {
+    this.lid.goal = open ? lid.open : 0;
+    this.begin();
+  }
+
+  protected read(): Session {
+    return {
+      open: this.lid.goal > 0,
+      call: "",
+      last: "",
+      fresh: false,
+      tried: false,
+      done: Math.floor(this.typed / 10),
+    };
+  }
+  protected move(seconds: number) {
+    const moving = this.lid.step(seconds);
+    return moving;
+  }
+
+  // ---- where everything is
+
+  /** Where something on the body of the robot is. */
+  body(at: Vector): Vector {
+    return plus(pivot, bow(sway(at, this.lean.at), this.fold));
+  }
+  ear(side: 1 | -1): Vector {
+    const [out, up] = robot.ear;
+    const head = sway(bow([side * out, up, 0], this.nod.at), this.tilt.at);
+    return this.body(plus([0, robot.neck, 0], head));
+  }
+  /** How far an arm turns until its hand is that high above the keys. */
+  arm(side: 1 | -1, above: number) {
+    const [out, up] = robot.shoulder;
+    const [x, y, z] = robot.hand;
+    const long = Math.hypot(y, z);
+    const drawn = Math.atan2(-y, z);
+    const [lean, fold] = [this.lean.at * RADIANS, this.fold * RADIANS];
+    const [a, b] = [Math.cos(lean) * Math.cos(fold), Math.sin(fold)];
+    const shoulder =
+      pivot[1] +
+      (up * Math.cos(lean) + side * (out + x) * Math.sin(lean)) *
+        Math.cos(fold);
+    const down = shoulder - (keys.top + robot.mitten + above);
+    const angle =
+      Math.asin(clamp(down / (long * Math.hypot(a, b)), -1, 1)) -
+      Math.atan2(b, a);
+    return (angle - drawn) / RADIANS;
+  }
+  /** How far a hand is above the keys while it types. */
+  lift(side: 1 | -1) {
+    const beat = this.typed - (side < 0 ? 0.5 : 1.5);
+    const away = Math.abs((((beat + 1) % 2) + 2) % 2 - 1);
+    return 8 * smooth(away / 0.6) - 1.8 * (1 - smooth(away / 0.4));
+  }
+  /** How far the pegs have turned, in pegs. */
+  get turned() {
+    const whole = Math.floor(this.typed);
+    return (whole + smooth((this.typed - whole - 0.35) / 0.3)) / 10;
+  }
+
+  /** A cord from an ear to the first thing it touches, bent by the lid if that is low. */
+  cord(side: 1 | -1) {
+    const ear = this.ear(side);
+    const to = side < 0 ? this.#over(ear) : mouth;
+    const wall = side * (deck.wide / 2 - lid.wall / 2);
+    const part = (wall - ear[0]) / (to[0] - ear[0]);
+    const y = mix(ear[1], to[1], part) - hinge.y;
+    const z = mix(ear[2], to[2], part) - hinge.z;
+    const [c, s] = [
+      Math.cos(this.lid.at * RADIANS),
+      Math.sin(this.lid.at * RADIANS),
+    ];
+    // Along the rim from the hinge, and above it.
+    const [along, above] = [y * s + z * c, y * c - z * s];
+    const room = (u: number) => dent(u + hinge.z) - cord;
+    const over = above - room(along);
+    if (over <= 0) return { ear, to, bent: undefined };
+    const u = mix(along, notch.z - hinge.z, smooth(over / 20));
+    const v = room(u);
+    const bent: Vector = [wall, hinge.y + u * s + v * c, hinge.z + u * c - v * s]; // prettier-ignore
+    return { ear, to: side < 0 ? this.#over(bent) : mouth, bent };
+  }
+  /** Where a cord from there touches the wheel of the cloud. */
+  #over([x, y]: Vector): Vector {
+    const [dx, dy] = [x - wheel.x, y - wheel.y];
+    const out = wheel.radius + cord;
+    const angle = Math.atan2(dy, dx) + Math.acos(out / Math.hypot(dx, dy));
+    return [
+      wheel.x + out * Math.cos(angle),
+      wheel.y + out * Math.sin(angle),
+      wheel.z,
+    ];
+  }
+  /** How much cord is between an ear and where its phone comes out. */
+  used(side: 1 | -1) {
+    const { ear, to, bent } = this.cord(side);
+    const free = bent ? between(ear, bent) + between(bent, to) : between(ear, to); // prettier-ignore
+    if (side > 0) return free;
+    const around = Math.PI - Math.atan2(to[1] - wheel.y, to[0] - wheel.x);
+    return free + around * (wheel.radius + cord);
+  }
+  /** How high the top of a phone is. Its cord never changes its length. */
+  phone(side: 1 | -1) {
+    return hangs + this.used(side) - rested[side];
+  }
+}
+
+/** How much cord is used while the robot sits upright, looks up and nobody calls. */
+const rested = (() => {
+  const one = new RobotMachine();
+  one.nod.put(0);
+  return { [-1]: one.used(-1), 1: one.used(1) } as Record<1 | -1, number>;
+})();
+
+export const machine = () => new RobotMachine();
+
+// ---- soft parts
+
+/** A rounded rectangle on the way up a soft part. */
+interface Loop {
+  wide: number;
+  deep: number;
+  corner: number;
+  /** Its middle, if that isn't the middle of the part. */
+  at?: Point;
+  high: number;
+  /** Where the part looks there: 0 is to the side, 90 up, and 180 to the inside. */
+  faces: number;
+}
+type Outline = Omit<Loop, "high" | "faces">;
+
+/**
+ * A round edge. Its middle is `inside` the outline and that `high`, and it looks from one
+ * angle to another. With a radius below 0 it is a hollow.
+ */
+const edge = (
+  { wide, deep, corner, at }: Outline,
+  [inside, high]: Point,
+  radius: number,
+  from: number,
+  to: number,
+  count = Math.ceil((Math.abs(to - from) / 90) * (radius > 4 ? 6 : 4)),
+): Loop[] =>
+  Array.from({ length: count + 1 }, (_, i) => {
+    const faces = mix(from, to, i / count);
+    const out = radius * Math.cos(faces * RADIANS) - inside;
+    return {
+      wide: wide + 2 * out,
+      deep: deep + 2 * out,
+      corner: Math.max(0.2, corner + out),
+      at,
+      high: high + radius * Math.sin(faces * RADIANS),
+      faces,
+    };
+  });
+/**
+ * A part with soft edges and hollows, from one rounded rectangle to the next. `split`
+ * makes more of its left and right side, for a rim that `rises` there.
+ */
+function soft(
+  loops: readonly Loop[],
+  {
+    fine = 7,
+    split = 0,
+    rises = () => 0,
+  }: {
+    fine?: number;
+    split?: number;
+    rises?: (loop: Loop, z: number) => number;
+  } = {},
+) {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const corners: number[] = [];
+  let around = 0;
+  for (const loop of loops) {
+    const { wide, deep, corner, at: [x, y] = [0, 0], high, faces } = loop;
+    const [level, up] = [Math.cos(faces * RADIANS), Math.sin(faces * RADIANS)];
+    const points: [number, number, number, number][] = [];
+    for (let quarter = 0; quarter < 4; quarter += 1) {
+      const right = quarter === 0 || quarter === 3;
+      const back = quarter < 2;
+      for (let i = 0; i <= fine; i += 1) {
+        const angle = ((quarter + i / fine) * Math.PI) / 2;
+        const [c, s] = [Math.cos(angle), Math.sin(angle)];
+        points.push([
+          (right ? 1 : -1) * (wide / 2 - corner) + corner * c,
+          (back ? 1 : -1) * (deep / 2 - corner) + corner * s,
+          c,
+          s,
+        ]);
+      }
+      if (quarter % 2 === 0) continue;
+      const side = quarter === 1 ? -1 : 1;
+      for (let i = 1; i < split; i += 1)
+        points.push([
+          (side * wide) / 2,
+          side * mix(-1, 1, i / split) * (deep / 2 - corner),
+          side,
+          0,
+        ]);
+    }
+    around = points.length;
+    for (const [px, py, nx, ny] of points) {
+      const z = -(y + py);
+      const more = rises(loop, z);
+      const slope = (rises(loop, z + 0.05) - more) / 0.05;
+      const facing = [nx * level, up, -ny * level - slope * up] as const;
+      const long = Math.hypot(...facing);
+      positions.push(x + px, high + more, z);
+      normals.push(...facing.map((v) => v / long));
+    }
+  }
+  for (let loop = 1; loop < loops.length; loop += 1)
+    for (let i = 0; i < around; i += 1) {
+      const [low, high] = [(loop - 1) * around, loop * around];
+      const next = (i + 1) % around;
+      corners.push(low + i, low + next, high + next);
+      corners.push(low + i, high + next, high + i);
+    }
+  // Flat faces at both ends.
+  for (const [loop, first] of [
+    [loops[0]!, 0],
+    [loops.at(-1)!, (loops.length - 1) * around],
+  ] as const) {
+    const start = positions.length / 3;
+    const way = first ? 1 : -1;
+    for (let i = 0; i < around; i += 1) {
+      const from = (first + i) * 3;
+      positions.push(...positions.slice(from, from + 3));
+      normals.push(0, way, 0);
+    }
+    for (let i = 1; i + 1 < around; i += 1)
+      corners.push(
+        start,
+        start + i + (way > 0 ? 0 : 1),
+        start + i + (way > 0 ? 1 : 0),
+      );
+    void loop;
+  }
+  return { positions, normals, corners };
+}
+
+export const scene: ModelScene<RobotMachine> = {
+  label:
+    "A toy laptop with an orange robot in it, which types. Six pegs in the lid turn orange, one for each step that is done. A cord runs from each ear of the robot to a phone: one over a cloud, for ChatGPT Desktop, and one through a pipe, for Rex. When the lid shuts, it folds the robot down.",
+  says({ done }) {
+    return `Nobody is calling. The robot goes on working: ${done} of ${steps} steps are done.`;
+  },
+  size: [644, 430],
+  view: { turn: 14, lean: 22, at: [-3, 58, -10], across: 228 },
+  names: [
+    { text: "ChatGPT Desktop", at: [-78, 88, 0] },
+    { text: "Rex", at: [92, 90, 0] },
+  ],
+  build(bench) {
+    const { add, joint, print } = bench;
+    const { wide, deep, corner, low, top, floor } = deck;
+    const outline = { wide, deep, corner };
+
+    // ---- the lower half: a tray with keys, on four feet
+    const rim = 7;
+    add(
+      soft([
+        ...edge(outline, [3.4, low + 3.4], 3.4, -90, 0),
+        ...edge(outline, [2.6, top - 2.6], 2.6, 0, 90),
+        ...edge(outline, [rim - 1.4, top - 1.4], 1.4, 90, 180),
+        ...edge(outline, [rim + 2.4, floor + 2.4], -2.4, 180, 90),
+      ]),
+      "board",
+    );
+    for (const x of [-1, 1])
+      for (const z of [-1, 1])
+        add(bench.rod(5, low + 1), "board", { at: [x * 44, 0, z * 27] });
+    const key = bench.block(keys.wide, 5, keys.wide, { corner: 2.6, round: 1.2 }); // prettier-ignore
+    for (let row = -1; row <= 1; row += 1)
+      for (let column = 0; column < 6; column += 1) {
+        const x = (column - 2.5) * keys.pitch;
+        const z = keys.z + row * keys.pitch;
+        const hit = !row && Math.abs(Math.abs(x) - keys.x) < 1;
+        const on = hit ? (x < 0 ? "keyL" : "keyR") : undefined;
+        if (on) joint(on, { at: [x, floor, z] });
+        add(key, "record", { at: [x, keys.top - 5, z], on });
+      }
+    print("your project", 8.2, { at: [0, (low + top) / 2 + 0.6, deep / 2], up: "z" }); // prettier-ignore
+
+    // ---- the lid, drawn shut
+    joint("lid", { at: [0, hinge.y, hinge.z], axis: "-x" });
+    const roof = hinge.y + lid.deep;
+    const ceiling = hinge.y + lid.inside;
+    const { wall } = lid;
+    add(
+      soft(
+        [
+          ...edge(outline, [wall + 6, ceiling - 6], -6, -90, -180),
+          ...edge(outline, [wall / 2, hinge.y + wall / 2], wall / 2, -180, 0),
+          ...edge(outline, [10, roof - 10], 10, 0, 90),
+        ],
+        {
+          split: 14,
+          rises: ({ high }, z) => (high < hinge.y + 3 ? dent(z) : 0),
+        },
+      ),
+      "board",
+      { on: "lid" },
+    );
+    add(
+      soft([
+        ...edge({ wide: 30, deep: 9, corner: 4 }, [1.8, 1.8], 1.8, -90, 0),
+        ...edge({ wide: 30, deep: 9, corner: 4 }, [2.2, 3.4], 2.2, 0, 90),
+      ]),
+      "machine",
+      { at: [0, hinge.y + 9, deep / 2 - 0.4], up: "z", on: "lid" },
+    );
+    print("asleep", 17, { at: [0, roof, 1], on: "lid" });
+    const peg = { radius: 5, z: 24.5, deep: 0.8 };
+    for (let i = 0; i < steps; i += 1) {
+      const at: Vector = [(i - 2.5) * 15.6, ceiling + peg.deep, peg.z];
+      add(bench.ball(peg.radius - 0.2), "well", { at, on: "lid" });
+      joint(`peg${i}`, { at, axis: "z", on: "lid" });
+      const half: Point[] = Array.from({ length: 9 }, (_, k) => {
+        const angle = (k / 8) * (Math.PI / 2);
+        return [peg.radius * Math.cos(angle), peg.radius * Math.sin(angle)];
+      });
+      add(bench.turned(half), "follow", { at, on: `peg${i}` });
+    }
+
+    // ---- the robot
+    const [, py, pz] = pivot;
+    joint("spring");
+    joint("fold", { at: pivot, axis: "x" });
+    joint("lean", { at: pivot, axis: "z", on: "fold" });
+    const spring = bench.coil(9, 17, 3.4, 1.4);
+    const taller = 100 / 17;
+    add(
+      {
+        corners: spring.corners,
+        positions: spring.positions.map((v, i) => (i % 3 === 1 ? v * taller : v)), // prettier-ignore
+        normals: spring.normals.flatMap((_, i, all) => {
+          if (i % 3) return [];
+          const [x, y, z] = [all[i]!, all[i + 1]! / taller, all[i + 2]!];
+          const long = Math.hypot(x, y, z) || 1;
+          return [x / long, y / long, z / long];
+        }),
+      },
+      "pin",
+      { on: "spring" },
+    );
+    const trunk = { wide: 33, deep: 25, corner: 8 };
+    add(
+      soft([
+        ...edge(trunk, [5, 5], 5, -90, 0),
+        ...edge(trunk, [5, 15], 5, 0, 90),
+      ]),
+      "follow",
+      { at: [0, py + 9.5, pz - 10], up: "z", on: "lean" },
+    );
+    add(bench.rod(6.5, 8), "follow", { at: [0, py + 19, pz], on: "lean" });
+
+    joint("tilt", { at: [0, py + robot.neck, pz], axis: "z", on: "lean" });
+    joint("head", { at: [0, py + robot.neck, pz], axis: "x", on: "tilt" });
+    const [out, up] = robot.ear;
+    const face = { wide: 29, deep: 15.6, corner: 7, at: [0, -1.4] as Point };
+    const skull = { wide: 42, deep: 31, corner: 11.5 };
+    const thick = 27;
+    const eyes = py + robot.neck + up;
+    add(
+      soft([
+        ...edge(skull, [6, 6], 6, -90, 0),
+        ...edge(skull, [4.6, thick - 4.6], 4.6, 0, 90),
+        ...edge(face, [-0.7, thick - 0.7], 0.7, 90, 180),
+        { ...face, high: thick - 1.8, faces: 180 },
+      ]),
+      "follow",
+      { at: [0, eyes, pz - thick / 2], up: "z", on: "head" },
+    );
+    const plate = bench.rect(face.wide + 0.4, face.deep + 0.4, face.corner);
+    const front = pz + thick / 2 - 1.8;
+    add(bench.flat(plate), "record", { at: [0, eyes - 1.4, front], up: "z", on: "head" }); // prettier-ignore
+    const eye: Point[] = [
+      [2.9, 0],
+      [2.9, 0.5],
+      [2.2, 1.4],
+      [1.1, 1.9],
+      [0, 2],
+    ];
+    for (const side of [-1, 1] as const) {
+      add(bench.turned(eye), "machine", { at: [side * 8.4, eyes - 2, front], up: "z", on: "head" }); // prettier-ignore
+      const ear = bench.turned(
+        [
+          [5.4, 0],
+          [5.4, 3],
+          [2.2, 4.2],
+          [0, 4.2],
+        ],
+        { round: 1 },
+      );
+      add(ear, "record", { at: [side * (out - 4.2), eyes, pz], up: side < 0 ? "-x" : "x", on: "head" }); // prettier-ignore
+
+      const name = side < 0 ? "armL" : "armR";
+      const [sx, sy] = robot.shoulder;
+      const from = plus(pivot, [side * sx, sy, 0]);
+      const [hx, hy, hz] = robot.hand;
+      joint(name, { at: from, axis: "x", on: "lean" });
+      const to = plus(from, [side * hx, hy, hz]);
+      const elbow = plus(from, [side * 11.5, -12, 11]);
+      const arm = new Path([from, elbow, to], 12).points;
+      add(bench.tube(arm, 3.5), "follow", { on: name });
+      add(bench.ball(robot.mitten), "follow", { at: to, on: name });
+      add(bench.ball(4.6), "follow", { at: from, on: name });
+    }
+
+    // ---- the cloud, with its wheel, on a post
+    const lug = bench.rod(9.6, 14, 2);
+    add(lug, "board", { at: [-68, low, -4] });
+    add(bench.rod(2.4, 62, 1), "pin", { at: [-68, low + 6, -5.5] });
+    const lobes = [
+      [-12.5, -4, 8.4],
+      [-2.6, 2.6, 12.2],
+      [10.4, -1.8, 10.4],
+    ] as const;
+    const cloud = Array.from({ length: 132 }, (_, i): Point => {
+      const angle = (i / 132) * 2 * Math.PI;
+      const [c, s] = [Math.cos(angle), Math.sin(angle)];
+      const far = Math.max(
+        ...lobes.map(([x, y, r]) => {
+          const m = x * c + (y + 3) * s;
+          const q = m * m - (x * x + (y + 3) ** 2 - r * r);
+          return q < 0 ? 0 : m + Math.sqrt(q);
+        }),
+      );
+      return [far * c, Math.max(-12.2, far * s - 3)];
+    });
+    add(bench.slab(cloud, 7, { round: 2.4 }), "record", { at: [wheel.x - 3, wheel.y + 1, -9], up: "z" }); // prettier-ignore
+    const groove: Point[] = [
+      [wheel.radius + 1.4, 0],
+      [wheel.radius + 1.4, 1],
+      [wheel.radius, 2.2],
+      [wheel.radius, 3.8],
+      [wheel.radius + 1.4, 5],
+      [wheel.radius + 1.4, 6],
+    ];
+    add(bench.turned(groove, { round: 0.4 }), "pin", { at: [wheel.x, wheel.y, -2], up: "z" }); // prettier-ignore
+
+    // ---- the pipe
+    add(lug, "board", { at: [69, low, 0] });
+    const pipe: Vector[] = [
+      [69, low + 6, 0],
+      [69, spout[1] + 13, 0],
+      [spout[0], spout[1] + 13, 0],
+      [spout[0], spout[1] + 1, 0],
+    ];
+    add(bench.tube(new Path(pipe, 11).points, 5.6), "pin");
+    add(bench.ring(7.8, 3.8, 5, 1.2), "pin", { at: spout });
+    add(bench.ring(7, 3.4, 8, 1.2), "pin", { at: [mouth[0] + 8, mouth[1], 0], up: "-x" }); // prettier-ignore
+
+    // ---- the phones and their cords
+    const shell = { wide: 17, deep: 31, corner: 4 };
+    for (const side of [-1, 1] as const) {
+      const name = side < 0 ? "phoneA" : "phoneB";
+      const x = side < 0 ? wheel.x - wheel.radius - cord : spout[0];
+      const z = side < 0 ? wheel.z : spout[2];
+      joint(name, { at: [x, hangs, z], axis: "-y" });
+      add(
+        soft([
+          ...edge(shell, [1.6, 1.6], 1.6, -90, 0),
+          ...edge(shell, [1.6, 3.4], 1.6, 0, 90),
+        ]),
+        "machine",
+        { at: [x, hangs - 15.5, z - 2.5], up: "z", on: name },
+      );
+      add(bench.flat(bench.rect(13.4, 24.6, 2.2)), "record", { at: [x, hangs - 15.5, z + 2.5], up: "z", on: name }); // prettier-ignore
+      add(bench.rod(1.8, 3, 0.6), "machine", { at: [x, hangs - 1, z], on: name }); // prettier-ignore
+      for (const part of ["inner", "outer", "drop"]) {
+        joint(`${part}${side}`);
+        add(bench.rod(cord, 100, 0.4), "pin", { on: `${part}${side}` });
+      }
+    }
+  },
+  press: {
+    phoneA: (one) => one.call("cloud"),
+    phoneB: (one) => one.call("tailscale"),
+    lid: (one) => one.shut(!one.lid.goal),
+  },
+  set(rig, one) {
+    return () => {
+      rig.turn("lid", one.lid.at);
+      rig.turn("fold", one.fold);
+      rig.turn("lean", one.lean.at);
+      rig.turn("tilt", one.tilt.at);
+      rig.turn("head", one.nod.at);
+      rig.span("spring", [0, deck.floor, pivot[2]], one.body([0, -3.5, 0]));
+      for (const side of [-1, 1] as const) {
+        const [arm, key] = side < 0 ? ["armL", "keyL"] : ["armR", "keyR"];
+        const lift = one.lift(side);
+        rig.turn(arm!, one.arm(side, lift));
+        rig.slide(key!, Math.min(0, lift));
+        const { ear, to, bent } = one.cord(side);
+        rig.show(`inner${side}`, !!bent);
+        if (bent) rig.span(`inner${side}`, ear, bent);
+        rig.span(`outer${side}`, bent ?? ear, to);
+        const top = one.phone(side);
+        rig.slide(side < 0 ? "phoneA" : "phoneB", hangs - top);
+        const [x, y, z] =
+          side < 0
+            ? [wheel.x - wheel.radius - cord, wheel.y, wheel.z]
+            : [spout[0], spout[1] + 3, spout[2]];
+        rig.span(`drop${side}`, [x, top + 1, z], [x, y, z]);
+      }
+      for (let i = 0; i < steps; i += 1) {
+        const part = clamp(one.turned - i);
+        rig.show(`peg${i}`, part > 0);
+        rig.turn(`peg${i}`, 180 * part);
+      }
+    };
+  },
+};

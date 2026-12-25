@@ -2,15 +2,16 @@
 title: Talking To My Computer
 date: May 30, 2026
 description: Using voice input to work with software
+idea: One key turns my voice into text.
 tags: [Tools, Workflow]
 ---
 
-I recently started using voice transcription as as input to computers rather than typing. I use [Handy](https://handy.computer/) + [Whisper](https://openai.com/index/whisper/) + `Right Option` keybind. It's free and open source. It runs locally on my computers. It's great!
+import { Voice } from "./talking-to-my-computer";
 
-<figure>
-  <img
-    src="/talking-to-my-computer/right-option-key-highlight.png"
-    alt="MacBook keyboard with the right Option key outlined in red"
-  />
-  <figcaption>The right Option key is my voice input trigger.</figcaption>
-</figure>
+I recently started using voice transcription as input to computers rather than typing. I use [Handy](https://handy.computer/) + [Whisper](https://openai.com/index/whisper/) + the `Right Option` key.
+
+The key starts a recording. When the recording stops, Whisper turns it into text, and Handy puts the text where the cursor is:
+
+<Voice />
+
+It's free and open source. It runs locally on my computers. It's great!

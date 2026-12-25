@@ -1,0 +1,570 @@
+import {
+  Glide,
+  Machine,
+  mix,
+  Path,
+  Player,
+  smooth,
+  Swing,
+  toward,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * Six pegs on a curved base, and behind them a jeweler's ring stick. The pegs are the
+ * rows of a table, in the order of their ID. Each is a person, as thick as their finger.
+ * The stick is an index: the same sizes in order, each with its ID.
+ *
+ * There is one rule: a ring falls until something is as wide as it is. On most pegs it
+ * stays on top or drops to the foot, so without the stick every peg has to be tried.
+ * The stick gets wider toward its foot, so there a ring stops at its own size.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const table = { 1: 7, 2: 5, 3: 10, 4: 8, 5: 6, 6: 9 } as const;
+export type ID = keyof typeof table;
+export const ids = [1, 2, 3, 4, 5, 6] as const;
+export const index = [...ids].sort((a, b) => table[a] - table[b]);
+/** The sizes to look for, one after the other. None of them is also an ID. */
+export const asked = [8, 7, 9] as const;
+const sizeOf = (turn: number) => asked[turn % asked.length]!;
+
+/** From the middle of a ring to its inside. The sizes differ more than in life. */
+export const wide = (size: number) => 6.7 + (size - 5) * 0.96;
+/** Half as thick as its round wire. Every ring has the same shape, only larger or smaller. */
+const wire = (size: number) => wide(size) * 0.34;
+
+/** The pegs stand along a part of a circle, with the stick in the middle. */
+const base = {
+  radius: 115,
+  half: 18.5,
+  high: 12.6,
+  front: 48,
+  apart: 16,
+  aside: -10,
+} as const;
+const peg = { high: 26, slope: 1 / 30 } as const;
+const stick = {
+  x: -8,
+  z: -34,
+  high: 80,
+  foot: 22.5,
+  step: 5.5,
+  low: 18,
+} as const;
+/** From one line on the stick to the next, which is one size smaller. */
+const line = 10.4;
+/** How wide the stick is at some height. */
+const cone = (y: number) => wide(10 - (y - stick.low) / line);
+
+/** What is turned on a lathe, from its foot to its top, as `[radius, height]`. */
+type Side = readonly Point[];
+const rounded = (side: Side, by: number): Side =>
+  new Path(
+    side.map(([r, y]): Vector => [r, y, 0]),
+    by,
+  ).points.map(([r, y]): Point => [r, y]);
+const pegSide = (id: ID): Side => {
+  const [low, high] = [base.high, base.high + peg.high];
+  const at = (y: number) =>
+    wide(table[id]) - (y - (low + high) / 2) * peg.slope;
+  return rounded(
+    [
+      [at(low), low],
+      [at(high), high],
+      [0, high],
+    ],
+    2.6,
+  );
+};
+const stickSide: Side = rounded(
+  [
+    [cone(stick.step) + 5, stick.step - 0.4],
+    [cone(stick.step), stick.step - 0.4],
+    [cone(stick.high), stick.high],
+    [0, stick.high],
+  ],
+  4,
+);
+
+/** How high the middle of a ring is when it can't fall any further. */
+export function rests(size: number, side: Side) {
+  const thick = wire(size);
+  const middle = wide(size) + thick;
+  let high = 0;
+  side.slice(1).forEach(([r, y], i) => {
+    const [fromR, fromY] = side[i]!;
+    const steps = Math.ceil(Math.hypot(r - fromR, y - fromY) / 0.2);
+    for (let k = 0; k <= steps; k += 1) {
+      const off = mix(fromR, r, k / steps) - middle;
+      if (Math.abs(off) < thick)
+        high = Math.max(
+          high,
+          mix(fromY, y, k / steps) + Math.sqrt(thick ** 2 - off ** 2),
+        );
+    }
+  });
+  return high;
+}
+/** Where the line for a size is on the stick: where a ring of that size stops. */
+export const lineOf = (size: number) => rests(size, stickSide);
+
+/** Something to put a ring over. */
+export interface Spot {
+  x: number;
+  z: number;
+  side: Side;
+  /** Over this height, a ring is free to go anywhere. */
+  clear: number;
+}
+const DEGREE = Math.PI / 180;
+/** How far around the circle a row is, from the middle. */
+const around = (id: ID) => (id - 3.5) * base.apart + base.aside;
+const onCircle = (radius: number, angle: number): [number, number] => [
+  radius * Math.sin(angle * DEGREE),
+  base.front - base.radius + radius * Math.cos(angle * DEGREE),
+];
+export const pegs = Object.fromEntries(
+  ids.map((id): [ID, Spot] => {
+    const [x, z] = onCircle(base.radius, around(id));
+    // A ring that is wider than the peg drops to the base.
+    const side: Side = [[base.half, base.high], ...pegSide(id)];
+    return [id, { x, z, side, clear: base.high + peg.high + 3.8 }];
+  }),
+) as Record<ID, Spot>;
+export const stickSpot: Spot = {
+  x: stick.x,
+  z: stick.z,
+  side: stickSide,
+  clear: stick.high + 3.8,
+};
+/** How far something is from the stick, as seen from above. */
+const fromStick = ([x, , z]: Vector) => Math.hypot(x - stick.x, z - stick.z);
+
+/** How a hand carries a ring: how fast, how soon, and how fast it lets go. */
+const hand = { fast: 340, quick: 2700, slow: 130 } as const;
+const falls = { quick: 3000, fast: 330 } as const;
+/** How far a ring goes up over things on its way, to turn around a corner. */
+const bend = 4;
+/** This far from the stick, the handle is past it too. */
+const past = 60;
+
+/**
+ * A ring on a handle. A hand carries it up, over and down, and the rest is falling. It
+ * can be set to another size, and a tag on its handle turns to show that.
+ */
+export class Ring {
+  at: Vector;
+  /** Which of the sizes in `asked` it should have. */
+  turn = 0;
+  /** Which it has. Halfway between two of them, it is being set. */
+  readonly dial = new Glide(0, { fast: 4.5 });
+  /** Its handle nods when it lands. */
+  readonly nod = new Swing(0, { stiff: 900, loose: 0.72 });
+  /** It lies on what it was put over. */
+  down = true;
+  /** Where it goes, and what it is around now, if it is around anything. */
+  #to: Spot;
+  #on?: Spot;
+  #path?: Path;
+  #far = 0;
+  #speed = 0;
+
+  constructor(spot: Spot) {
+    this.#to = this.#on = spot;
+    this.at = [spot.x, rests(this.size, spot.side), spot.z];
+  }
+  get size() {
+    const from = Math.floor(this.dial.at);
+    return mix(sizeOf(from), sizeOf(from + 1), this.dial.at - from);
+  }
+  /** Whether it is out of the way of the stick, with its handle. */
+  get away() {
+    return fromStick(this.at) > past;
+  }
+
+  carry(to: Spot) {
+    const [x, , z] = this.at;
+    const high = stickSpot.clear + bend;
+    const way: Vector[] = [this.at];
+    // Around something, it can only go up.
+    if (this.#on) way.push([x, this.#on.clear + bend, z]);
+    if (this.away === (to === stickSpot)) {
+      // Near the stick, it stays high until its handle is past it.
+      const far = this.away ? this.at : ([to.x, 0, to.z] as const);
+      const part = past / fromStick(far);
+      way.push([mix(stick.x, far[0], part), high, mix(stick.z, far[2], part)]);
+    } else if (to === stickSpot && !this.#on) way.push([x, high, z]);
+    if (this.#on !== to) way.push([to.x, to.clear + bend, to.z]);
+    way.push([to.x, to.clear, to.z]);
+    this.#path = new Path(way, bend);
+    this.#to = to;
+    this.#far = this.#speed = 0;
+    this.down = false;
+  }
+
+  step(seconds: number): boolean {
+    // It doesn't get wider or narrower while it is around something.
+    if (!this.#on) this.dial.goal = this.turn;
+    let moving = this.dial.step(seconds);
+    moving = this.nod.step(seconds) || moving;
+    const path = this.#path;
+    if (path) {
+      const left = path.long - this.#far;
+      const most = Math.sqrt(hand.slow ** 2 + 2 * hand.quick * left);
+      this.#speed = toward(
+        this.#speed,
+        Math.min(hand.fast, most),
+        hand.quick * 1.5 * seconds,
+      );
+      this.#far += this.#speed * seconds;
+      this.at = path.at(this.#far);
+      if (this.#on && this.at[1] >= this.#on.clear) this.#on = undefined;
+      if (this.#far >= path.long) this.#path = undefined;
+      return true;
+    }
+    if (this.down) return moving;
+    if (this.dial.at !== this.turn) {
+      // The hand waits until the ring has its size.
+      this.#speed = 0;
+      return true;
+    }
+    this.#on = this.#to;
+    this.#speed = Math.min(falls.fast, this.#speed + falls.quick * seconds);
+    const [x, y, z] = this.at;
+    const floor = rests(this.size, this.#to.side);
+    const next = y - this.#speed * seconds;
+    this.at = [x, Math.max(floor, next), z];
+    if (next <= floor) {
+      this.down = true;
+      this.nod.speed = -this.#speed * 0.3;
+    }
+    return true;
+  }
+}
+
+export interface Search {
+  /** The ring size that the query asks for, and the one after that. */
+  size: number;
+  next: number;
+  /** Whether there is an index on size. */
+  index: boolean;
+  /** Who wears it, or 0 before that is known. */
+  id: ID | 0;
+  /** How many rows were read. */
+  rows: number;
+  searching: boolean;
+}
+
+export class IndexMachine extends Machine<Search> {
+  // The page opens when the index has just been read.
+  readonly ring = new Ring(stickSpot);
+  index = true;
+  /** How far the stick is taken away: 1 is gone. */
+  readonly out = new Glide(0, { fast: 2.6 });
+  id: ID | 0 = this.#entry();
+  rows = 0;
+  readonly #player = new Player();
+
+  protected greet() {
+    this.#player.play(this.#lookUp(0.5));
+    this.begin();
+  }
+  /** Looks up the ID that the index has given. After that, it looks for the next size. */
+  find() {
+    if (this.id && !this.rows && this.ring.down)
+      this.#player.play(this.#lookUp());
+    else {
+      this.ring.turn += 1;
+      this.#search();
+    }
+    this.begin();
+  }
+  /** Adds the index, or takes it away. Then it looks for the same size again. */
+  keep(index: boolean) {
+    this.index = index;
+    this.#search();
+    this.begin();
+  }
+
+  #search() {
+    this.id = this.rows = 0;
+    this.#player.play(this.index ? this.#useIndex() : this.#readAll());
+  }
+  *#useIndex(): Script {
+    this.out.goal = 0;
+    yield () => this.out.still;
+    this.ring.carry(stickSpot);
+    yield () => this.ring.down;
+    this.id = this.#entry();
+    yield* this.#lookUp(0.6);
+  }
+  /** The table is in the order of ID, so an ID is enough to find its row. */
+  *#lookUp(pause = 0): Script {
+    yield pause;
+    this.ring.carry(pegs[this.id as ID]);
+    yield () => this.ring.down;
+    this.rows = 1;
+  }
+  *#readAll(): Script {
+    // The stick goes first, if the ring lies on a peg.
+    if (this.ring.down && this.ring.away) {
+      this.out.goal = 1;
+      yield () => this.out.still;
+    }
+    for (const id of ids) {
+      this.ring.carry(pegs[id]);
+      yield () => this.ring.down;
+      this.rows += 1;
+      const fits = this.#fits();
+      if (fits) this.id = id;
+      // Another row could have the same size, so it goes on.
+      yield fits ? 0.45 : 0.12;
+    }
+    if (this.#fits()) return;
+    this.ring.carry(pegs[this.id as ID]);
+    yield () => this.ring.down;
+  }
+
+  /** The ID on the stick, at the line where the ring has stopped. */
+  #entry(): ID | 0 {
+    const [, y] = this.ring.at;
+    return index.find((id) => Math.abs(lineOf(table[id]) - y) < 1) ?? 0;
+  }
+  /** Whether the ring has stopped on the side of a peg: not on top, nor at the foot. */
+  #fits() {
+    const y = this.ring.at[1] - base.high;
+    return y > 5 && y < peg.high - 5;
+  }
+
+  protected read(): Search {
+    const { turn } = this.ring;
+    return {
+      size: sizeOf(turn),
+      next: sizeOf(turn + 1),
+      index: this.index,
+      id: this.id,
+      rows: this.rows,
+      searching: this.#player.busy,
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    if (!this.index && this.ring.away) this.out.goal = 1;
+    moving = this.out.step(seconds) || moving;
+    return this.ring.step(seconds) || moving;
+  }
+}
+
+export const machine = () => new IndexMachine();
+
+const view = {
+  turn: -14,
+  lean: 28.5,
+  at: [-18, 45, 0],
+  across: 222,
+} as const;
+/** The way to the reader, on the desk and in the air. The numbers face there. */
+const front: Vector = [
+  Math.sin(view.turn * DEGREE),
+  0,
+  Math.cos(view.turn * DEGREE),
+];
+const [level, rise] = [
+  Math.cos(view.lean * DEGREE),
+  Math.sin(view.lean * DEGREE),
+];
+const eye: Vector = [front[0] * level, rise, front[2] * level];
+/** What is to the right and up for the reader. */
+const right: Vector = [front[2], 0, -front[0]];
+const up: Vector = [-front[0] * rise, level, -front[2] * rise];
+const from = (at: Vector, way: Vector, by: number): Vector => [
+  at[0] + way[0] * by,
+  at[1] + way[1] * by,
+  at[2] + way[2] * by,
+];
+/**
+ * Where the handle points: to the right while the ring is on the stick, and between
+ * two pegs, away from the reader, while it is on one of them. On the right side of the
+ * circle, that is further around.
+ */
+const points = (at: Vector) => {
+  const side = Math.atan2(at[0], at[2] - base.front + base.radius) / DEGREE;
+  return (55 + Math.max(0, side)) * smooth(fromStick(at) / 72);
+};
+/** Where the handle of the first ring starts and ends, from the middle of the ring. */
+const start: Vector = [wide(asked[0]) + wire(asked[0]), 0, 0];
+const end: Vector = [39, 6, 0];
+/** How steep the handle looks to the reader, when it is turned like that. */
+const steep = (turn: number) => {
+  const [x, y] = [end[0] - start[0], end[1]];
+  const way = [x * Math.cos(turn * DEGREE), y, -x * Math.sin(turn * DEGREE)];
+  const [over, high] = [right, up].map((to) =>
+    way.reduce((sum, v, i) => sum + v * to[i]!, 0),
+  );
+  return Math.atan2(high!, over!) / DEGREE;
+};
+
+export const scene: ModelScene<IndexMachine> = {
+  label:
+    "Six white pegs stand in a row, with the IDs 1 to 6 in front of them. Each peg is one person's row in the table, as thick as their finger. Behind them is the index, a tall stick that gets wider toward its foot, with a line for each size, in order, and the ID that belongs to it. An orange ring, with its size on its handle, falls until something is as wide as it is.",
+  says({ size, index, id, rows }) {
+    if (index) {
+      if (rows)
+        return `ID ${id} wears size ${size}. MySQL read 1 row and skipped 5.`;
+      if (id)
+        return `The index is sorted by size. At size ${size} it says ID ${id}.`;
+      return `Looking for size ${size} in the index, which is sorted by size.`;
+    }
+    if (rows === ids.length)
+      return `ID ${id} wears size ${size}. Without the index, MySQL read all 6 rows.`;
+    if (id)
+      return `ID ${id} wears size ${size}, but others may too, so MySQL keeps reading.`;
+    return "Without the index, MySQL has to read every row to see its size.";
+  },
+  size: [644, 440],
+  view,
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+
+    // ---- the table: a curved base with its rows
+    const first = around(1) - 12.6;
+    const last = around(6) + 1;
+    const { radius, half, high } = base;
+    const plan = (r: number, angle: number): Point => {
+      const [x, z] = onCircle(r, angle);
+      return [x, -z];
+    };
+    const middle = plan(0, 0);
+    add(
+      bench.slab(
+        [
+          ...bench.arc(radius + half, first - 90, last - 90, middle),
+          ...bench.arc(half, last - 90, last + 90, plan(radius, last)),
+          ...bench.arc(radius - half, last - 90, first - 90, middle),
+          ...bench.arc(half, first + 90, first + 270, plan(radius, first)),
+        ],
+        high,
+        { round: 2 },
+      ),
+      "board",
+    );
+    /** Prints on the front of the base, which is part of a circle too. */
+    const mark = (text: string, size: number, angle: number) => {
+      const [x, z] = onCircle(radius + half, angle);
+      print(text, size, {
+        at: [x, high / 2 + 0.3, z],
+        up: [Math.sin(angle * DEGREE), 0, Math.cos(angle * DEGREE)],
+        bend: radius + half,
+      });
+    };
+    mark("table", 5.8, first + 5.4);
+    for (const id of ids) {
+      const { x, z } = pegs[id];
+      const side = pegSide(id).map(([r, y]): Point => [r, y - high]);
+      add(bench.turned(side), "record", { at: [x, high, z] });
+      // Straight below its peg, as the reader sees it.
+      const aside = Math.sin((around(id) - view.turn) * DEGREE);
+      const below = Math.asin((aside * radius) / (radius + half)) / DEGREE;
+      mark(`${id}`, 8, view.turn + below);
+    }
+
+    // ---- the index: a stick with a line for each size
+    const place = [stick.x, 0, stick.z] as const;
+    joint("stick", { at: place });
+    add(bench.rod(stick.foot, stick.step, 1.8), "board", {
+      at: place,
+      on: "stick",
+    });
+    add(bench.turned(stickSide), "record", { at: place, on: "stick" });
+    const onStick = (r: number, y: number): Vector => [
+      stick.x + r * front[0],
+      y,
+      stick.z + r * front[2],
+    ];
+    /** Prints on the stick, which is wider at the bottom than at the top. */
+    const write = (text: string, size: number, y: number) =>
+      print(text, size, {
+        at: onStick(cone(y), y),
+        up: [front[0], (wide(1) - wide(0)) / line, front[2]],
+        bend: cone(y),
+        on: "stick",
+      });
+    for (const id of index) {
+      const y = lineOf(table[id]);
+      const r = cone(y);
+      add(bench.ring(r + 0.15, r - 1, 0.7, 0), "machine", {
+        at: [stick.x, y - 0.35, stick.z],
+        on: "stick",
+      });
+      write(`${id}`, 6.2, y + 6);
+    }
+    write("index", 5.6, 11.4);
+
+    // ---- the ring on its handle, and the tag that shows its size
+    joint("hand");
+    joint("wand", { axis: "z", on: "hand" });
+    joint("ring", { on: "wand" });
+    const [inside, thick] = [wide(asked[0]), wire(asked[0])];
+    add(bench.ring(inside + 2 * thick, inside, 2 * thick, thick), "follow", {
+      at: [0, -thick, 0],
+      on: "ring",
+    });
+    const long = Math.hypot(end[0] - start[0], end[1]);
+    add(bench.rod(1.5, long, 1.4), "machine", {
+      at: start,
+      up: [end[0] - start[0], end[1], 0],
+      on: "ring",
+    });
+    joint("tag", { at: end, on: "wand" });
+    joint("arm", { at: end, axis: eye, on: "tag" });
+    const tag = from(end, right, 7.1);
+    joint("dial", { at: tag, axis: right, on: "arm" });
+    add(bench.rod(7, 4, 1.2), "machine", {
+      at: from(tag, eye, -2),
+      up: eye,
+      on: "dial",
+    });
+    for (const size of asked) {
+      joint(`size${size}`, { at: tag, axis: eye, on: "dial" });
+      print(`${size}`, 7.2, {
+        at: from(tag, eye, 2),
+        up: eye,
+        paint: "record",
+        on: `size${size}`,
+      });
+    }
+  },
+  press: {
+    wand: (one) => one.find(),
+    stick: (one) => one.keep(!one.index),
+  },
+  set(rig, one) {
+    return () => {
+      const { at, size, dial, nod } = one.ring;
+      const turn = points(at);
+      rig.place("hand", at);
+      rig.turn("hand", turn);
+      rig.turn("wand", nod.at);
+      const large = wide(size) / wide(asked[0]);
+      rig.size("ring", large);
+      // The tag always faces the reader, in line with the handle.
+      rig.place("tag", [end[0] * large, end[1] * large, 0]);
+      rig.turn("tag", -turn);
+      rig.turn("arm", steep(turn));
+      // Its number stays upright, and changes when the tag is on its edge.
+      const shown = Math.round(dial.at);
+      rig.turn("dial", (dial.at - shown) * 180);
+      for (const size of asked) {
+        rig.turn(`size${size}`, -steep(turn));
+        rig.show(`size${size}`, size === sizeOf(shown));
+      }
+      rig.slide("stick", 0);
+      rig.takeOut("stick", one.out.at);
+    };
+  },
+};

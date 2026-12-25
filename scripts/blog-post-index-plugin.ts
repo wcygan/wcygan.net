@@ -57,6 +57,9 @@ export function readBlogPosts(
         typeof frontmatter.description === "string"
           ? frontmatter.description
           : "",
+      ...(typeof frontmatter.idea === "string"
+        ? { idea: frontmatter.idea }
+        : {}),
       ...(typeof frontmatter.image === "string"
         ? { image: frontmatter.image }
         : {}),

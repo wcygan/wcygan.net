@@ -1,0 +1,477 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  Path,
+  Player,
+  smooth,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A rail with ten coats that runs on into a wardrobe. A coat is a page of the
+ * database: orange with recent rows, and white with old ones. The rail outside is
+ * memory, with room for six. The wardrobe is the disk.
+ *
+ * Whatever is read is hung on the outer end, and the shoulders of the coats touch, so
+ * it pushes the others along until a gap takes up the push. If the coat came from
+ * outside, its own gap does, and nothing leaves. If it came out of the wardrobe, the
+ * gap is in there, so the sixth coat has to go in. It is the one unused for longest.
+ *
+ * So the coats in use stay outside by themselves, however large the wardrobe is.
+ */
+export interface Read {
+  /** Where the page was that was asked for last, and whether it is there yet. */
+  from: "memory" | "disk";
+  there: boolean;
+  /** Whether the one before it was in memory as well. */
+  again: boolean;
+  /** For a page from disk: its rows, and those of the page that left memory for it. */
+  rows?: Rows;
+  gone?: Rows;
+}
+type Rows = "recent" | "old";
+
+/** The coats as the page opens, from the outer end of the rail. */
+const order = "old recent recent old recent old old old old old".split(
+  " ",
+) as Rows[];
+
+/** In millimeters. The side of the wardrobe is at 0, and memory is to the left of it. */
+const room = 6;
+const pitch = 11.6;
+const place = (i: number) => (i - room + 0.5) * pitch;
+const rail = 76;
+/** How far a hand lifts a coat off the rail, and how far in front it carries it along. */
+const lift = 5;
+const lane = { memory: 50, disk: 58 } as const;
+/** Seconds until a page is there. With the disk it takes ten times as long. */
+export const time = { memory: 0.25, disk: 2.5 } as const;
+/** The door is first, and opens by so many degrees. */
+const opening = 0.4;
+const wide = 112;
+/** How far a coat turns to the reader on its way. */
+const turn = 58;
+
+/** A coat, and how it swings on its hook: along the rail, and across it. */
+export class Coat {
+  readonly name: string;
+  x: number;
+  readonly lean = new Swing(0, { stiff: 190, loose: 0.72, low: -4, high: 4 });
+  readonly sway = new Swing(0, { stiff: 150, loose: 0.74, low: -14, high: 14 });
+  #was: Vector | undefined;
+  #fast = [0, 0];
+
+  constructor(
+    readonly rows: Rows,
+    i: number,
+  ) {
+    this.name = `coat ${i}`;
+    this.x = place(i);
+  }
+  /** Its hem stays behind when its hook moves off, and goes on when the hook stops. */
+  swing(at: Vector, seconds: number) {
+    const was = this.#was ?? at;
+    const fast = [0, 2].map((k) => (at[k]! - was[k]!) / seconds);
+    const [x, z] = fast.map((v, i) => v - this.#fast[i]!) as [number, number];
+    this.lean.speed -= clamp(x * 0.55, -40, 40);
+    this.sway.speed += clamp(z * 0.5, -60, 60);
+    this.#was = at;
+    this.#fast = fast;
+    const leans = this.lean.step(seconds);
+    return this.sway.step(seconds) || leans;
+  }
+}
+
+export class WardrobeMachine extends Machine<Read> {
+  readonly coats = order.map((rows, i) => new Coat(rows, i));
+  /** The coats on the rail, from its outer end to the back of the wardrobe. */
+  rail = [...this.coats];
+  /**
+   * What pushes the first coat. The page opens in the middle of a push: an old row
+   * was just hung on the outer end, and another coat is halfway into the wardrobe.
+   */
+  readonly hand = new Glide(place(-0.45), { fast: 75, quick: 700 });
+  readonly door = new Glide(80, { fast: 290, quick: 900 });
+  /** The coat in the air, its way, and how much of the time has passed. */
+  carried: { coat: Coat; way: Path; part: number; seconds: number } | undefined;
+  readonly #player = new Player();
+  #asked: (Coat | Rows)[] = [];
+  #last: Read = {
+    from: "disk",
+    there: true,
+    again: false,
+    rows: "old",
+    gone: "old",
+  };
+
+  constructor() {
+    super();
+    for (const coat of this.rail.slice(0, room + 1)) coat.x = -Infinity;
+    this.#push();
+  }
+
+  protected greet() {
+    this.#player.play(this.#work());
+    this.begin();
+  }
+  /** Reads a page, or of those with such rows the one that was unused for longest. */
+  ask(what: Coat | Rows) {
+    if (this.#asked.length < 2) this.#asked.push(what);
+    if (!this.#player.busy) this.#player.play(this.#work());
+    this.begin();
+  }
+
+  /** One after the other. */
+  *#work(): Script {
+    while (true) {
+      this.hand.goal = place(0);
+      if (!this.#asked.length) this.door.goal = 0;
+      yield () => this.hand.still;
+      const what = this.#asked.shift();
+      if (!what) return;
+      yield* this.#fetch(
+        typeof what === "string"
+          ? this.rail.findLast(({ rows }) => rows === what)!
+          : what,
+      );
+    }
+  }
+  *#fetch(coat: Coat): Script {
+    const from = coat.x < 0 ? "memory" : "disk";
+    const again = from === "memory" && this.#last.from === from;
+    this.#last = { from, there: false, again };
+    this.door.goal = from === "disk" ? wide : 0;
+    if (from === "disk") {
+      this.#last.rows = coat.rows;
+      yield opening;
+    }
+    // Off the rail, along in front of the others, and onto the outer end. The hook
+    // goes straight over the rail, and next to the wall the coat gives way to its edge.
+    const [x, end, up, out] = [coat.x, place(-1), rail + lift, lane[from]];
+    const aside = Math.abs(x) < pitch ? x + Math.sign(x) * 2 : x;
+    const way = new Path(
+      [
+        [x, rail, 0],
+        [x, up, 0],
+        [x, up, 3],
+        [aside, up, 14],
+        [aside, up, out],
+        [end, up, out],
+        [end, up, 3],
+        [end, up, 0],
+        [end, rail, 0],
+      ],
+      9,
+    );
+    const seconds = time[from] - (from === "disk" ? opening : 0);
+    this.rail = this.rail.filter((other) => other !== coat);
+    this.carried = { coat, way, part: 0, seconds };
+    yield () => !this.carried;
+    coat.x = end;
+    this.rail.unshift(coat);
+    this.hand.put(end);
+    this.#last = { ...this.#last, there: true };
+    if (from === "disk") this.#last.gone = this.rail[room]!.rows;
+  }
+  /** Each coat is behind the one before it, and their shoulders touch. */
+  #push() {
+    let least = this.hand.at;
+    for (const coat of this.rail) {
+      coat.x = Math.max(coat.x, least);
+      least = coat.x + pitch;
+    }
+  }
+
+  protected read(): Read {
+    return { ...this.#last };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    if (this.carried) {
+      this.carried.part += seconds / this.carried.seconds;
+      if (this.carried.part >= 1) this.carried = undefined;
+      moving = true;
+    }
+    moving = this.hand.step(seconds) || moving;
+    this.#push();
+    moving = this.door.step(seconds) || moving;
+    for (const coat of this.coats)
+      moving = coat.swing(this.where(coat), seconds) || moving;
+    return moving;
+  }
+
+  /** Where the hook of a coat is. */
+  where(coat: Coat): Vector {
+    if (this.carried?.coat !== coat) return [coat.x, rail, 0];
+    const { way, part } = this.carried;
+    return way.at(smooth(part) * way.long);
+  }
+  /** How many degrees a coat is turned to the reader. */
+  facing(coat: Coat) {
+    if (this.carried?.coat !== coat) return 0;
+    const { points } = this.carried.way;
+    const [x] = this.where(coat);
+    const far = Math.min(points[0]![0] - x, x - points.at(-1)![0]);
+    return turn * smooth(far / 26);
+  }
+}
+
+export const machine = () => new WardrobeMachine();
+
+/** Points around a middle, a few degrees from each other. */
+const around = (radius: number, from: number, to: number, count: number) =>
+  Array.from({ length: count + 1 }, (_, i): Point => {
+    const angle = ((from + ((to - from) * i) / count) * Math.PI) / 180;
+    return [radius * Math.cos(angle), radius * Math.sin(angle)];
+  });
+const mirrored = (half: readonly Point[]): Point[] => [
+  ...half,
+  ...half.map(([x, y]): Point => [-x, y]).toReversed(),
+];
+
+/** The wardrobe: its sides, where its doors meet, its heights, and its front. */
+const [left, right] = [-1.7, 103];
+const middle = (left + right) / 2;
+const [foot, floor, ceiling, eaves] = [6, 15, 86, 94];
+const deep = 28;
+const front = deep + 3;
+const post = place(-1) - pitch / 2 - 9;
+
+export const scene: ModelScene<WardrobeMachine> = {
+  label:
+    "A white wardrobe marked 14.8 TiB is the disk. Its rail runs on through its side to a post. That part is memory, marked 100 GiB, and has room for six coats. Each coat is a page, orange with recent rows or white with old ones. A coat that is read goes to the outer end, and if it came out of the wardrobe, the last one outside has to go in.",
+  says({ from, there, again, rows, gone }) {
+    if (from === "memory")
+      return again
+        ? "In memory again. The 14.8 TiB on disk made no difference."
+        : "This page was in memory, as in 98.7% of page reads.";
+    if (!there)
+      return "This page is only on disk, so the query takes about ten times as long.";
+    if (rows === "recent")
+      return "This recent row had been pushed out, so it came from disk again.";
+    return gone === "recent"
+      ? "One old row too many: a page that is still in use had to leave memory."
+      : "An old row came from disk, so the page unused for longest left memory.";
+  },
+  size: [644, 440],
+  view: { turn: -28, lean: 19, at: [7, 51.5, 0], across: 224 },
+  names: [
+    { text: "memory", at: [place(2.5), rail + 9, 0] },
+    { text: "disk", at: [middle - 2, 114, -deep] },
+  ],
+  build(b) {
+    const { add, slab, rect, arc, moved, joint, tube, turned } = b;
+
+    // ---- what it stands on: wide below the wardrobe, and narrow below the rail
+    const [from, to] = [post - 10, right + 3];
+    const half: Point[] = [
+      ...arc(5, 0, 90, [to - 5, 27]),
+      ...arc(4, 90, 180, [-1, 28]),
+      ...arc(4, 0, -90, [-9, 27]),
+      ...arc(16, 90, 180, [from + 16, 7]),
+    ];
+    const outline = [
+      ...half,
+      ...half.map(([x, z]): Point => [x, -z]).toReversed(),
+    ];
+    add(slab(outline, floor - foot, { round: 1.6 }), "board", {
+      at: [0, foot, 0],
+    });
+    const bun: Point[] = [
+      [3.4, 0],
+      [5, 2.6],
+      [5, 5],
+      [4.4, 6.4],
+    ];
+    for (const [x, z] of [
+      [from + 14, 12],
+      [6, 22],
+      [to - 10, 22],
+    ] as const)
+      for (const way of [1, -1])
+        add(turned(bun), "board", { at: [x, 0, z * way] });
+    b.print("100 GiB", 6.6, {
+      at: [place(2.5), (foot + floor) / 2, 23],
+      up: "z",
+    });
+
+    // ---- the wardrobe. All of it can be pressed, so it is on a joint.
+    joint("wardrobe", { at: [middle, floor, 0] });
+    const on = "wardrobe";
+    // Its left side has an arch, just large enough for a coat.
+    const arch = around(24.8, 180, 0, 18).map(([z, y]): Point => [z, 59 + y]);
+    const side: Point[] = [
+      [-deep, floor],
+      [-24.8, floor],
+      ...arch,
+      [24.8, floor],
+      [deep, floor],
+      [deep, ceiling + 1],
+      [-deep, ceiling + 1],
+    ];
+    add(slab(side, 3.4, { round: 0.6 }), "record", {
+      at: [left + 3.4, 0, 0],
+      up: "-x",
+      on,
+    });
+    const high = ceiling - floor;
+    add(b.block(3.4, high, deep * 2, { round: 0.6 }), "record", {
+      at: [right - 1.7, floor, 0],
+      on,
+    });
+    add(b.block(right - left - 1, high, 2.6, { round: 0.6 }), "record", {
+      at: [middle, floor, -deep + 1.3],
+      on,
+    });
+    // The part above the doors, and a roof that follows its curve.
+    const across = (right - left) / 2;
+    const rise = 14;
+    const curve = (across ** 2 + rise ** 2) / 2 / rise;
+    const angle = (Math.asin(across / curve) * 180) / Math.PI;
+    const center: Point = [middle, eaves + rise - curve];
+    const head: Point[] = [
+      [left, ceiling],
+      [right, ceiling],
+      ...arc(curve, 90 - angle, 90 + angle, center),
+    ];
+    add(slab(head, deep + front + 0.4), "record", {
+      at: [0, 0, -deep],
+      up: "z",
+      on,
+    });
+    const roof = b.sector(curve - 0.2, curve + 4.8, 88 - angle, 92 + angle, 2.3); // prettier-ignore
+    add(slab(moved(roof, center), deep + front + 5, { round: 1.5 }), "board", {
+      at: [0, 0, -deep - 1.5],
+      up: "z",
+      on,
+    });
+    b.print("14.8 TiB", 11.5, { at: [middle, 96, front + 0.4], up: "z" });
+
+    // ---- its doors. The left one turns on the line between them, so that an open
+    // door never hides what is inside.
+    const leaf = across - 0.5;
+    const door = (x: number, name: string) => {
+      const at = [x, floor + high / 2] as const;
+      const panel = rect(leaf - 13, high - 14, 3, at);
+      add(
+        slab(rect(leaf, high - 0.8, 1.2, at), 3, {
+          round: 0.6,
+          holes: [panel],
+        }),
+        "record",
+        { at: [0, 0, deep], up: "z", on: name },
+      );
+      add(slab(rect(leaf - 6, high - 7, 0, at), 1.6, { round: 0.3 }), "record", { at: [0, 0, deep + 0.2], up: "z", on: name }); // prettier-ignore
+    };
+    joint("door", { at: [middle, floor, front], axis: "y" });
+    door((left + middle) / 2, "door");
+    door((middle + right) / 2, on);
+    for (const y of [floor + 13, ceiling - 19])
+      add(b.rod(1.3, 6), "pin", { at: [middle, y, front + 0.3] });
+    const knob = [left + 5, 48] as const;
+    add(b.rod(1.8, 3), "machine", { at: [...knob, front - 0.4], up: "z", on: "door" }); // prettier-ignore
+    add(b.ball(3.6), "machine", { at: [...knob, front + 4.4], on: "door" });
+
+    // ---- the rail, from the right side of the wardrobe to its post
+    const line = new Path(
+      [
+        [right - 4.6, rail, 0],
+        [post, rail, 0],
+        [post, floor - 1, 0],
+      ],
+      9,
+    );
+    add(tube(line.points, 2), "pin");
+    add(b.rod(4.6, 2, 0.8), "pin", { at: [post, floor, 0] });
+
+    // ---- a coat: from cuff to cuff in one piece, over its shoulders
+    const cuff = -39.5;
+    const arms = new Path(
+      [
+        [0, cuff, 19.5],
+        [0, -17, 15.5],
+        [0, -11.8, 0],
+        [0, -17, -15.5],
+        [0, cuff, -19.5],
+      ],
+      6,
+    );
+    const rings = 30;
+    const sleeves = tube(
+      Array.from({ length: rings + 1 }, (_, i) =>
+        arms.at((arms.long * i) / rings),
+      ),
+      3.6,
+    );
+    const { positions, normals } = sleeves;
+    for (let i = 0; i < positions.length; i += 3) {
+      const [y, z] = [positions[i + 1]!, Math.abs(positions[i + 2]!)];
+      // Its shoulders are padded, and touch those of the next one. Its cuffs are wide.
+      const pad = (pitch - 0.1) / 7.2 - 1;
+      const wide = 1 + pad * smooth((17 - z) / 12) + 0.14 * smooth((-24 - y) / 12); // prettier-ignore
+      positions[i]! *= wide;
+      positions[i + 1] = Math.max(y, cuff - 0.9);
+      const [nx, ny, nz] = [normals[i]! / wide, normals[i + 1]!, normals[i + 2]!]; // prettier-ignore
+      const long = Math.hypot(nx, ny, nz);
+      [normals[i], normals[i + 1], normals[i + 2]] = [nx / long, ny / long, nz / long]; // prettier-ignore
+    }
+    const chest = mirrored([
+      [10, -13],
+      [12, -29],
+      ...arc(2.4, 0, -90, [14, -50.6]),
+    ]);
+    const lapel: Point[] = [
+      [0.8, -31],
+      [7.6, -22],
+      [8.4, -15],
+      [3.4, -15],
+      [-0.6, -28.4],
+    ];
+    const hook = [[0, -12], [0, -7.5], ...around(3.1, -50, 190, 8)].map(
+      ([z, y]): Vector => [0, y!, z!],
+    );
+    for (const { name, rows } of machine().coats) {
+      // It sways to the front, leans along the rail, and turns to the reader.
+      const at = [0, rail, 0] as const;
+      joint(name, { at, axis: "x" });
+      joint(`${name} leans`, { at, axis: "z", on: name });
+      joint(`${name} turns`, { at, axis: "y", on: `${name} leans` });
+      const on = `${name} turns`;
+      const paint = rows === "recent" ? "follow" : "record";
+      add(sleeves, paint, { at, on });
+      add(tube(hook, 1.1), paint, { at, on });
+      const face = (thick: number, x: number) => ({ at: [thick - x, rail, 0], up: "-x", on }) as const; // prettier-ignore
+      add(slab(chest, 6.6, { round: 1.5 }), paint, face(6.6, 3.3));
+      for (const way of [1, -1])
+        add(slab(lapel.map(([z, y]): Point => [z * way, y]), 1.6, { round: 0.4 }), paint, face(1.6, 4.3)); // prettier-ignore
+      for (const y of [-36.5, -44.5])
+        add(turned([[1.7, 0], [1.7, 1], [0, 1.2]]), paint, { at: [-3.2, rail + y, 0], up: "-x", on }); // prettier-ignore
+    }
+  },
+  press: {
+    door: (one) => one.ask("old"),
+    wardrobe: (one) => one.ask("old"),
+    ...Object.fromEntries(
+      order.map((_, i) => [
+        `coat ${i}`,
+        (one: WardrobeMachine) => one.ask(one.coats[i]!),
+      ]),
+    ),
+  },
+  set(rig, one) {
+    return () => {
+      rig.turn("door", one.door.at);
+      for (const coat of one.coats) {
+        rig.place(coat.name, one.where(coat));
+        rig.turn(coat.name, coat.sway.at);
+        rig.turn(`${coat.name} leans`, coat.lean.at);
+        rig.turn(`${coat.name} turns`, one.facing(coat));
+      }
+    };
+  },
+};

@@ -1,0 +1,570 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  Path,
+  Player,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * Mermaid is a box, and a mobile lives in it: the steps of a flowchart. The text on
+ * the box says which step hangs below which, and never where. When the handle lifts
+ * the mobile out, weight does the rest: every step swings, and finds its place.
+ *
+ * The page stands behind it. It tips against the steps once, and keeps their picture.
+ * Then they go back into the box, and the picture stays. Only another drawing can
+ * change it, whatever the text says by then.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const steps = ["push", "tests", "deploy", "fix", "review"] as const;
+export type Step = (typeof steps)[number];
+
+/** `row` is how many rows are above it, and `long` its cord, from where it hangs. */
+interface Plate {
+  says: string;
+  wide: number;
+  high: number;
+  row: number;
+  long: number;
+}
+const plates: Readonly<Record<Step, Plate>> = {
+  push: { says: "Push", wide: 58, high: 17, row: 0, long: 15.4 },
+  tests: { says: "Tests pass?", wide: 110, high: 36, row: 1, long: 6.5 },
+  deploy: { says: "Deploy", wide: 64, high: 17, row: 2, long: 15.4 },
+  fix: { says: "Fix it", wide: 64, high: 17, row: 2, long: 15.4 },
+  review: { says: "Review", wide: 62, high: 17, row: 1, long: 16 },
+};
+/** The short cord below the first step. */
+const stub = 5.5;
+/** Where the last two steps hang on the second one, from its middle. */
+const arm = 38;
+const hip = (plates.tests.high / 2) * (1 - (2 * arm) / plates.tests.wide);
+/** One more step needs a bar. The heavy side hangs closer to the middle. */
+const bar = { left: -21, right: 74 };
+
+/** The box from the side. Its front leans back, so that its text faces the reader. */
+const box = { wide: 246, high: 60, foot: 34, brow: 14, back: -21.5, cheek: 6 };
+/**
+ * Inside, the floor slopes down to the front. A row that lands on it slides away from
+ * below the next one: 2 mm to the front for each millimeter down.
+ */
+const floor = { high: 12, row: 7 };
+/** The plane in which the steps hang, and how thick they are. */
+const plane = -14.5;
+const thick = 5;
+/** The page turns on an axle close to the desk, and rests when it leans back. */
+const page = { wide: 221, low: 61.6, top: 163, axle: 6, thick: 4.6, back: 11 };
+/** The middle of the handle while the box is shut, and how far it goes up. */
+const shut = 63.5;
+export const rise = 106;
+/** How far the cover moves to show one more line. */
+const reveal = 116;
+
+const INK = 'follow' as const;
+const RADIANS = Math.PI / 180;
+const sin = (degrees: number) => Math.sin(degrees * RADIANS);
+const cos = (degrees: number) => Math.cos(degrees * RADIANS);
+const angle = (sine: number) => Math.asin(clamp(sine)) / RADIANS;
+
+/** What happens to a step when it comes out of the slot, in degrees for each second. */
+const nudge: Readonly<Record<Step, { swing: number; twist: number }>> = {
+  push: { swing: 22, twist: -170 },
+  tests: { swing: -34, twist: 130 },
+  deploy: { swing: 62, twist: 250 },
+  fix: { swing: -54, twist: -270 },
+  review: { swing: 58, twist: 240 },
+};
+
+export interface Drawing {
+  /** How many steps are in the text, and in the picture on the page. */
+  text: number;
+  page: number;
+  /** Whether the steps are looking for their places, and whether it is busy. */
+  sorting: boolean;
+  busy: boolean;
+}
+
+interface Hanging {
+  /** How far it swings to the side, and how far it is turned around its cord. */
+  swing: Swing;
+  twist: Swing;
+}
+
+export class MermaidMachine extends Machine<Drawing> {
+  /** Whether the text has one more step, and whether the mobile has it. */
+  more = false;
+  tied = false;
+  /** How many steps the picture on the page has. As the page opens, there is none. */
+  drawn = 0;
+  readonly lift = new Glide(rise, { fast: 230, quick: 900 });
+  /** How far the page leans back. At 0 it touches the steps. */
+  readonly lean = new Swing(page.back, {
+    stiff: 170,
+    loose: 0.4,
+    low: 0,
+    high: page.back + 1.5,
+  });
+  readonly cover = new Glide(0, { fast: 420, quick: 2600 });
+  /** The bar for one more step. */
+  readonly balance = new Swing(0, { stiff: 80, loose: 0.82 });
+  readonly hanging: Readonly<Record<Step, Hanging>>;
+  readonly #player = new Player();
+  #sorting = false;
+
+  constructor() {
+    super();
+    const one = (): Hanging => ({
+      swing: new Swing(0, { stiff: 90, loose: 0.82 }),
+      twist: new Swing(0, { stiff: 75, loose: 0.84 }),
+    });
+    this.hanging = {
+      push: one(),
+      tests: one(),
+      deploy: one(),
+      fix: one(),
+      review: one(),
+    };
+  }
+
+  protected greet() {
+    this.#player.play(this.#finish(0.45));
+  }
+  /** Draws what the text says now. While it draws, it doesn't start again. */
+  draw() {
+    if (!this.#player.busy) {
+      const waits = !this.drawn && this.tied === this.more;
+      this.#player.play(waits ? this.#finish(0) : this.#again());
+    }
+    this.begin();
+  }
+  /** Adds one more step to the text, or takes it away. */
+  ask(more: boolean) {
+    this.more = more;
+    this.cover.goal = more ? reveal : 0;
+    // The first drawing has begun with the old text, and ends with it.
+    if (!this.drawn && !this.#player.busy) this.#player.play(this.#finish(0));
+    this.begin();
+  }
+
+  /** The page takes the picture, and the box shuts. */
+  *#finish(pause: number): Script {
+    yield pause;
+    this.lean.goal = 0;
+    yield () => this.lean.at === 0;
+    this.#sorting = false;
+    this.drawn = this.tied ? 5 : 4;
+    yield 0.2;
+    this.lean.goal = page.back;
+    yield 0.25;
+    this.lift.goal = 0;
+    yield () => this.lift.still;
+  }
+  *#again(): Script {
+    // Mermaid reads the text once, while the box is shut.
+    this.tied = this.more;
+    this.#sorting = true;
+    this.lift.goal = rise;
+    yield () => this.lift.still;
+    yield* this.#finish(0.5);
+  }
+
+  protected read(): Drawing {
+    return {
+      text: this.more ? 5 : 4,
+      page: this.drawn,
+      sorting: this.#sorting,
+      busy: this.#player.busy,
+    };
+  }
+
+  protected move(seconds: number) {
+    const before = steps.map((step) => this.above(step));
+    let moving = this.#player.step(seconds);
+    moving = this.lift.step(seconds) || moving;
+    moving = this.lean.step(seconds) || moving;
+    moving = this.cover.step(seconds) || moving;
+    moving = this.balance.step(seconds) || moving;
+    steps.forEach((step, i) => {
+      const { swing, twist } = this.hanging[step];
+      if (before[i]! <= 0 && this.above(step) > 0) {
+        swing.speed += nudge[step].swing;
+        twist.speed += nudge[step].twist;
+        if (step === "review") this.balance.speed += 24;
+      }
+      const room = this.room(step);
+      for (const one of [swing, twist]) {
+        moving = one.step(seconds) || moving;
+        if (Math.abs(one.at) > room) {
+          one.at = clamp(one.at, -room, room);
+          one.speed = 0;
+        }
+        // It moves too little to see.
+        if (Math.hypot(one.at, one.speed / 9) < 0.08) one.put(0);
+      }
+    });
+    return moving;
+  }
+
+  /** How far the lower edge of a step is above the slot, if it hangs still. */
+  above(step: Step) {
+    return this.edge(step) - box.high;
+  }
+  /** The height of its lower edge. */
+  edge(step: Step) {
+    const { long, high } = plates[step];
+    const top = shut + this.lift.at;
+    const below = top - plates.push.long - plates.push.high - stub;
+    const middle = below - plates.tests.long - plates.tests.high / 2;
+    const from =
+      step === "push" ? top : plates[step].row === 2 ? middle - hip : below;
+    return from - long - high;
+  }
+  /** How far a step can swing or turn, before it touches the slot or the page. */
+  room(step: Step) {
+    const half = plates[step].wide / 2;
+    const above = this.above(step);
+    if (above <= 0) return 0;
+    const behind =
+      Math.tan(this.lean.at * RADIANS) * (this.edge(step) - page.axle);
+    return angle(Math.min(behind, above * 1.5) / half);
+  }
+
+  /**
+   * Where the cord of a step begins. In the box the step stands on the floor instead,
+   * and its cord is slack.
+   */
+  where(step: Step): Vector {
+    const [x, y, z] = this.#knot(step);
+    const deep = floor.high - this.edge(step);
+    // Rows slide apart on the floor. The first one always hangs.
+    const down = (plates[step].row * floor.row) / 2;
+    const lifted = plates[step].row ? Math.max(0, deep - down) : 0;
+    return [x, y + lifted, z + 2 * clamp(deep, 0, down)];
+  }
+  /** The end of the short cord below the first step. */
+  get middle(): Vector {
+    const { swing } = this.hanging.push;
+    const down = plates.push.long + plates.push.high + stub;
+    const top = shut + this.lift.at;
+    return [down * sin(swing.at), top - down * cos(swing.at), plane];
+  }
+  /** The place on the handle, or on another step, that a cord is tied to. */
+  #knot(step: Step): Vector {
+    if (step === "push") return [0, shut + this.lift.at, plane];
+    const [x, y] = this.middle;
+    const along = (far: number): Vector => [
+      x + far * cos(this.balance.at),
+      y + far * sin(this.balance.at),
+      plane,
+    ];
+    if (step === "review") return along(bar.right);
+    const upper = along(this.tied ? bar.left : 0);
+    if (step === "tests") return upper;
+    // It hangs on the second step, and goes along when that swings and turns.
+    const { swing, twist } = this.hanging.tests;
+    const side = step === "fix" ? arm : -arm;
+    const down = plates.tests.long + plates.tests.high / 2 + hip;
+    const out = side * cos(twist.at);
+    return [
+      upper[0] + out * cos(swing.at) + down * sin(swing.at),
+      upper[1] + out * sin(swing.at) - down * cos(swing.at),
+      plane - side * sin(twist.at),
+    ];
+  }
+}
+
+export const machine = () => new MermaidMachine();
+
+export const scene: ModelScene<MermaidMachine> = {
+  label:
+    "A box with the name Mermaid and three lines of text on its front: push leads to tests, tests leads to deploy, and tests leads to fix. A handle lifts a mobile out of it: the steps of a flowchart, which hang below each other in rows. The white board behind it is the page, which keeps their picture when they go back into the box.",
+  says({ text, page: shown, sorting }) {
+    if (!shown && !sorting)
+      return "Mermaid has found a place for every step. The page is still empty.";
+    if (sorting)
+      return "The text never says where a step goes. Mermaid finds its place.";
+    if (text > shown)
+      return "The text has one more step, but the page still shows the old picture.";
+    if (text < shown)
+      return "The text lost a step, but the page still shows the old picture.";
+    return "The page keeps the picture. Its readers never load Mermaid.";
+  },
+  size: [644, 440],
+  view: { turn: -11, lean: 19, at: [0, 80, -8], across: 296 },
+  names: [],
+  build(bench) {
+    const { add, slab, rect, polygon, rod, ring, tube, turned, flat } = bench;
+    const { print, joint } = bench;
+    const { wide, high, foot, brow, back, cheek } = box;
+
+    /** How far in front the slanted front is at a height, and what lies on it. */
+    const slope = (foot - brow) / high;
+    const front = (y: number) => foot - slope * y;
+    const tilt = Math.atan(slope) / RADIANS;
+    const facing: Vector = [0, sin(tilt), cos(tilt)];
+    const onFront = (x: number, y: number, out = 0): Vector => [
+      x,
+      y + out * sin(tilt),
+      front(y) + out * cos(tilt),
+    ];
+
+    // One long piece of wood between two cheeks, hollow below its slot.
+    const track = { low: 7.6, top: 21.4, deep: 3.2 };
+    const sunk = -track.deep * cos(tilt);
+    const side = (z: number, y: number): Point => [-z, y];
+    const profile = polygon(
+      [
+        side(foot, 0),
+        side(front(track.low), track.low),
+        side(front(track.low) - track.deep, track.low),
+        side(front(track.top) - track.deep, track.top),
+        side(front(track.top), track.top),
+        side(brow, high),
+        side(-10, high),
+        side(-10, high - 5),
+        side(6, high - 5),
+        side(6, 2.6),
+        side(-19, 2.6),
+        side(-19, high),
+        side(back, high),
+        side(back, 0),
+      ],
+      1.4,
+    );
+    add(slab(profile, wide, { round: 0.1 }), "board", {
+      at: [-wide / 2, 0, 0],
+      up: "x",
+    });
+    const ramp = polygon([side(3, 2), side(-19, 13), side(-19, 2)]);
+    add(slab(ramp, 222, { round: 0.1 }), "well", { at: [-111, 0, 0], up: "x" });
+    const cheeks = polygon(
+      [
+        side(foot + 1.2, 0),
+        side(brow + 1.2, high + 1.2),
+        side(back - 3, high + 1.2),
+        side(-33, 0),
+      ],
+      7,
+    );
+    for (const x of [-wide / 2 - cheek, wide / 2])
+      add(slab(cheeks, cheek, { round: 1.8 }), "board", {
+        at: [x, 0, 0],
+        up: "x",
+      });
+
+    // The text. The last line is in the track, and the cover hides it.
+    const write = (line: string, at: Vector) =>
+      print(line, 6.8, { at, up: facing, mono: true, align: "left" });
+    write("push --> tests", onFront(-108, 52));
+    write("tests --> deploy", onFront(-108, 39.6));
+    write("tests --> fix", onFront(-108, 27.2));
+    write("push --> review", onFront(-108, 14.5, sunk));
+    print("Mermaid", 10, { at: onFront(108, 40), up: facing, align: "right" });
+
+    const lid = onFront(-58, 14.5, sunk);
+    joint("cover", { at: lid, axis: "x" });
+    add(slab(rect(106, 12.6, 2.4), 3.1), "record", {
+      at: lid,
+      up: facing,
+      on: "cover",
+    });
+    const knob: Point[] = [
+      [3, 0],
+      [3, 2.4],
+      [6.2, 4],
+      [6.6, 6.2],
+      [5.4, 8.2],
+      [0, 9],
+    ];
+    add(turned(knob, { round: 0.9 }), "machine", {
+      at: onFront(-13, 14.5),
+      up: facing,
+      on: "cover",
+    });
+
+    // The page, on two legs that go down behind the box to the axle.
+    const axle: Vector = [0, page.axle, back - 2.8];
+    joint("page", { at: axle, axis: "-x" });
+    const face = plane - thick / 2 - 0.15;
+    const sheet = (less: number, corner: number) =>
+      rect(page.wide - less, page.top - page.low - less, corner, [
+        0,
+        (page.low + page.top) / 2,
+      ]);
+    add(slab(sheet(4, 12), page.thick, { round: 0.3 }), "record", {
+      at: [0, 0, face - page.thick],
+      up: "z",
+      on: "page",
+    });
+    add(
+      slab(sheet(0, 14), page.thick + 0.7, { holes: [sheet(4.4, 11.8)] }),
+      "pin",
+      { at: [0, 0, face - page.thick], up: "z", on: "page" },
+    );
+    for (const x of [-70, 70])
+      add(slab(rect(16, 124, 6, [x, 64.5]), 5), "board", {
+        at: [0, 0, face - page.thick - 5],
+        up: "z",
+        on: "page",
+      });
+    add(rod(2, wide + 4, 0.5), "pin", {
+      at: [-wide / 2 - 2, axle[1], axle[2]],
+      up: "x",
+    });
+
+    // The handle: a bent steel tube in two sleeves, and a wooden bar that shuts the
+    // slot.
+    const leg = 116.5;
+    const top = shut + rise;
+    const at: Vector = [0, top, plane];
+    joint("handle", { at });
+    joint("sleeves", { at });
+    const bow = new Path(
+      [
+        [-leg, top - 59, plane],
+        [-leg, top, plane],
+        [leg, top, plane],
+        [leg, top - 59, plane],
+      ],
+      11,
+    );
+    add(tube(bow.points, 2.8), "pin", { on: "handle" });
+    add(rod(4.4, 204, 1.4), "board", {
+      at: [-102, top, plane],
+      up: "x",
+      on: "handle",
+    });
+    const grip: Point[] = [
+      [4.6, 0],
+      [5.6, 2],
+      [5.9, 25],
+      [5.6, 48],
+      [4.6, 50],
+    ];
+    add(turned(grip, { round: 1.4 }), "machine", {
+      at: [-25, top, plane],
+      up: "x",
+      on: "handle",
+    });
+    for (const x of [-leg, leg]) {
+      const foot: Vector = [x, high - 6, plane];
+      add(ring(3.9, 3, 57, 0.4), "pin", { at: foot, on: "sleeves" });
+      add(ring(4.4, 3, 3, 0.6), "pin", {
+        at: [x, high + 48, plane],
+        on: "sleeves",
+      });
+    }
+
+    // The steps, each on its cord. An arrow is a cord with a point at its end.
+    /** Its shape around its middle, or a smaller one that is `less` inside it. */
+    const outline = (step: Step, x: number, y: number, less = 0) => {
+      const { wide: w, high: h } = plates[step];
+      if (step !== "tests")
+        return rect(w - 2 * less, h - 2 * less, 5 - less, [x, y]);
+      const part = 1 - (2 * less * Math.hypot(w, h)) / (w * h);
+      const [a, b] = [(part * w) / 2, (part * h) / 2];
+      const corners: Point[] = [
+        [x - a, y],
+        [x, y - b],
+        [x + a, y],
+        [x, y + b],
+      ];
+      return polygon(corners, 3 - less);
+    };
+    const point: Point[] = [
+      [0.2, 0],
+      [2.5, 4.6],
+      [0.8, 5.2],
+    ];
+    joint("bar", { at: [0, 0, plane], axis: "z" });
+    add(rod(1.1, bar.right - bar.left + 1.6, 0.4), "follow", {
+      at: [bar.left - 0.8, 0, plane],
+      up: "x",
+      on: "bar",
+    });
+    for (const step of steps) {
+      const { says, high: h, long } = plates[step];
+      const on = `${step}Turn`;
+      joint(step, { at: [0, 0, plane], axis: "z" });
+      joint(on, { at: [0, 0, plane], on: step });
+      const string = (from: number, down: number) =>
+        add(rod(0.8, down, 0.1), "follow", { at: [0, from - down, plane], on });
+      string(0, long);
+      if (step === "push") string(-long - h, stub);
+      else add(turned(point), "follow", { at: [0, -long, plane], on });
+      const y = -long - h / 2;
+      add(slab(outline(step, 0, y), thick, { round: 1.1 }), "follow", {
+        at: [0, 0, plane - thick / 2],
+        up: "z",
+        on,
+      });
+      print(says, 7.2, { at: [0, y, plane + thick / 2], up: "z", on });
+    }
+
+    // Their pictures on the page, exactly where they hang.
+    for (const tied of [false, true]) {
+      const on = tied ? "five" : "four";
+      joint(on, { on: "page" });
+      const still = new MermaidMachine();
+      still.tied = tied;
+      const ink = (shape: Point[], holes: Point[][] = []) =>
+        add(flat(shape, holes), INK, { at: [0, 0, face], up: "z", on });
+      const line = (x: number, from: number, to: number) =>
+        ink(rect(1.6, from - to, 0, [x, (from + to) / 2]));
+      for (const step of steps) {
+        if (step === "review" && !tied) continue;
+        const { says, high: h, long } = plates[step];
+        const [x, y] = still.where(step);
+        const edge = y - long;
+        const y0 = edge - h / 2;
+        ink(outline(step, x, y0), [outline(step, x, y0, 1.7)]);
+        print(says, 7.2, { at: [x, edge - h / 2, face + 0.12], up: "z", on });
+        if (step === "push") line(x, edge - h, edge - h - stub);
+        else {
+          line(x, y, edge + 1);
+          ink([
+            [x, edge],
+            [x + 2.5, edge + 4.6],
+            [x - 2.5, edge + 4.6],
+          ]);
+        }
+      }
+      if (tied) {
+        const [left, y] = still.where("tests");
+        const [right] = still.where("review");
+        ink(rect(right - left + 1.6, 1.6, 0, [(left + right) / 2, y]));
+      }
+    }
+  },
+  press: {
+    handle: (one) => one.draw(),
+    cover: (one) => one.ask(!one.more),
+  },
+  set(rig, one) {
+    return () => {
+      const down = one.lift.at - rise;
+      rig.slide("handle", down);
+      rig.slide("sleeves", Math.max(-50, down));
+      rig.turn("page", one.lean.at);
+      rig.show("four", one.drawn === 4);
+      rig.show("five", one.drawn === 5);
+      rig.slide("cover", one.cover.at);
+      for (const step of steps) {
+        const { swing, twist } = one.hanging[step];
+        rig.place(step, one.where(step));
+        rig.turn(step, swing.at);
+        rig.turn(`${step}Turn`, twist.at);
+      }
+      rig.show("review", one.tied);
+      rig.show("bar", one.tied);
+      rig.place("bar", one.middle);
+      rig.turn("bar", one.balance.at);
+    };
+  },
+};

@@ -5,14 +5,17 @@ export function InterviewQuestionList() {
   const questions = getInterviewQuestions();
 
   return (
-    <ul>
-      {questions.map((question) => (
-        <li key={question.slug}>
-          <Link to="/$slug" params={{ slug: question.slug }}>
-            {question.title}
-          </Link>
-        </li>
-      ))}
-    </ul>
+    <div className="pieces-sources">
+      <ul>
+        {questions.map((question) => (
+          <li key={question.slug}>
+            <Link to="/$slug" params={{ slug: question.slug }}>
+              {question.title}
+            </Link>
+            <span>{question.description}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

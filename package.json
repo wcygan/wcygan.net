@@ -32,7 +32,6 @@
     "@react-three/fiber": "^9.7.0",
     "@shikijs/rehype": "^4.0.2",
     "@tailwindcss/typography": "^0.5.19",
-    "@tanstack/charts": "^1.1.0",
     "@tanstack/react-router": "1.168.18",
     "@tanstack/react-start": "1.167.32",
     "autoprefixer": "^10.4.27",
@@ -51,8 +50,7 @@
   "scripts": {
     "dev": "scripts/dev.sh",
     "dev-vite": "bun --bun run vite dev",
-    "build": "bun run generate:embedding-land && bun scripts/build.mjs",
-    "generate:embedding-land": "bun scripts/generate-embedding-land.mjs",
+    "build": "bun scripts/build.mjs",
     "preview": "bun --bun run vite preview",
     "preview-static": "bun scripts/preview-static.ts",
     "bench:film": "bun scripts/bench-film.ts",

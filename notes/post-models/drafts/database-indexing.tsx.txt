@@ -1,0 +1,58 @@
+import { useState } from "react";
+import {
+  bars,
+  Button,
+  onPhone,
+  Picture,
+  px,
+  Switch,
+  type Scene,
+} from "~/pieces";
+import { Model } from "~/pieces/model";
+import { machine, scene } from "./database-indexing.machine";
+import still from "./database-indexing.still.webp";
+
+export function RingStick() {
+  const [one] = useState(machine);
+  return (
+    <Model machine={one} scene={scene} still={still}>
+      {({ next, index, id, rows, searching }) => (
+        <>
+          <Button
+            working={searching}
+            room="Look up ID 4"
+            onClick={() => one.find()}
+          >
+            {searching
+              ? "Searching"
+              : id && !rows
+                ? `Look up ID ${id}`
+                : `Find size ${next}`}
+          </Button>
+          <Switch
+            label="Index on size"
+            on={index}
+            onChange={(on) => one.keep(on)}
+          />
+        </>
+      )}
+    </Model>
+  );
+}
+
+const rowsRead: Scene = () =>
+  bars(
+    [
+      { name: "No index", value: 1_000_000, text: "1,000,000" },
+      { name: "Index on state", value: 20_087, text: "20,087" },
+      { name: "Index on product", value: 886, text: "886" },
+      { name: "Index on both", value: 24, text: "24", paint: "follow" },
+    ],
+    { length: px(onPhone() ? 255 : 420) },
+  );
+export const RowsRead = () => (
+  <Picture
+    scene={rowsRead}
+    label="Rows read to find the same 24 orders: 1,000,000 without an index, 20,087 with an index on state, 886 with an index on product, and 24 with an index on both."
+  />
+);

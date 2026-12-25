@@ -104,7 +104,7 @@ const graphicFrame =
   figureMarkup.match(/data-graphic-frame="([^"]+)"/)?.[1] ?? null;
 const cssFamily =
   figureMarkup.match(/className="([^"]+)"/)?.[1].split(/\s+/)[0] ?? null;
-const appCssPath = join(repositoryRoot, "src", "styles", "app.css");
+const appCssPath = join(repositoryRoot, "src", "styles", "draft-figures.css");
 const appCss = await readRequiredText(appCssPath);
 const selectorMentions = cssFamily
   ? countMatches(appCss, new RegExp(`\\.${escapeRegExp(cssFamily)}\\b`, "g"))

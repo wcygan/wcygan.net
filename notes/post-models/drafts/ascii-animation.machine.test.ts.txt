@@ -1,0 +1,119 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  count,
+  machine,
+  release,
+  type ClockMachine,
+} from "./ascii-animation.machine";
+
+/** Lets it run until it rests, and says when each page fell, in seconds. */
+function rest(one: ClockMachine) {
+  const fell: number[] = [];
+  let seconds = 0;
+  for (let moving = true; moving; ) {
+    const { page } = one;
+    moving = one.step(1 / 120);
+    expect((seconds += 1 / 120)).toBeLessThan(6);
+    if (one.page > page) fell.push(seconds);
+  }
+  return fell;
+}
+/** One whole page is up, and the hot dog stands as in its photo. */
+function expectWhole(one: ClockMachine) {
+  expect(one.knob).toBe(one.page);
+  expect(one.now().turning).toBe(false);
+  expect(one.flaps).toEqual([
+    { n: (one.page - 1) % count, angle: 176 },
+    { n: one.page % count, angle: 9 },
+    { n: (one.page + 1) % count, angle: 1 },
+  ]);
+}
+/** Something a reader might do, at any moment. */
+function press(one: ClockMachine, next: () => number) {
+  const what = next();
+  if (what < 0.2) one.flip();
+  else if (what < 0.4) one.keep(!one.now().hotDog);
+  else if (what < 0.7) one.twist(next() * 200 - 60);
+  else one.twist();
+}
+
+describe("the flip clock", () => {
+  it("opens on page 2, with the hot dog as in its photo", () => {
+    const one = machine();
+    expect(one.now()).toEqual({
+      page: 2,
+      turning: false,
+      hotDog: true,
+      gone: false,
+    });
+    expectWhole(one);
+  });
+  it("flips three pages by itself, each later than the one before", () => {
+    const one = machine();
+    one.arrive();
+    const [first, second, third, ...more] = rest(one);
+    expect(more).toEqual([]);
+    expect(second! - first!).toBeGreaterThan(first!);
+    expect(third! - second!).toBeGreaterThan(second! - first!);
+    expect(one.now().page).toBe(5);
+    expectWhole(one);
+  });
+  it("shows every page in a turn, and page 1 after page 12", () => {
+    const one = machine();
+    const seen: number[] = [];
+    one.subscribe(() => seen.push(one.now().page));
+    one.flip();
+    rest(one);
+    const order = seen.filter((page, i) => page !== seen[i - 1]);
+    expect(order).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3]);
+    expectWhole(one);
+  });
+  it("shows whole pages, one after the other, whatever the reader does", () => {
+    const next = dice(12);
+    const one = machine();
+    one.arrive();
+    for (let i = 0; i < 300; i += 1) {
+      const { page } = one;
+      press(one, next);
+      for (let time = next() * 0.6; time > 0; time -= 1 / 60) {
+        const { knob } = one;
+        one.step(1 / 60);
+        // Faster pages would flash too often.
+        expect(one.knob - knob).toBeLessThan(11 / 60);
+        // A page falls when the knob has gone its notch, and never by itself.
+        const gone = one.knob - (one.page - 1 + release);
+        expect(gone).toBeGreaterThan(-1e-9);
+        expect(gone).toBeLessThan(1 + 1e-9);
+        // It is still when the hot dog stands as in the photo of a whole page.
+        const whole = one.knob === one.page && one.flaps.length === 3;
+        expect(one.now().turning).toBe(!whole);
+        // No flap falls through the one below it.
+        const angles = one.flaps.map(({ angle }) => angle);
+        expect(angles).toEqual(angles.toSorted((a, b) => b - a));
+      }
+      expect(one.page).toBeGreaterThanOrEqual(page);
+    }
+    one.twist();
+    rest(one);
+    expectWhole(one);
+  });
+  it("shows the same pages without the hot dog", () => {
+    const [a, b] = [machine(), machine()];
+    b.keep(false);
+    rest(b);
+    expect(b.now()).toMatchObject({ page: 2, gone: true });
+    const next = dice(3);
+    for (let i = 0; i < 300; i += 1) {
+      const what = next();
+      for (const one of [a, b]) {
+        if (what < 0.05) one.flip();
+        else if (what < 0.1) one.twist(what * 1000);
+        else if (what < 0.2) one.twist();
+        one.step(0.1);
+      }
+      expect(b.flaps).toEqual(a.flaps);
+      expect(b.now().gone).toBe(true);
+    }
+  });
+});

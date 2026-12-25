@@ -1,0 +1,201 @@
+/* Independent Processing: a direct call and a Kafka path, side by side. */
+.kafka-independent-demo {
+  margin-block: 32px;
+}
+
+.kafka-independent-demo .article-graphic-title {
+  margin: 0 0 12px;
+}
+
+.kafka-independent-stage {
+  position: relative;
+  block-size: 450px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #f7f6f3;
+}
+
+.kafka-independent-label {
+  white-space: nowrap;
+  pointer-events: none;
+  color: #45443e;
+  font:
+    500 12px/1 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+.kafka-independent-label-title {
+  color: #21201c;
+  font:
+    600 16px/1 Inter,
+    sans-serif;
+  font-feature-settings: "cv01", "ss03";
+}
+
+.kafka-independent-label-service {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  color: #21201c;
+  font-weight: 600;
+}
+
+.kafka-independent-label-service small {
+  color: #63635e;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.kafka-independent-label-service small[data-offline] {
+  color: #c12e46;
+  font-weight: 600;
+}
+
+/* The break in the direct call while Analytics is offline. */
+.kafka-independent-label-break span {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 50%;
+  background: #c12e46;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* Order numbers sit on their green or red outcome tiles. */
+.kafka-independent-label-tile span {
+  color: #fff;
+  font-weight: 700;
+}
+
+/* Analytics' read position; amber while records wait to be read. */
+.kafka-independent-label-chip span {
+  display: inline-block;
+  padding: 3px 6px;
+  border-radius: 3px;
+  background: #66886b;
+  color: #fff;
+  font-weight: 600;
+}
+
+.kafka-independent-label-chip span[data-lag] {
+  background: #9a6a08;
+}
+
+.kafka-independent-controls,
+.kafka-independent-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kafka-independent-controls {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+
+.kafka-independent-controls button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #21201c;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.kafka-independent-controls button:disabled {
+  color: #8d8c86;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kafka-independent-controls button:not(:disabled):hover {
+    background: #efeee9;
+  }
+}
+
+.kafka-independent-status {
+  display: grid;
+  gap: 12px;
+}
+
+.kafka-independent-status p {
+  min-block-size: 3em;
+  margin: 0;
+  color: #21201c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.site-container .post-content .kafka-independent-status table {
+  inline-size: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.site-container .post-content .kafka-independent-status :is(th, td) {
+  padding: 4px 8px 4px 0;
+  border: 0;
+  border-block-end: 1px solid #e4e3de;
+  background: none;
+  color: #21201c;
+  font: inherit;
+  text-align: start;
+}
+
+.site-container .post-content .kafka-independent-status thead th {
+  color: #63635e;
+}
+
+.site-container .post-content .kafka-independent-status td[data-failed] {
+  color: #c12e46;
+  font-weight: 600;
+}
+
+.site-container .post-content .kafka-independent-status td[data-lag] {
+  color: #866100;
+  font-weight: 600;
+}
+
+@media (max-width: 639px) {
+  .kafka-independent-stage {
+    block-size: 330px;
+  }
+
+  .kafka-independent-label {
+    font-size: 10px;
+  }
+
+  .kafka-independent-label-title {
+    font-size: 13px;
+  }
+
+  .kafka-independent-label-service small {
+    font-size: 9px;
+  }
+
+  .site-container .post-content .kafka-independent-status table {
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kafka-independent-controls button {
+    transition: none;
+  }
+}

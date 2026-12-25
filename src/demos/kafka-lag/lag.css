@@ -1,0 +1,169 @@
+/* Consumer Lag: a producer outpaces a consumer, then the backlog drains. */
+.kafka-lag-demo {
+  margin-block: 32px;
+}
+
+.kafka-lag-demo .article-graphic-title {
+  margin: 0 0 12px;
+}
+
+.kafka-lag-stage {
+  position: relative;
+  block-size: 380px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #f7f6f3;
+}
+
+.kafka-lag-label {
+  white-space: nowrap;
+  pointer-events: none;
+  color: #63635e;
+  font:
+    500 12px/1.2 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+.kafka-lag-label-actor {
+  display: grid;
+  justify-items: center;
+  color: #21201c;
+  font-weight: 600;
+}
+
+.kafka-lag-rate {
+  color: #63635e;
+  font-weight: 500;
+}
+
+.kafka-lag-label-phase {
+  color: #45443e;
+}
+
+.kafka-lag-label-head {
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #21201c;
+  color: #fdfdfc;
+  font-weight: 600;
+}
+
+.kafka-lag-controls,
+.kafka-lag-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kafka-lag-controls {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+
+.kafka-lag-controls button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #21201c;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.kafka-lag-controls button:disabled {
+  color: #8d8c86;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kafka-lag-controls button:not(:disabled):hover {
+    background: #efeee9;
+  }
+}
+
+.kafka-lag-status {
+  display: grid;
+  gap: 8px;
+}
+
+.kafka-lag-status p {
+  margin: 0;
+  color: #21201c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.kafka-lag-status [role="status"] {
+  min-block-size: 3em;
+}
+
+.site-container .post-content .kafka-lag-status .kafka-lag-readout {
+  color: #63635e;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.site-container .post-content .kafka-lag-status table {
+  inline-size: 100%;
+  margin: 4px 0 0;
+  border-collapse: collapse;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.site-container .post-content .kafka-lag-status :is(th, td) {
+  padding: 4px 8px 4px 0;
+  border: 0;
+  border-block-end: 1px solid #e4e3de;
+  background: none;
+  color: #21201c;
+  font: inherit;
+  text-align: start;
+}
+
+.site-container .post-content .kafka-lag-status thead th {
+  color: #63635e;
+}
+
+/* The phase now playing. */
+.site-container .post-content .kafka-lag-status tr[aria-current] :is(th, td) {
+  font-weight: 600;
+}
+
+@media (max-width: 639px) {
+  .kafka-lag-stage {
+    block-size: 220px;
+  }
+
+  .kafka-lag-label {
+    font-size: 10px;
+  }
+
+  /* Slots are too narrow for every number; keep every fourth offset. */
+  .kafka-lag-offset:not(.kafka-lag-major) {
+    display: none;
+  }
+
+  .site-container .post-content .kafka-lag-status table {
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kafka-lag-controls button {
+    transition: none;
+  }
+}

@@ -1,0 +1,135 @@
+import { MeshBasicMaterial, Vector3 } from "three";
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import { assemble } from "~/pieces/model/bench";
+import { createRig } from "~/pieces/model/rig";
+import {
+  figures,
+  foot,
+  machine,
+  questions,
+  ring,
+  scene,
+  tips,
+  type Figure,
+  type SearchMachine,
+} from "./embeddings.machine";
+
+const rest = (one: SearchMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(8);
+};
+const { rig, model, find } = createRig(
+  assemble(scene.build!),
+  () => new MeshBasicMaterial(),
+);
+/** How high each figure stands on the real model, in millimeters. */
+function heights(one: SearchMachine) {
+  scene.set(rig, one)();
+  model.updateMatrixWorld(true);
+  const { group, home } = find("dish");
+  return Object.fromEntries(
+    figures.map((name) => {
+      const at = new Vector3(...foot(name)).sub(home);
+      return [name, group.localToWorld(at).y];
+    }),
+  ) as Record<Figure, number>;
+}
+const matches = (one: SearchMachine) =>
+  Object.entries(heights(one)).flatMap(([name, up]) =>
+    up < ring.up ? [name] : [],
+  );
+/** What a search by meaning compares: the places of the question and a sentence. */
+function cosine(one: SearchMachine, name: Figure) {
+  const [x, , z] = foot(name);
+  const angle = (one.hand.at * Math.PI) / 180;
+  return (x * Math.cos(angle) - z * Math.sin(angle)) / Math.hypot(x, z);
+}
+
+describe("the dish", () => {
+  it("opens beside the cat, and only the cat and the puppy are a match", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ asked: 0, found: true, first: "cat" });
+    expect(matches(one)).toEqual(["cat", "puppy"]);
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({ found: true, first: "cat" });
+    expect(matches(one)).toEqual(["cat", "puppy"]);
+  });
+  it("sinks every figure exactly as far as its cosine says", () => {
+    const one = machine();
+    const check = () => {
+      rest(one);
+      const up = heights(one);
+      const by = (name: Figure) => cosine(one, name);
+      const ranked = figures.toSorted((a, b) => by(b) - by(a));
+      const [first, last] = [ranked[0]!, ranked.at(-1)!];
+      const each = (up[last] - up[first]) / (by(first) - by(last));
+      expect(each).toBeGreaterThan(0);
+      for (const name of figures)
+        expect(up[name]).toBeCloseTo(up[last] - each * (by(name) - by(last)));
+      expect(by(one.now().first)).toBeCloseTo(by(first));
+    };
+    for (const i of questions.keys()) {
+      one.ask(i);
+      check();
+    }
+    for (let turned = 0; turned <= 360; turned += 17) {
+      one.turn(17);
+      one.turn();
+      check();
+    }
+  });
+  it("finds both halves of a question, and nothing for a strange one", () => {
+    const one = machine();
+    one.ask(2);
+    rest(one);
+    expect(one.now()).toMatchObject({ first: "cat", second: "latte" });
+    expect(one.now().equal).toBe(true);
+    expect(matches(one)).toEqual(["cat", "latte"]);
+    one.ask(3);
+    rest(one);
+    // Something is always closest. That doesn't make it a match.
+    expect(one.now()).toMatchObject({ found: true, first: "train" });
+    expect(matches(one)).toEqual([]);
+  });
+  it("takes the short way, and names no answer before it is there", () => {
+    for (const from of questions.keys())
+      for (const to of questions.keys()) {
+        const one = machine();
+        one.ask(from);
+        rest(one);
+        const start = one.hand.at;
+        one.ask(to);
+        expect(Math.abs(one.hand.goal - start)).toBeLessThanOrEqual(180);
+        const seen = [one.now()];
+        while (one.step(1 / 60)) seen.push(one.now());
+        const answers = seen.slice(seen.findIndex(({ found }) => found));
+        expect(new Set(answers.map((now) => JSON.stringify(now))).size).toBe(1);
+      }
+  });
+  it("stays on its foot and says what is closest, whatever the reader does", () => {
+    const next = dice(7);
+    const one = machine();
+    one.arrive();
+    let turned: number | undefined;
+    for (let i = 0; i < 300; i += 1) {
+      const what = next();
+      if (what < 0.2) one.ask(Math.floor(next() * questions.length));
+      else if (what < 0.8)
+        one.turn((turned = (turned ?? 0) + next() * 300 - 90));
+      else one.turn((turned = undefined));
+      for (let moment = next() * 40; moment > 0; moment -= 1) {
+        one.step(1 / 60);
+        expect(one.tipped).toBeLessThanOrEqual(tips.most + 1e-9);
+        const now = one.now();
+        const best = Math.max(...figures.map((name) => cosine(one, name)));
+        expect(cosine(one, now.first)).toBeGreaterThan(best - 0.03);
+        expect(scene.says(now)).toMatch(/^[A-Z].{10,78}\.$/);
+      }
+    }
+    one.turn();
+    rest(one);
+    expect(one.hand.still).toBe(true);
+  });
+});

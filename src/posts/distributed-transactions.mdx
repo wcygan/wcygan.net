@@ -2,67 +2,25 @@
 title: Distributed Transactions
 date: "2026-09-27T12:00:00-05:00"
 description: Committing changes across multiple shards
+idea: Everyone promises first. Only then does anyone commit.
 tags: [Distributed Systems, Databases]
 relatedReading: Database Internals
 ---
 
-import { DatabaseInternalsReference } from "~/components/DatabaseInternalsReference";
-import { TwoPhasePrepareDemo } from "~/components/TwoPhasePrepareDemo";
-import { TwoPhaseDecisionDemo } from "~/components/TwoPhaseDecisionDemo";
-import { ReplicatedShardsDemo } from "~/components/ReplicatedShardsDemo";
+import { Sources } from "~/pieces";
+import { databaseInternals } from "~/lib/database-internals";
+import { TwoPhases } from "./distributed-transactions";
 
-<DatabaseInternalsReference
-  chapters={[
-    {
-      number: 13,
-      concept: "Two-phase commit and distributed transaction protocols",
-    },
-  ]}
-/>
+[Distributed transactions](https://en.wikipedia.org/wiki/Distributed_transaction) change data on more than one database node. Say $50 moves from an account in database A to one in database B. [Two-phase commit](https://en.wikipedia.org/wiki/Two-phase_commit_protocol) gives both nodes the same outcome: commit or abort.
 
-[Distributed transactions](https://en.wikipedia.org/wiki/Distributed_transaction) change data on more than one database node. [Atomic commit](https://en.wikipedia.org/wiki/Atomic_commit) gives all participants one outcome: commit or abort. [Two-Phase Commit](https://en.wikipedia.org/wiki/Two-phase_commit_protocol) (2PC) is a common way to reach that outcome.
+First, a coordinator asks each one to prepare. A node that can commit saves the change, locks the rows, and votes yes. When everyone has voted yes, the coordinator records its decision in storage that survives a restart, and then tells them to commit. If anyone votes no, it tells them to abort.
 
-## Two-Phase Commit
+In MySQL, the coordinator asks with [`XA PREPARE`](https://dev.mysql.com/doc/refman/8.4/en/xa-states.html), and `Query OK` is a yes. Here it stops after it has told only one of the two databases:
 
-A coordinator manages the transaction. The database nodes taking part in the transaction are called participants. First, the coordinator asks whether each participant can commit. Then, based on how the participants vote, it sends everyone the same decision (either commit or abort).
+<TwoPhases />
 
-### Phase One: Prepare
+A node that voted yes cannot give up just because it is tired of waiting. The coordinator may already have told another node to commit. Until the decision arrives, it can stay [blocked](https://www.cs.ubc.ca/~bestchai/teaching/cs416_2016w2/lectures/lecture-mar22-part2.pdf#page=2), holding its locks. When the coordinator is back, it finds the decision in its log, and tells the nodes that are still waiting.
 
-The coordinator sends **PREPARE** to every participant, asking whether it can commit.
+Distributed SQL databases such as [Spanner](https://cloud.google.com/spanner), [TiDB](https://www.pingcap.com/tidb/), [YugabyteDB](https://www.yugabyte.com/), and [CockroachDB](https://www.cockroachlabs.com/product/overview/) coordinate transactions across shards, and use [consensus](/consensus) to keep copies of each shard.
 
-After PREPARE arrives each participant checks whether it can commit. A yes voter saves its prepared state and sends **YES**. A no voter rolls back its local transaction, releases its locks, and sends **NO**.
-
-<TwoPhasePrepareDemo />
-
-### Phase Two: Commit or Abort
-
-If everyone votes yes, the coordinator chooses **COMMIT**. If anyone votes no, it chooses **ABORT**. It can also abort if a vote does not arrive in time, as long as it has not already recorded commit. It records the decision in storage that survives a restart before sending it.
-
-Each participant saves the outcome so it survives a restart, then commits its changes or rolls back its local transaction. It releases its locks and sends an acknowledgement.
-
-<TwoPhaseDecisionDemo />
-
-## Guarantees and Costs
-
-2PC coordinates participants on a single commit-or-abort decision.
-
-That coordination has a cost:
-
-- Votes and decisions require network round trips.
-- The coordinator and participants must durably record information for recovery.
-- The coordinator waits for every participant’s vote, so a slow participant can delay the decision.
-- After voting yes, participants may hold locks while waiting for the decision, blocking other work.
-
-## Failures and Recovery
-
-A participant that voted yes cannot safely abort just because it times out. The coordinator may already have recorded commit and told another participant. If the decision is unavailable, the prepared participant can remain [blocked](https://www.cs.ubc.ca/~bestchai/teaching/cs416_2016w2/lectures/lecture-mar22-part2.pdf#page=2), holding locks while it waits.
-
-## Distributed SQL
-
-Distributed SQL databases combine transaction coordination across shards with consensus replication within each shard. Systems such as [Spanner](https://cloud.google.com/spanner), [TiDB](https://www.pingcap.com/tidb/), [YugabyteDB](https://www.yugabyte.com/), and [CockroachDB](https://www.cockroachlabs.com/product/cockroachdb/) use these building blocks to keep transactions consistent across replicated data.
-
-### Replicated Shards
-
-Each participant in the 2PC exchange can itself be a replicated shard. A shard leader waits for its local consensus group to durably prepare the change before voting YES. The coordinator then gathers one vote from each shard and records a single transaction decision.
-
-<ReplicatedShardsDemo />
+<Sources items={[databaseInternals(13)]} />

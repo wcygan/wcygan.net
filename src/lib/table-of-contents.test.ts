@@ -24,18 +24,15 @@ describe("table of contents helpers", () => {
     expect(uniqueHeadingId("References", usedIds)).toBe("references-2");
   });
 
-  it("only shows a table of contents for posts with multiple headings", () => {
+  it("shows a table of contents only for a title and three or more parts", () => {
+    const items = ["Title", "One", "Two", "Three"].map((title) => ({
+      id: title.toLowerCase(),
+      title,
+      depth: 2 as const,
+    }));
+
     expect(shouldShowTableOfContents(undefined)).toBe(false);
-    expect(
-      shouldShowTableOfContents([
-        { id: "references", title: "References", depth: 2 },
-      ]),
-    ).toBe(false);
-    expect(
-      shouldShowTableOfContents([
-        { id: "workflows", title: "Workflows", depth: 2 },
-        { id: "activities", title: "Activities", depth: 2 },
-      ]),
-    ).toBe(true);
+    expect(shouldShowTableOfContents(items.slice(0, 3))).toBe(false);
+    expect(shouldShowTableOfContents(items)).toBe(true);
   });
 });

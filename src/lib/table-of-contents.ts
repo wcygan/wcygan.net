@@ -32,8 +32,9 @@ export function uniqueHeadingId(
   return `${baseId}-${previousUses}`;
 }
 
+/** A short post needs no list: only its title and three or more parts do. */
 export function shouldShowTableOfContents(
   items: readonly TableOfContentsItem[] | undefined,
 ): boolean {
-  return (items?.length ?? 0) >= 2;
+  return (items?.length ?? 0) >= 4;
 }

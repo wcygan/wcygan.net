@@ -1,7 +1,7 @@
 /**
  * Celld diagrams use the PlanetScale standalone light palette.
  * Hex strings are intentional at the Three.js/Canvas color boundary; matching
- * editorial CSS tokens use the same sRGB values in app.css.
+ * editorial CSS tokens use the same sRGB values in draft-figures.css.
  * Use semantic color with labels and geometry, never as the sole state cue.
  */
 export const CELLD_COLORS = {

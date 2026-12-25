@@ -2,29 +2,24 @@
 title: ASCII Animation
 date: May 1, 2026
 description: Building ASCII animations for the web
+idea: Photograph a spinning model, and turn every photo into letters.
 tags: [Animation, ASCII, Web]
 ---
 
 import { RotatingHotdog } from "~/components/RotatingHotdog";
+import { Page } from "./ascii-animation";
 
 <RotatingHotdog />
 
-The [Ghostty](https://ghostty.org/) animation is really cool, so I animated a [Hot Dog](https://poly.pizza/m/eiPR4iwcYpa) (and other things).
+The [Ghostty](https://ghostty.org/) animation is really cool, so I animated a [hot dog](https://poly.pizza/m/eiPR4iwcYpa) ([and other things](https://github.com/wcygan/rotating-animations)).
 
-## How it works
+1. **Find a 3D model.** Mine came from [Poly Pizza](https://poly.pizza/).
+2. **Spin it and take photos.** [Blender](https://www.blender.org/) turns it a full circle and saves 60 to 120 images.
+3. **Turn each photo into letters.** A Python script lays a grid of 100 by 41 cells over it. Every cell becomes one character with a color.
+4. **Flip through them.** The browser gets only these pages of letters, and shows about 30 a second.
 
-The pipeline goes from a 3D model to a rotating ASCII flipbook in four stages:
+A page is only text. Neighboring letters of the same color share a `<span>`, and its class gives them that color:
 
-1. **Start with a 3D model.** The source is a `.glb` file (which I found on [Poly Pizza](https://poly.pizza/)).
-2. **Spin it and take photos.** [Blender](https://www.blender.org/) loads the model, points a camera at it, and saves 60 to 120 images as it rotates a full 360°. Each image is one frame of the spin.
-3. **Turn each photo into ASCII art.** A Python script scans each image in a grid. For every cell it picks a character and tags it with a color. All the frames are saved together in one file.
-4. **Flipbook it in the browser.** The page loads that file and swaps which frame is on screen about 30 times a second.
+<Page />
 
-## References
-
-[wcygan/rotating-animations](https://github.com/wcygan/rotating-animations)
-
-## Credits
-
-- Hot dog by jeremy [[CC-BY](https://creativecommons.org/licenses/by/3.0/)] via [Poly Pizza](https://poly.pizza/m/eiPR4iwcYpa)
-- Penguin by Poly by Google [[CC-BY](https://creativecommons.org/licenses/by/3.0/)] via [Poly Pizza](https://poly.pizza/m/fBXvsC6pe_V)
+The hot dog is by jeremy ([CC-BY](https://creativecommons.org/licenses/by/3.0/)), via Poly Pizza.

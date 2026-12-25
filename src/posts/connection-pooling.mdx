@@ -1,42 +1,24 @@
 ---
 title: Connection Pooling
 date: September 4, 2026
-description: Reusing database connections to cut latency and resource cost
+description: How one slow query can exhaust the pool
+idea: One slow query, repeated, can hold every connection.
 tags: [Databases, Performance, Architecture]
 image: /connection-pooling/night-spa.webp
 imageAlt: A crowded thermal bath at night, lit in red and blue, full of swimmers
 imageCaption: "Partying in Széchenyi."
 ---
 
-import { PlanetScaleConnectionPoolDemo } from "~/components/PlanetScaleConnectionPoolDemo";
-import { ConnectionPoolExhaustionDemo } from "~/components/ConnectionPoolExhaustionDemo";
-import { ConnectionScalingCurveDemo } from "~/components/ConnectionScalingCurveDemo";
-import { ConnectionServerBoardDemo } from "~/components/ConnectionServerBoardDemo";
+import { Pool } from "./connection-pooling";
 
-Every query sent to MySQL requires a network transport channel. Establishing a new TCP connection for each incoming web request quickly causes connection overhead, resulting in worse application performance.
+Some microservice at work had a `SELECT * FROM table;` hidden inside it on an infrequently used codepath. The service eventually received a traffic surge, and that [full table scan](https://en.wikipedia.org/wiki/Full_table_scan) took 30+ seconds against a very large table. The same query began hogging all of the connections in the pool, which led to service disruption.
 
-Connection pooling solves this bottleneck by keeping a fixed pool of established connections ready in application memory. Incoming client requests borrow an idle connection, send their SQL query over the existing socket, and return the connection to the pool upon completion.
+A connection pool keeps a fixed number of open database connections. A request borrows one, sends its query, and gives the connection back when it is done. This saves opening a new connection for each request, but it only works while queries give their connections back quickly.
 
-<PlanetScaleConnectionPoolDemo />
+This pool has four connections. The slow query is orange, and quick lookups by ID are blue:
 
-## Why not spin up thousands of connections?
+<Pool />
 
-A connection is not free. Each one costs MySQL a thread and several megabytes of memory, so a big pool makes every query slower instead of faster.
+The lookups that wait don't show up in MySQL's [process list](https://dev.mysql.com/doc/refman/8.4/en/show-processlist.html). They are still in the service, because they have no connection yet.
 
-**Threads**: MySQL runs one operating-system thread per connection. Two hundred connections means two hundred threads, and every running query competes for CPU time. Once the number of running queries passes the number of CPU cores, the operating system spends its time switching between threads instead of running queries. Throughput falls.
-
-**Memory**: Each connection allocates buffers for sorting, joining, and reading data — often several megabytes. These buffers are allocated only when a query needs them, so memory use is spiky. Four hundred idle connections may fit comfortably in memory, then one busy period with large sorts on many connections at once can exhaust the server's memory.
-
-## How many connections is realistic?
-
-A common starting point for transactional workloads is `pool size = CPU cores × 2–10`, tuned up for workloads that wait on disk or network. On a 4-core server, tens of connections doing useful work beats hundreds of connections fighting each other.
-
-<ConnectionScalingCurveDemo />
-
-<ConnectionServerBoardDemo />
-
-## War Story: Connection Pool Exhaustion
-
-Some microservice at work had a `SELECT * FROM table;` hidden inside it on an infrequently used codepath. This service eventually received a traffic surge that led to connection pool exhaustion and service disruption. This was due to the [full table scan](https://en.wikipedia.org/wiki/Full_table_scan) taking 30+ seconds against a very large table, and the same query began hogging all connections in the pool.
-
-<ConnectionPoolExhaustionDemo />
+A bigger pool would let more of these scans run at once. MySQL also [dedicates a thread to each connection](https://dev.mysql.com/doc/refman/8.4/en/connection-interfaces.html), and once the number of running queries passes the number of CPU cores, they compete for CPU time.

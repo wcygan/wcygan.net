@@ -2,114 +2,92 @@
  * @vitest-environment jsdom
  */
 
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdentityCard } from "./IdentityCard";
 
-class IntersectionObserverStub {
-  observe() {}
-  disconnect() {}
+const { createIdentityScene } = vi.hoisted(() => ({
+  createIdentityScene: vi.fn(),
+}));
+vi.mock("./identity-models/scene", () => ({ createIdentityScene }));
+
+const POSTERS = [
+  "/identity-card/github-model.webp",
+  "/identity-card/linkedin-model.webp",
+  "/identity-card/projects-model.webp",
+];
+
+function stubBrowser({ reducedMotion = false } = {}) {
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private notify: IntersectionObserverCallback) {}
+      observe() {
+        this.notify(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        );
+      }
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: reducedMotion,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
 }
 
-function useBrowserIdentity({
-  maxTouchPoints = 0,
-  platform = "MacIntel",
-  userAgent,
-}: {
-  maxTouchPoints?: number;
-  platform?: string;
-  userAgent: string;
-}) {
-  Object.defineProperties(window.navigator, {
-    maxTouchPoints: { configurable: true, value: maxTouchPoints },
-    platform: { configurable: true, value: platform },
-    userAgent: { configurable: true, value: userAgent },
-  });
-}
+const linksOf = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>(".identity-card__links")!;
+const postersOf = (container: HTMLElement) =>
+  [...container.querySelectorAll("img")].map((img) => img.getAttribute("src"));
 
-describe("IdentityCard transparent video compatibility", () => {
+describe("IdentityCard models", () => {
+  const scene = { setActive: vi.fn(), dispose: vi.fn() };
+
   beforeEach(() => {
-    vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    );
+    createIdentityScene.mockReset().mockReturnValue(scene);
+    scene.dispose.mockReset();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   });
 
   afterEach(() => {
     cleanup();
-    Reflect.deleteProperty(window.navigator, "maxTouchPoints");
-    Reflect.deleteProperty(window.navigator, "platform");
-    Reflect.deleteProperty(window.navigator, "userAgent");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  it("mounts the three HEVC-alpha videos in Safari", async () => {
-    useBrowserIdentity({
-      userAgent:
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
-        "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-    });
+  it("keeps the stills until the live models have drawn", async () => {
+    stubBrowser();
+    const { container, unmount } = render(<IdentityCard variant="full" />);
+    expect(postersOf(container)).toEqual(POSTERS);
 
-    const { container } = render(<IdentityCard variant="full" />);
+    await waitFor(() => expect(createIdentityScene).toHaveBeenCalledOnce());
+    expect(linksOf(container).dataset.live).toBe("false");
+    act(() => createIdentityScene.mock.calls[0]![0].onReady());
+    expect(linksOf(container).dataset.live).toBe("true");
 
-    await waitFor(() => {
-      expect(container.querySelectorAll("video")).toHaveLength(3);
-    });
-    expect(
-      [...container.querySelectorAll("video source")].map((source) => ({
-        src: source.getAttribute("src"),
-        type: source.getAttribute("type"),
-      })),
-    ).toEqual([
-      {
-        src: "/identity-card/github-spin-safari.mov",
-        type: 'video/quicktime; codecs="hvc1"',
-      },
-      {
-        src: "/identity-card/linkedin-spin-safari.mov",
-        type: 'video/quicktime; codecs="hvc1"',
-      },
-      {
-        src: "/identity-card/die-spin-safari.mov",
-        type: 'video/quicktime; codecs="hvc1"',
-      },
-    ]);
+    unmount();
+    expect(scene.dispose).toHaveBeenCalledOnce();
   });
 
-  it("mounts the three VP9 videos in Chromium", async () => {
-    useBrowserIdentity({
-      userAgent:
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
-    });
-
+  it("returns to the stills when WebGL is lost", async () => {
+    stubBrowser();
     const { container } = render(<IdentityCard variant="full" />);
+    await waitFor(() => expect(createIdentityScene).toHaveBeenCalledOnce());
+    act(() => createIdentityScene.mock.calls[0]![0].onReady());
+    act(() => createIdentityScene.mock.calls[0]![0].onLost());
+    expect(linksOf(container).dataset.live).toBe("false");
+    expect(scene.dispose).toHaveBeenCalledOnce();
+  });
 
-    await waitFor(() => {
-      expect(container.querySelectorAll("video")).toHaveLength(3);
-    });
-    expect(
-      [...container.querySelectorAll("video source")].map((source) =>
-        source.getAttribute("src"),
-      ),
-    ).toEqual([
-      "/identity-card/github-spin.webm",
-      "/identity-card/linkedin-spin.webm",
-      "/identity-card/die-spin.webm",
-    ]);
+  it("shows only the stills under reduced motion", async () => {
+    stubBrowser({ reducedMotion: true });
+    const { container } = render(<IdentityCard variant="full" />);
+    await act(async () => {});
+    expect(postersOf(container)).toEqual(POSTERS);
+    expect(createIdentityScene).not.toHaveBeenCalled();
   });
 });

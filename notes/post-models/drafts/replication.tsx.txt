@@ -1,0 +1,38 @@
+import { useState } from "react";
+import { Button, Switch } from "~/pieces";
+import { Model } from "~/pieces/model";
+import { machine, scene, total } from "./replication.machine";
+import still from "./replication.still.webp";
+
+export function Lag() {
+  const [one] = useState(machine);
+  return (
+    <Model machine={one} scene={scene} still={still}>
+      {({ written, applied, open }) => (
+        <>
+          {applied === total ? (
+            <Button room="Reset" onClick={() => one.again()}>
+              Reset
+            </Button>
+          ) : (
+            <Button
+              room="Reset"
+              disabled={written === total}
+              onClick={() => one.write()}
+            >
+              Write
+            </Button>
+          )}
+          <Switch
+            label="Network"
+            on={open}
+            onChange={(on) => one.connect(on)}
+          />
+          <Button kind="other" onClick={() => one.apply()}>
+            Apply
+          </Button>
+        </>
+      )}
+    </Model>
+  );
+}

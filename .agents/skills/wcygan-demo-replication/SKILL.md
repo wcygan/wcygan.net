@@ -5,6 +5,10 @@ description: Replicate an external interactive demo or visualization on wcygan.n
 
 # wcygan.net Demo Replication
 
+> Posts are drawn with Pieces: see `src/pieces/README.md`. Copy an external demo
+> only when the user asks for that demo itself. To teach the same lesson, draw it
+> with Pieces.
+
 Replicate one external demo at a time. The strategy is **source-first**: read
 the real rendered demo in a testing browser before writing code, and let the
 frame trace decide the representation — reimplement from scratch only when the
@@ -50,7 +54,7 @@ replacing a first-pass demo that already exists in the repository.
      switching from measured stage width, and a Replay control that resets
      `iframe.src`. Keep source attribution in the figcaption.
    - _Reimplement_: deterministic model in `src/demos/<name>/`, component,
-     CSS class family in `src/styles/app.css`, accessibility text, reduced
+     CSS class family in its own stylesheet, accessibility text, reduced
      motion, per the editorial contract.
 7. **Verify by diff against the trace.** Render the copy, capture the same
    phases traced in step 3, and compare frame by frame. Run model tests,

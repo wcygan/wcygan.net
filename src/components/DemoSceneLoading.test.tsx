@@ -1,11 +1,7 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DatabaseLogDemo } from "./DatabaseLogDemo";
-import { DatabaseLogReplicationDemo } from "./DatabaseLogReplicationDemo";
 import { KafkaPartitioningDemo } from "./KafkaPartitioningDemo";
-import { FailureDetectorDemo } from "./FailureDetectorDemo";
-import { RaftElectionDemo } from "./RaftElectionDemo";
 import { TidbArchitectureDemo } from "./TidbArchitectureDemo";
 import { TidbSecondaryIndexDemo } from "./TidbSecondaryIndexDemo";
 
@@ -18,17 +14,9 @@ const scene = vi.hoisted(() => ({
     return null;
   },
 }));
-vi.mock("~/demos/database-log/Scene", () => ({ default: scene.component }));
-vi.mock("~/demos/database-log-replication/Scene", () => ({
-  default: scene.component,
-}));
 vi.mock("~/demos/kafka-partitioning/Scene", () => ({
   default: scene.component,
 }));
-vi.mock("~/demos/failure-detectors/Scene", () => ({
-  default: scene.component,
-}));
-vi.mock("~/demos/raft-election/Scene", () => ({ default: scene.component }));
 vi.mock("~/demos/tidb-architecture/Scene", () => ({
   default: scene.component,
 }));
@@ -75,11 +63,7 @@ afterEach(() => {
 });
 
 const demos = [
-  DatabaseLogDemo,
-  DatabaseLogReplicationDemo,
   KafkaPartitioningDemo,
-  FailureDetectorDemo,
-  RaftElectionDemo,
   TidbArchitectureDemo,
   TidbSecondaryIndexDemo,
 ];

@@ -1,0 +1,518 @@
+import {
+  Glide,
+  Machine,
+  mix,
+  Player,
+  smooth,
+  toward,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * Two stools and five legs. A stool belongs to a machine that wants to lead, and each
+ * leg is the one vote of a machine. It can be under one stool at a time, and it goes
+ * back to its hole only when a new term begins.
+ *
+ * No rule here says who leads. A stool that comes to its feet sinks as far as its
+ * lowest points let it. Three legs hold it, and over two it topples.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const names = ["A", "B"] as const;
+export type Name = (typeof names)[number];
+const other = { A: "B", B: "A" } as const;
+
+const RAD = Math.PI / 180;
+const view = { turn: -12, lean: 26, at: [0, 36, 0], across: 312 } as const;
+
+const board = { high: 13, place: 56, apart: 92, waist: 15, bend: 24 } as const;
+/** Where the legs stand before they are used, one for each machine. */
+export const holes = [-36, -18, 0, 18, 36] as const;
+const hole = { radius: 7.6, deep: 8, collar: 1.1 } as const;
+const seat = { radius: 46, high: 17, plate: 39, step: 6, round: 4 } as const;
+/** A stool has room for this many legs. */
+export const full = 3;
+const leg = { long: 66, into: 8, radius: 7, foot: 5.6, round: 4 } as const;
+/** Where a leg enters the seat, and how far it leans outward there. */
+const socket = { out: 26, lean: 10 } as const;
+
+/** Falling is slower than life, so that the reader can follow it. */
+const falling = { pull: 800, knock: 0.34, push: 170, still: 16 } as const;
+/** A hand sets a stool down on two of its legs like this, and lets go. */
+const setDown = -9;
+
+// ---- places and directions
+
+const plus = (a: Vector, b: Vector, by = 1): Vector => [
+  a[0] + b[0] * by,
+  a[1] + b[1] * by,
+  a[2] + b[2] * by,
+];
+const times = (a: Vector, by: number) => plus([0, 0, 0], a, by);
+const cross = (a: Vector, b: Vector): Vector => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const dot = (a: Vector, b: Vector) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** Turns a direction around an axis, counterclockwise when you look against it. */
+const around = (a: Vector, axis: Vector, angle: number): Vector => {
+  const [c, s] = [Math.cos(angle * RAD), Math.sin(angle * RAD)];
+  const flat = plus(times(a, c), cross(axis, a), s);
+  return plus(flat, axis, dot(a, axis) * (1 - c));
+};
+const up: Vector = [0, 1, 0];
+/** The stools stand as the reader sees them: to their right, and toward them. */
+const right = around([1, 0, 0], up, view.turn);
+const front = around([0, 0, 1], up, view.turn);
+
+/** The edges of a seat that can touch the board: how far out, how high, how round. */
+const edges = [
+  [seat.plate, 1.4 - seat.high / 2, 1.4],
+  [seat.radius, seat.step + seat.round - seat.high / 2, seat.round],
+  [seat.radius, seat.high / 2 - seat.round, seat.round],
+] as const;
+
+export class Stool {
+  /** 0 on its feet, and 180 on its back. */
+  readonly turn = new Glide(180, { fast: 460, quick: 1700 });
+  /** How far it leans toward its third leg, or toward where that is missing. */
+  readonly lean = new Glide(0, { fast: 170, quick: 900 });
+  /** How many legs are in its seat. */
+  legs = 0;
+  /** What moves it: a hand, its weight on its feet, or a push onto its back. */
+  by: "hand" | "weight" | "push" | undefined;
+  /** Which way is out: A is on the left, and B on the right. */
+  readonly side: 1 | -1;
+  /** Toward each leg while it stands. On its back, left and right are swapped. */
+  readonly ways: readonly [Vector, Vector, Vector];
+  readonly leans: Vector;
+  /** How far it leans when it has toppled over two legs. */
+  readonly toppled: number;
+
+  constructor(readonly name: Name) {
+    this.side = name === "A" ? -1 : 1;
+    const way = (angle: number) => {
+      const [c, s] = [Math.cos(angle * RAD), Math.sin(angle * RAD)];
+      return plus(times(right, c * this.side), front, s);
+    };
+    this.ways = [way(150), way(270), way(30)];
+    this.leans = cross(up, this.ways[2]);
+    let [low, high] = [0, 80];
+    while (high - low > 1e-6) {
+      const [a, b] = [mix(low, high, 0.4), mix(low, high, 0.6)];
+      if (this.rests(0, a, 2) < this.rests(0, b, 2)) high = b;
+      else low = a;
+    }
+    this.toppled = low;
+  }
+  /** Whether it lies on its back, where legs can be put into it. */
+  get lies() {
+    return !this.by && this.turn.at === 180;
+  }
+
+  /** It turns a bit as it topples, so that both of its legs can be seen. */
+  twist(lean = this.lean.at) {
+    return this.side * 0.36 * Math.max(0, lean);
+  }
+  /** Turns a direction with the stool. */
+  aim(a: Vector, turn: number, lean: number) {
+    const turned = around(a, front, -this.side * turn);
+    return around(around(turned, this.leans, lean), up, this.twist(lean));
+  }
+  /** Both ends of a leg, from the middle of the seat. */
+  ends(i: number, turn = this.turn.at, lean = this.lean.at) {
+    const out = this.ways[i]!;
+    const [c, s] = [Math.cos(socket.lean * RAD), Math.sin(socket.lean * RAD)];
+    const way = plus(times(up, -c), out, s);
+    const from = plus(times(out, socket.out), up, -seat.high / 2);
+    return [
+      this.aim(plus(from, way, -leg.into), turn, lean),
+      this.aim(plus(from, way, leg.long - leg.into), turn, lean),
+    ] as const;
+  }
+  /**
+   * How high the middle of its seat is above the board when it rests on it: on its
+   * feet, on its back, or on whatever is its lowest point.
+   */
+  rests(turn = this.turn.at, lean = this.lean.at, legs = this.legs) {
+    const level = this.aim(up, turn, lean)[1];
+    const steep = Math.sqrt(Math.max(0, 1 - level ** 2));
+    let low = 0;
+    for (const [radius, high, round] of edges)
+      low = Math.min(low, high * level - (radius - round) * steep - round);
+    for (let i = 0; i < legs; i += 1) {
+      const [from, foot] = this.ends(i, turn, lean);
+      const down = (foot[1] - from[1]) / leg.long;
+      const aside = (leg.foot - leg.round) * Math.sqrt(1 - down ** 2);
+      low = Math.min(low, foot[1] - leg.round * (1 + down) - aside);
+    }
+    return -low;
+  }
+  /** The middle of the seat. */
+  middle(): Vector {
+    const { turn, lean } = this;
+    const high = this.rests() + 9 * Math.sin(turn.at * RAD) ** 2;
+    const place: Vector = [this.side * board.apart, board.high + high, 0];
+    // Its feet slip a bit as it topples.
+    const [c, s] = [Math.cos(lean.at * RAD), Math.sin(lean.at * RAD)];
+    const slips = 0.45 * (18 * (c - 1) + 66 * s);
+    return plus(place, around(this.ways[2], up, this.twist()), slips);
+  }
+
+  /** A hand puts it on its feet, or on its back. */
+  lift(way: "feet" | "back") {
+    this.by = "hand";
+    this.turn.goal = way === "feet" ? 0 : 180;
+    this.lean.goal = way === "feet" ? setDown : 0;
+  }
+  /** A push, and it falls on its back. */
+  push() {
+    if (this.by === "hand") return this.lift("back");
+    this.by = "push";
+    this.turn.at = 0.1;
+    this.turn.speed = falling.push;
+  }
+  /** Its weight turns it until its lowest points hold it, at `rest`. */
+  #fall(
+    angle: Glide,
+    high: (at: number) => number,
+    rest: number,
+    seconds: number,
+  ) {
+    const steep = () => high(angle.at + 0.02) - high(angle.at - 0.02);
+    const before = steep();
+    angle.speed -= before * 25 * falling.pull * seconds;
+    angle.at += angle.speed * seconds;
+    // It knocks against the board where another edge or foot begins to carry it.
+    if (before * angle.speed > 0 || steep() * angle.speed < 0) return;
+    angle.speed *= falling.knock;
+    if (Math.abs(angle.speed) > falling.still || Math.abs(angle.at - rest) > 2)
+      return;
+    angle.put(rest);
+    this.by = undefined;
+  }
+  step(seconds: number) {
+    const { turn, lean } = this;
+    if (this.by === "hand") {
+      const turns = turn.step(seconds);
+      if (!lean.step(seconds) && !turns)
+        this.by = turn.at ? undefined : "weight";
+    } else if (this.by === "weight") {
+      const rest = this.legs === full ? 0 : this.toppled;
+      this.#fall(lean, (at) => this.rests(0, at), rest, seconds);
+    } else if (this.by === "push") {
+      lean.at = toward(lean.at, 0, 120 * seconds);
+      this.#fall(turn, (at) => this.rests(at, 0), 180, seconds);
+    }
+    return this.by !== undefined;
+  }
+}
+
+interface Leg {
+  /** The stool it is under, or on its way to or from, and its place there. */
+  stool: Name;
+  place: number;
+  /** 0 in its hole, and 1 in the seat. */
+  way: Glide;
+}
+
+export interface Election {
+  term: number;
+  /** How many votes each of them has in this term. */
+  A: number;
+  B: number;
+  /** Who led the term before. */
+  crashed?: Name;
+  /** Whether it is just crashing, and the votes go back. */
+  over: boolean;
+}
+
+export class ElectionMachine extends Machine<Election> {
+  term = 1;
+  readonly stools = { A: new Stool("A"), B: new Stool("B") };
+  readonly legs = holes.map(
+    (): Leg => ({ stool: "A", place: 0, way: new Glide(0, { fast: 2.3 }) }),
+  );
+  readonly #player = new Player();
+  /** Votes that the reader has given, and that are still in their holes. */
+  #given: Name[] = [];
+  /** Seconds until the next leg can go. */
+  #pause = 0;
+  #over = false;
+  #crashed?: Name;
+
+  constructor() {
+    super();
+    // The page opens as A leads: it has three votes, and B has its own.
+    for (const name of ["B", "A", "A", "A"] as const)
+      this.#cast(name)!.way.put(1);
+    this.stools.A.turn.put(0);
+    for (const name of names) this.stools[name].legs = this.votes(name);
+  }
+
+  protected greet() {
+    this.press("B");
+  }
+  /** Who leads crashes, and anyone else gets a vote. */
+  press(name: Name) {
+    if (this.votes(name) === full) this.#player.play(this.#crash(name));
+    // It hears nothing until it is back.
+    else if (!this.#over || name !== this.#crashed) this.#given.push(name);
+    this.begin();
+  }
+
+  /** The next leg goes to a stool: the nearest one, so that none is in its way. */
+  #cast(name: Name) {
+    const place = this.legs.filter(
+      ({ stool, way }) => stool === name && way.goal,
+    ).length;
+    const free = this.legs.filter(({ way }) => !way.goal);
+    const next = name === "A" ? free[0] : free.at(-1);
+    if (place === full || !next) return undefined;
+    next.stool = name;
+    next.place = place;
+    next.way.goal = 1;
+    return next;
+  }
+  /** The leader falls. That ends the term, and everyone can vote again. */
+  *#crash(name: Name): Script {
+    const { [name]: leader, [other[name]]: rival } = this.stools;
+    this.#over = true;
+    this.#crashed = name;
+    this.#given = [];
+    this.term += 1;
+    for (const { way } of this.legs) if (way.at < 1) way.goal = 0;
+    leader.push();
+    yield 0.3;
+    if (!rival.lies) rival.lift("back");
+    yield () => leader.lies && rival.lies;
+    for (const { way } of this.legs.filter(({ way }) => way.goal)) {
+      way.goal = 0;
+      yield 0.07;
+    }
+    yield () => this.legs.every(({ way }) => way.still);
+    this.#over = false;
+    // The other one notices it first, and votes for itself.
+    this.#given.unshift(rival.name);
+  }
+
+  votes(name: Name) {
+    if (this.#over) return 0;
+    return this.legs.filter(({ stool, way }) => stool === name && way.at === 1)
+      .length;
+  }
+  protected read(): Election {
+    return {
+      term: this.term,
+      A: this.votes("A"),
+      B: this.votes("B"),
+      ...(this.#crashed && { crashed: this.#crashed }),
+      over: this.#over,
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    this.#pause = Math.max(0, this.#pause - seconds);
+    while (this.#given.length && !this.#pause && !this.#over)
+      if (this.#cast(this.#given.shift()!)) this.#pause = 0.2;
+    moving = moving || this.#given.length > 0;
+    for (const { way } of this.legs) moving = way.step(seconds) || moving;
+    const all = this.votes("A") + this.votes("B") === holes.length;
+    for (const name of names) {
+      const stool = this.stools[name];
+      const rival = this.stools[other[name]];
+      stool.legs = this.legs.filter(
+        (one) => one.stool === name && one.way.at === 1,
+      ).length;
+      // With its third leg it gets up. When no leg is left, the other one tries too.
+      const tries = all && !rival.by && !rival.lies;
+      if (!this.#over && stool.lies && (stool.legs === full || tries))
+        stool.lift("feet");
+      moving = stool.step(seconds) || moving;
+    }
+    return moving;
+  }
+
+  /** Both ends of a leg. */
+  where(i: number): readonly [Vector, Vector] {
+    const { stool: name, place, way } = this.legs[i]!;
+    const stool = this.stools[name];
+    const home: Vector = [holes[i]!, board.high - hole.deep, 0];
+    const from = [home, plus(home, up, leg.long)] as const;
+    const middle = stool.middle();
+    const to = stool.ends(place).map((end) => plus(middle, end));
+    const across = smooth((way.at - 0.14) / 0.72);
+    const high = 30 * 4 * way.at * (1 - way.at);
+    return from.map((end, k) => {
+      const [x, y, z] = end.map((v, j) => mix(v, to[k]![j]!, across));
+      return [x!, y! + high, z!] as const;
+    }) as unknown as readonly [Vector, Vector];
+  }
+}
+
+export const machine = () => new ElectionMachine();
+
+type Bench = Parameters<NonNullable<ModelScene<never>["build"]>>[0];
+type Solid = ReturnType<Bench["turned"]>;
+/** Something round is drawn with more corners than anyone sees, unless it is small. */
+const larger = (small: Solid, by: number): Solid => ({
+  ...small,
+  positions: small.positions.map((v) => v * by),
+});
+
+/** Two round places with a waist between them, as seen from above. */
+function outline({ arc }: Bench) {
+  const { place, apart, waist, bend } = board;
+  const middle = apart - Math.sqrt((place + bend) ** 2 - (waist + bend) ** 2);
+  const angle = Math.atan2(waist + bend, middle - apart) / RAD;
+  const half = [
+    ...arc(place, -angle, angle, [apart, 0]),
+    ...arc(bend, angle - 180, -90, [middle, waist + bend]).slice(1),
+    ...arc(bend, -90, -angle, [-middle, waist + bend]).slice(0, -1),
+  ];
+  return [...half, ...half.map(([x, y]): Point => [-x, -y])];
+}
+
+const lots = (votes: number) => (votes === 1 ? "1 vote" : `${votes} votes`);
+
+export const scene: ModelScene<ElectionMachine> = {
+  label:
+    "Two stools, for the machines A and B, and five orange legs on the board between them. Each leg is the one vote of a machine. A stool stands when it has three legs.",
+  says({ term, A, B, crashed, over }) {
+    if (over)
+      return `${crashed} crashed. Term ${term} begins, and everyone can vote again.`;
+    for (const name of names) {
+      const [mine, rival] = name === "A" ? [A, B] : [B, A];
+      if (mine < full) continue;
+      const left = holes.length - mine - rival;
+      const leads = `${name} has ${mine} of 5 votes and leads term ${term}.`;
+      if (!left) return `${leads} ${other[name]} has ${rival}, one short.`;
+      return `${leads} Only ${lots(left)} ${left === 1 ? "is" : "are"} left for ${other[name]}.`;
+    }
+    return `Term ${term}: A has ${A} of 5 votes, and B has ${B}. A leader needs 3.`;
+  },
+  size: [644, 364],
+  view: { ...view, at: [...view.at] },
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+    const { high, apart, waist } = board;
+    // Holes in it would get edges as round as its own. So it has one long opening,
+    // and a lid with holes that lies flush over that.
+    const strip = (half: number) =>
+      bench.rect(2 * (holes[4] + half), 2 * half, half - 0.1);
+    add(
+      bench.slab(outline(bench), high, { round: 2.6, holes: [strip(8.9)] }),
+      "board",
+    );
+    const cut = hole.radius + 0.4;
+    const places = holes.map((x) => bench.circle(cut, [x, 0]));
+    add(bench.flat(strip(12), places), "board", { at: [0, high - 0.08, 0] });
+    const collar = (deep: number) =>
+      larger(
+        bench.ring(
+          (hole.radius + hole.collar) / 2,
+          hole.radius / 2,
+          deep / 2,
+          0.25,
+        ),
+        2,
+      );
+    const floor = bench.flat(bench.circle(cut));
+    for (const x of holes) {
+      add(collar(hole.deep + 0.8), "pin", { at: [x, high - hole.deep, 0] });
+      add(floor, "pin", { at: [x, high - hole.deep, 0] });
+    }
+    print("5 votes", 7.6, { at: [0, high / 2, waist], up: "z" });
+
+    for (const name of names) {
+      const stool = new Stool(name);
+      const middle = stool.rests(0, 0, full);
+      const at: Vector = [stool.side * apart, high + middle, 0];
+      const low = at[1] - seat.high / 2;
+      const on = name;
+      joint(`${name} twists`, { at });
+      joint(`${name} leans`, { at, axis: stool.leans, on: `${name} twists` });
+      joint(on, { at, axis: front, on: `${name} leans` });
+      // It is turned on a lathe: a round edge, and a shallow dish for the letter.
+      const turned: Point[] = [
+        [seat.plate - 1, seat.step + 5],
+        [seat.plate - 1, seat.step],
+        [seat.radius, seat.step],
+        [seat.radius, seat.high],
+        [seat.radius - 6, seat.high],
+        [seat.radius - 13, seat.high - 2.4],
+      ];
+      const small = turned.map(([r, y]): Point => [r / 4, y / 4]);
+      const top = larger(bench.turned(small, { round: seat.round / 4 }), 4);
+      add(top, "record", { at: [at[0], low, 0], on });
+      const sockets = stool.ways.map((way) => times(way, socket.out));
+      const plate = bench.slab(bench.circle(seat.plate / 3), seat.step / 3, {
+        round: 1.4 / 3,
+        holes: sockets.map(([x, , z]) =>
+          bench.circle(cut / 3, [x / 3, -z / 3]),
+        ),
+      });
+      add(larger(plate, 3), "board", { at: [at[0], low, 0], on });
+      for (const [x, , z] of sockets) {
+        const place = [at[0] + x, low - 0.8, z] as const;
+        add(collar(seat.step + 0.8), "pin", { at: place, on });
+        add(floor, "pin", {
+          at: plus(place, up, seat.step + 5),
+          up: "-y",
+          on,
+        });
+      }
+      print(name, 40, {
+        at: [at[0], low + seat.high - 2.4, 0],
+        spin: view.turn,
+        on,
+      });
+      print(name, 24, {
+        at: [at[0], low, 0],
+        up: "-y",
+        spin: 180 - view.turn,
+        on,
+      });
+    }
+
+    // From the end that goes into a hole to the foot. It is drawn 100 mm long.
+    const long = 100 / leg.long;
+    const round = [0, 30, 60, 90].map((a): Point => {
+      const [c, s] = [Math.cos(a * RAD), Math.sin(a * RAD)];
+      return [leg.foot - leg.round * (1 - c), leg.long - leg.round * (1 - s)];
+    });
+    const shape: Point[] = [
+      [leg.radius - 0.8, 0],
+      [leg.radius, 1],
+      [leg.radius, 8],
+      [leg.radius + 0.4, 16],
+      [leg.radius + 0.4, 26],
+      [leg.radius, 38],
+      [leg.radius - 0.7, 50],
+      ...round,
+    ];
+    const body = bench.turned(shape.map(([r, y]): Point => [r, y * long]));
+    holes.forEach((_, i) => {
+      joint(`leg${i}`);
+      add(body, "follow", { on: `leg${i}` });
+    });
+  },
+  press: { A: (one) => one.press("A"), B: (one) => one.press("B") },
+  set(rig, one) {
+    return () => {
+      for (const name of names) {
+        const stool = one.stools[name];
+        rig.place(`${name} twists`, stool.middle());
+        rig.turn(`${name} twists`, stool.twist());
+        rig.turn(`${name} leans`, stool.lean.at);
+        rig.turn(name, -stool.side * stool.turn.at);
+      }
+      holes.forEach((_, i) => rig.span(`leg${i}`, ...one.where(i)));
+    };
+  },
+};

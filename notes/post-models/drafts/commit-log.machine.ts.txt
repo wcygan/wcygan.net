@@ -1,0 +1,442 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  Path,
+  smooth,
+  toward,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * Six entries hang in a row, the log. Behind each is a plate for the change that it
+ * holds, the data. The first three plates are in the data file for good. The others
+ * stand up by themselves, until a crash tips them onto their faces. A wedge slides
+ * under the log. It lifts each entry, whose arm pushes its plate up again.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const recent = [4, 5, 6] as const;
+type Recent = (typeof recent)[number];
+/**
+ * The entry that the reader can leave out. A log is written in order, so only its
+ * last entry can be missing after a crash.
+ */
+export const last = 6;
+
+/** Where an entry is along the log. There is more room at the checkpoint, after 3. */
+const entry = (n: number) => (n - 4) * 29 + (n > 3 ? 5 : -1);
+const track = { checkpoint: -16.5, end: 76 };
+/** The wedge goes no further while a hand takes the last entry out, or puts it back. */
+const clear = entry(last) - 20;
+/** How high the wedge lifts an entry. */
+const highest = 11;
+/** Down, a plate lies on its face. Up, it leans back a little, so it stays. */
+const plate = { down: 12, up: 100, pushed: 97 };
+/** How fast plates fall. A bit slower than life, to follow. */
+const falling = 5200;
+const lever = { over: 26, speed: 260, held: 0.26 };
+const wedge = { replays: 52, returns: 150, pulled: 600, pause: 0.4 };
+
+const RADIAN = Math.PI / 180;
+/** How high the entries hang, and where their arms lie. */
+const log = { low: 13, arm: 42, top: 46 };
+/**
+ * The foot of a plate lies on the arm of its entry. It is just long enough for the
+ * lifted arm to stand the plate up, and turns from this far below level to this far
+ * above it.
+ */
+const half = (plate.pushed - plate.down) / 2;
+const foot = { long: highest / 2 / Math.sin(half * RADIAN), thick: 2.4 };
+const axle = { y: log.top + foot.thick + highest / 2, z: -38 };
+
+export interface Recovery {
+  /** Which of the recent changes are there. */
+  has: readonly Recent[];
+  replaying: boolean;
+  /** Whether the last entry is in the log. */
+  whole: boolean;
+}
+
+export class CommitLogMachine extends Machine<Recovery> {
+  /** The page opens in the middle of a replay: 4 is up, 5 is next, then 6. */
+  wedge = entry(5) - 5.6;
+  readonly lever = new Glide(0, { fast: lever.speed });
+  /** How far the last entry is out of the log: 1 is gone. */
+  taken = 0;
+  readonly plates: Record<Recent, { angle: number; speed: number }> = {
+    4: { angle: plate.up, speed: 0 },
+    5: { angle: 0, speed: 0 },
+    6: { angle: plate.down, speed: 0 },
+  };
+  #does: "rest" | "replay" | "return" | "pulled" = "rest";
+  #speed = 0;
+  #pause = 0;
+  #crash = false;
+  #held = 0;
+  #whole = true;
+  #from?: number;
+  #want = 0;
+
+  constructor() {
+    super();
+    this.plates[5].angle = this.#least(5);
+  }
+
+  protected greet() {
+    this.replay();
+  }
+  replay() {
+    this.#crash = false;
+    if (this.#does !== "replay") this.#go("replay");
+    this.begin();
+  }
+  /** The wedge gets out of the way first, or it would hold a plate up. */
+  crash() {
+    this.#crash = true;
+    this.#go("return");
+    this.begin();
+  }
+  /** The reader slides the wedge, and lets go when there is no distance. */
+  pull(moved?: number) {
+    if (moved === undefined) {
+      this.#from = undefined;
+      const goesBack = this.#crash || this.wedge === track.end;
+      this.#go(goesBack ? "return" : "rest");
+    } else {
+      this.#from ??= this.wedge;
+      this.#want = clamp(this.#from + moved, track.checkpoint, track.end);
+      this.#does = "pulled";
+    }
+    this.begin();
+  }
+  keep(whole: boolean) {
+    this.#whole = whole;
+    this.begin();
+  }
+
+  #go(does: "rest" | "replay" | "return") {
+    this.#does = does;
+    this.#speed = this.#pause = 0;
+  }
+
+  /** How high an entry is. The wedge rises slowly on its right, and fast on its left. */
+  lift(n: Recent) {
+    if (n === last && this.taken) return 0;
+    const ahead = entry(n) - this.wedge;
+    const below = Math.max(0, (ahead - 1) * 0.6, -ahead - 1.4);
+    return Math.max(0, highest - below);
+  }
+  /** The arm of an entry doesn't let its plate lie lower than this. */
+  #least(n: Recent) {
+    const part = (2 * this.lift(n)) / highest - 1;
+    const turned = Math.asin(part * Math.sin(half * RADIAN)) / RADIAN;
+    return plate.down + half + turned;
+  }
+
+  protected read(): Recovery {
+    const has = recent.filter((n) => this.plates[n].angle > 90);
+    return {
+      has,
+      replaying: this.#does === "replay" && has.length < recent.length,
+      whole: this.#whole,
+    };
+  }
+
+  #slide(seconds: number) {
+    const inHand = this.taken > 0 && this.taken < 1;
+    const end = inHand ? clear : track.end;
+    if (this.#does === "pulled") {
+      const want = Math.min(this.#want, end);
+      this.wedge = toward(this.wedge, want, wedge.pulled * seconds);
+      return;
+    }
+    const replays = this.#does === "replay";
+    const goal = replays ? track.end : track.checkpoint;
+    const most = replays ? wedge.replays : wedge.returns;
+    const slows = 12 + Math.abs(goal - this.wedge) * 6;
+    this.#speed = toward(this.#speed, Math.min(most, slows), 300 * seconds);
+    const next = toward(this.wedge, goal, this.#speed * seconds);
+    this.wedge = Math.min(next, end);
+    if (this.wedge !== goal) return;
+    if (!replays) this.#go("rest");
+    else if ((this.#pause += seconds) > wedge.pause) this.#go("return");
+  }
+
+  protected move(seconds: number): boolean {
+    // Nobody replays the log during a crash.
+    if (this.#does !== "rest" && !this.lever.at) this.#slide(seconds);
+    let moving = this.#does !== "rest";
+    if (this.#crash && this.#does === "rest") {
+      this.#crash = false;
+      this.#held = lever.held;
+    }
+
+    this.#held = Math.max(0, this.#held - seconds);
+    this.lever.goal = this.#held ? lever.over : 0;
+    moving = this.lever.step(seconds) || this.#held > 0 || moving;
+
+    const out = this.#whole ? 0 : 1;
+    if (this.taken !== out) {
+      moving = true;
+      if (this.wedge <= clear)
+        this.taken = toward(this.taken, out, 1.7 * seconds);
+      // The wedge gets out of the way of the hand, too.
+      else if (this.#does === "rest") this.#go("return");
+    }
+
+    for (const n of recent) {
+      const one = this.plates[n];
+      const low = this.#least(n);
+      const high = Math.max(low, plate.up - this.lever.at);
+      one.speed -= falling * Math.cos(one.angle * RADIAN) * seconds;
+      const next = one.angle + one.speed * seconds;
+      if (next < low) {
+        // A plate that is pushed keeps going. One that falls bounces a little.
+        const pushed = (low - one.angle) / seconds;
+        one.speed =
+          pushed > 1
+            ? Math.min(pushed, 900)
+            : one.speed < -60
+              ? one.speed * -0.2
+              : 0;
+        one.angle = low;
+      } else if (next > high) {
+        // Not so much that it falls over again.
+        one.speed = one.speed > 60 ? -Math.min(one.speed * 0.2, 70) : 0;
+        one.angle = high;
+      } else one.angle = next;
+      moving ||= one.speed !== 0;
+    }
+    return moving;
+  }
+}
+
+export const machine = () => new CommitLogMachine();
+
+const list = (numbers: readonly number[]) =>
+  numbers.length > 1
+    ? `${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)}`
+    : `${numbers[0]}`;
+
+/** What the crash wiped, and which of that is still in the log. */
+export const after = ({ has, whole }: Recovery) => {
+  const lost = recent.filter((n) => !has.includes(n));
+  return { lost, kept: lost.filter((n) => whole || n !== last) };
+};
+
+function says(now: Recovery) {
+  const { lost, kept } = after(now);
+  if (now.replaying) return "Replaying the log from the checkpoint.";
+  if (!lost.length)
+    return now.whole
+      ? "Changes 4, 5 and 6 are only in memory and in the log."
+      : `Change ${last} is only in memory.`;
+  if (!kept.length) return `Change ${last} is gone. It was never in the log.`;
+  const still =
+    kept.length < lost.length ? list(kept) : lost.length > 1 ? "them" : "it";
+  return `The crash wiped ${list(lost)} from memory. The log still has ${still}.`;
+}
+
+/** One of the two sides of the case, as seen from the right: [forward, up]. */
+const side: readonly Point[] = [
+  [24, 0],
+  [25.6, 1.6],
+  [25.6, 15],
+  [15, 15],
+  [-7.5, 57.6],
+  [-51.5, 57.6],
+  [-51.5, 1.6],
+  [-50, 0],
+];
+/** Between the sides. The parts there reach a little into them, so no gap shows. */
+const inside = 104;
+const reach = inside + 2;
+/** A step in front of a wall. The wedge slides in a groove of the step. */
+const step = { front: 24, top: 12, groove: 9 };
+const wall = -4.4;
+
+/** An entry is pointed below, so that the wedge can get under it. */
+const tag: readonly Point[] = [
+  [0, 0],
+  [12.5, 12.5],
+  [12.5, 33.8],
+  [-12.5, 33.8],
+  [-12.5, 12.5],
+];
+/** What is left on the wall without an entry: its empty place, below the arm. */
+const empty: readonly Point[] = [
+  [0, 1],
+  [11.7, 12.7],
+  [11.7, 29],
+  [-11.7, 29],
+  [-11.7, 12.7],
+];
+/** The wedge, with its highest point above 0. `lift` follows its two slopes. */
+const ramp: readonly Point[] = [
+  [-10.6, 0],
+  [-10.6, 5],
+  [-0.2, 15.4],
+  [22, 2],
+  [23, 0],
+];
+
+export const scene: ModelScene<CommitLogMachine> = {
+  label:
+    "Six numbered entries hang in a row, the log, and behind each is a plate for its change, the data. Plates 1 to 3 are in the data file for good. Plates 4 to 6 are only in memory, so a crash tips them onto their faces. A black wedge then slides along the log from the checkpoint, and each entry that it lifts pushes its plate up again.",
+  says,
+  size: [644, 384],
+  view: { turn: -12, lean: 29, at: [0, 42, -12], across: 248 },
+  names: [],
+  build(bench) {
+    const { add, print, joint } = bench;
+    const { front, top } = step;
+    /** Has the same outline from one x to another, as seen from the right. */
+    const along = (
+      outline: readonly Point[],
+      [from, to]: readonly [number, number],
+      round = 1,
+    ) => {
+      const solid = bench.slab(outline, to - from, { round });
+      add(solid, "board", { at: [to, 0, 0], up: "-x" });
+    };
+
+    // The case.
+    along(bench.polygon(side, 15), [-inside - 6.5, -inside], 1.6);
+    along(bench.polygon(side, 15), [inside, inside + 6.5], 1.6);
+    const [from, to] = [track.checkpoint - 11.6, track.end + 24];
+    const groove = bench.rect(to - from, 12.8, 3, [(from + to) / 2, -3.5]);
+    const ground = bench.rect(2 * reach, 74, 2, [0, 37 - front]);
+    add(bench.slab(ground, top, { round: 1.6, holes: [groove] }), "board");
+    add(bench.slab(groove, step.groove, { round: 0 }), "well");
+    const behind = bench.block(2 * reach, log.arm - top, 46, { corner: 1 });
+    add(behind, "board", { at: [0, top, wall - 23] });
+    // On top of the wall is a shelf, with slots for the arms.
+    const shelf: Point[] = [[-reach, 3]];
+    for (let n = 1; n <= last; n += 1) {
+      const [left, right] = [entry(n) - 5.1, entry(n) + 5.1];
+      shelf.push([left, 3], [left, 34], [right, 34], [right, 3]);
+    }
+    shelf.push([reach, 3], [reach, 50], [-reach, 50]);
+    add(bench.slab(shelf, 5.4), "board", { at: [0, log.top - 5.4, 0] });
+
+    // The log.
+    const outline = bench.moved(bench.polygon(tag, 2), [0, -0.8]);
+    for (let n = 1; n <= last; n += 1) {
+      const x = entry(n);
+      const stays = n <= 3;
+      const on = stays ? undefined : `lift${n}`;
+      const paint = stays ? "record" : "follow";
+      if (on) joint(on, { at: [x, 30, 0] });
+      const hangs = { at: [x, log.low, -2.5], up: "z", on } as const;
+      add(bench.slab(outline, 5, { round: 0.9 }), paint, hangs);
+      print(`${n}`, 16, { at: [x, 34, 2.5], up: "z", on });
+      const arm = bench.rect(9, 31.4, 1.4, [0, 17.4]);
+      const lies = { at: [x, log.arm, 0], on } as const;
+      add(bench.slab(arm, log.top - log.arm, { round: 0.7 }), paint, lies);
+      if (stays) continue;
+      const place = { at: [x, log.low, wall], up: "z" } as const;
+      add(bench.flat(bench.polygon(empty, 2)), "well", place);
+      const slot = bench.rect(10.2, 29.6, 0, [0, 19.2]);
+      add(bench.flat(slot), "well", { at: [x, log.arm, 0] });
+    }
+
+    // The data file, with the plates that stay.
+    along(bench.rect(20, 10, 1.6, [-40, log.top + 5]), [-reach, -12.5]);
+    for (const n of [1, 2, 3]) {
+      const thick = bench.slab(bench.rect(25, 40, 3.4), 8, { round: 0.9 });
+      const [x, y] = [entry(n), axle.y];
+      add(thick, "record", { at: [x, y + 16, axle.z - 5], up: "z" });
+      print(`${n}`, 16, { at: [x, y + 20, axle.z + 3], up: "z" });
+    }
+    // The other plates turn on an axle. Their backs are blank.
+    const rod: Vector = [-13, axle.y, axle.z];
+    add(bench.rod(1.8, 100), "pin", { at: rod, up: "x" });
+    const hub = (long: number) => bench.ring(3.8, 2, long);
+    /** The foot of a plate that stands straight. */
+    const tilt = 90 - plate.down - half;
+    const toe = [
+      foot.long * Math.cos(tilt * RADIAN),
+      foot.long * Math.sin(tilt * RADIAN),
+    ] as const;
+    const neck = bench.rect(foot.long - 3, 2.2, 0.4, [foot.long / 2 + 1.5, 0]);
+    for (const n of recent) {
+      const [x, { y, z }, on] = [entry(n), axle, `flip${n}`];
+      joint(on, { at: [x, y, z], axis: "x" });
+      const face = bench.slab(bench.rect(25, 33, 3.4), 3);
+      const middle: Vector = [x, y + 19.5, z];
+      add(face, "follow", { at: middle, up: "z", on });
+      add(face, "well", { at: middle, up: "-z", on });
+      print(`${n}`, 16, { at: [x, y + 20, z + 3], up: "z", on });
+      add(hub(25), "well", { at: [x - 12.5, y, z], up: "x", on });
+      const leg = bench.slab(bench.rotated(neck, tilt), 10, { round: 0.3 });
+      add(leg, "follow", { at: [x + 5, y, z], up: "-x", on });
+      const end: Vector = [x - 7, y + toe[1], z + toe[0]];
+      add(bench.rod(foot.thick, 14, 0.6), "follow", { at: end, up: "x", on });
+    }
+
+    // The lever has a rod behind the plates, which tips them over. The other end of
+    // the rod turns on the axle, too.
+    const [handle, eye, lean] = [91.5, -10.1, -23];
+    const block = bench.rect(28.5, 40, 1.6, [91.75, 30]);
+    const slit = bench.rect(9.6, 17, 2, [handle, 40]);
+    const holder = bench.slab(block, 10, { round: 1, holes: [slit] });
+    add(holder, "board", { at: [0, log.top, 0] });
+    const at: Vector = [handle, axle.y, axle.z];
+    bench.lever("crash", { at, axis: "x", long: 30, lean });
+    /** As far as this from the axle, and leaning like the lever. */
+    const out = (x: number, far: number): Vector => [
+      x,
+      axle.y + far * Math.cos(lean * RADIAN),
+      axle.z + far * Math.sin(lean * RADIAN),
+    ];
+    const bent = new Path([out(handle, 20.5), out(eye, 20.5), out(eye, 3)], 5);
+    add(bench.tube(bent.points, 1.6), "pin", { on: "crash" });
+    const ring: Vector = [eye - 2, axle.y, axle.z];
+    add(hub(4), "pin", { at: ring, up: "x", on: "crash" });
+
+    // The wedge, with a knob to push it by.
+    const [home, floor] = [track.checkpoint, step.groove];
+    const on = "replay";
+    joint(on, { at: [home, floor, 0], axis: "x" });
+    const body = bench.slab(bench.polygon(ramp, 1.5), 11.4, { round: 1 });
+    add(body, "machine", { at: [home, floor, -2.5], up: "z", on });
+    const stem: Vector = [home - 5.6, floor + 4.4, 7.6];
+    add(bench.rod(2.6, 13), "machine", { at: stem, up: [-8, 8, 10.6], on });
+    const knob: Vector = [home - 13.6, floor + 12.4, 18.2];
+    add(bench.ball(6.76), "machine", { at: knob, on });
+
+    // A line marks the checkpoint.
+    add(bench.flat(bench.rect(1, 11.4)), "print", { at: [home, top, 16.4] });
+    for (const [text, at] of [
+      ["log", [entry(1), 6, front]],
+      ["checkpoint", [home, 6, front]],
+      ["data", [entry(1), log.top + 5, -30]],
+      ["crash", [90.8, log.top + 5, -10]],
+    ] as const)
+      print(text, 6.2, { at, up: "z" });
+  },
+  press: {
+    crash: (one) => one.crash(),
+    replay: (one) => one.replay(),
+  },
+  pull: { replay: (one, moved) => one.pull(moved) },
+  set(rig, one) {
+    return () => {
+      rig.slide("replay", one.wedge - track.checkpoint);
+      rig.turn("crash", one.lever.at);
+      for (const n of recent) {
+        rig.turn(`flip${n}`, 90 - one.plates[n].angle);
+        rig.slide(`lift${n}`, one.lift(n));
+      }
+      // A hand pulls the last entry out from under its plate, and then lifts it.
+      const forth = smooth(one.taken / 0.6);
+      const up = smooth(one.taken * 2 - 1);
+      const out: Vector = [entry(last), 30 + 34 * up, 38 * forth];
+      if (one.taken) rig.place(`lift${last}`, out);
+      rig.size(`lift${last}`, 1 - up);
+    };
+  },
+};

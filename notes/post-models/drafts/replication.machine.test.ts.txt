@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  machine,
+  placeOf,
+  scene,
+  total,
+  type ReplicationMachine,
+} from "./replication.machine";
+
+const opening = { written: 4, arrived: 2, applied: 1, open: false };
+/** Where the first write waits for the network. The arm comes down in front of it. */
+const network = machine().marbles.replica[2]!.at;
+
+/** Moves on in small steps, and watches for what may never happen. */
+function run(one: ReplicationMachine, seconds: number) {
+  let closest = Infinity;
+  const wrong = new Set<string>();
+  for (let i = 0; i < seconds * 120; i += 1) {
+    const before = one.now().arrived;
+    const down = one.barrier.at === 0;
+    one.step(1 / 120);
+    for (const lane of Object.values(one.marbles))
+      for (let m = 1; m < lane.length; m += 1)
+        closest = Math.min(closest, lane[m - 1]!.at - lane[m]!.at);
+    if (down && one.now().arrived !== before) wrong.add("passed the arm");
+    if (one.barrier.at < 42)
+      for (const { at } of one.marbles.replica)
+        if (at > network + 0.5 && at < network + 22) wrong.add("under the arm");
+  }
+  expect([...wrong]).toEqual([]);
+  // As far apart as they are thick.
+  expect(closest).toBeGreaterThan(15.999);
+  return one.now();
+}
+const rest = (one: ReplicationMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(6);
+};
+
+describe("replication", () => {
+  it("opens with writes in both places where they can wait", () => {
+    const one = machine();
+    // Nothing moves by itself: the page's still picture is this moment.
+    expect(run(one, 1)).toEqual(opening);
+    expect(scene.says(one.now())).toBe(
+      "The replica is 3 writes behind: 2 still traveling, 1 waiting to be applied.",
+    );
+    one.arrive();
+    expect(run(one, 2)).toEqual({ ...opening, written: 5 });
+  });
+  it("holds a write at the network, and then until it is applied", () => {
+    const one = machine();
+    one.write();
+    expect(run(one, 4)).toEqual({ ...opening, written: 5 });
+    one.connect(true);
+    expect(run(one, 4)).toEqual({
+      written: 5,
+      arrived: 5,
+      applied: 1,
+      open: true,
+    });
+    one.apply();
+    expect(run(one, 2).applied).toBe(2);
+  });
+  it("lets one go for each press, however quick, and then no more", () => {
+    const one = machine();
+    for (let i = 0; i < 3; i += 1) one.write();
+    expect(run(one, 4).written).toBe(total);
+    for (let i = 0; i < 3; i += 1) one.apply();
+    expect(run(one, 4).applied).toBe(2);
+    one.connect(true);
+    run(one, 2);
+    for (let i = 0; i < 3; i += 1) one.apply();
+    expect(run(one, 4).applied).toBe(5);
+    // A lever moves even if nothing waits.
+    one.write();
+    one.step(0.2);
+    expect(one.levers.write.tip.at).toBeGreaterThan(0);
+    expect(run(one, 2).written).toBe(total);
+  });
+  it("catches up completely, and starts again", () => {
+    const one = machine();
+    one.connect(true);
+    one.write();
+    one.write();
+    run(one, 4);
+    for (let i = 0; i < 5; i += 1) one.apply();
+    expect(run(one, 6)).toEqual({ written: 6, arrived: 6, applied: 6, open: true }); // prettier-ignore
+    expect(scene.says(one.now())).toBe("The replica has every write.");
+    // Equal columns: each marble is beside its number.
+    for (const lane of ["primary", "replica"] as const)
+      expect(one.marbles[lane].map(({ at }) => placeOf(lane, at)[1])).toEqual(
+        [0, 1, 2, 3, 4, 5].map((i) => expect.closeTo(24.5 + 16 * i, 1)),
+      );
+    one.again();
+    expect(run(one, 3)).toEqual(opening);
+    expect(one.step(0.1)).toBe(false);
+  });
+  it("keeps to all this, whatever the reader does", () => {
+    const next = dice(11);
+    const one = machine();
+    for (let i = 0; i < 300; i += 1) {
+      const what = next();
+      if (what < 0.35) one.write();
+      else if (what < 0.7) one.apply();
+      else if (what < 0.95) one.connect(!one.now().open);
+      else one.again();
+      const { written, arrived, applied } = run(one, next() * 0.8);
+      expect(written).toBeGreaterThanOrEqual(arrived);
+      expect(arrived).toBeGreaterThanOrEqual(applied);
+      expect(scene.says(one.now()).length).toBeLessThanOrEqual(80);
+      if (i % 30 === 29) rest(one);
+    }
+  });
+});

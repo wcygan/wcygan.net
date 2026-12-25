@@ -86,32 +86,22 @@ function RootDocument() {
         <a className="skip-link" href="#main-content">
           Skip to content
         </a>
-        <div className="site-shell min-h-screen">
-          <div className="container site-container">
-            {isWritingPage ? (
-              <>
-                {/* The canvas of the wordmark reaches over it. */}
-                <a className="post-back-link relative z-10" href="/">
-                  ← Home
-                </a>
-                <IdentityCard variant="full" />
-              </>
-            ) : null}
+        <div className="site-container">
+          {isWritingPage ? (
+            <>
+              {/* The canvas of the wordmark reaches over it. */}
+              <a className="post-back-link relative z-10" href="/">
+                ← Home
+              </a>
+              <IdentityCard variant="full" />
+            </>
+          ) : null}
 
-            <main
-              id="main-content"
-              tabIndex={-1}
-              className={
-                isWritingPage
-                  ? "main-section home-main-section"
-                  : "main-section"
-              }
-            >
-              <Outlet />
-            </main>
+          <main id="main-content" tabIndex={-1}>
+            <Outlet />
+          </main>
 
-            <SiteFooter />
-          </div>
+          <SiteFooter />
         </div>
         <Scripts />
       </body>

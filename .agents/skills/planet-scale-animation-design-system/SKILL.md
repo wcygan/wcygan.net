@@ -1,9 +1,12 @@
 ---
 name: planet-scale-animation-design-system
-description: Design system and reusable bundles for PlanetScale's interactive blog demos on wcygan.net. Use when embedding, restyling, or extending the lock-queue, concurrency, processes-and-threads, caching, io-latency, sharding, btrees, 768-servers, postgres large tables, or data topology demos in any post; when choosing between SVG and Canvas rendering styles; or when replicating PlanetScale visual design.
+description: Notes and vendored bundles of PlanetScale's interactive blog demos, kept for older wcygan.net figures that no post shows. Not for drawing in a post, which uses Pieces (src/pieces/README.md). Use when opening, restyling, or extending the vendored lock-queue, concurrency, processes-and-threads, caching, io-latency, sharding, btrees, 768-servers, postgres large tables, or data topology demos.
 ---
 
 # Planet Scale Animation Design System
+
+> Posts are drawn with Pieces: see `src/pieces/README.md`. No post uses the demos
+> below.
 
 PlanetScale's blog demos, vendored once and reused across posts. The canonical
 bundles live in this skill under `assets/` and `references/`; `scripts/sync-public.ts` publishes

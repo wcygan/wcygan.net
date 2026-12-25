@@ -1,0 +1,639 @@
+import {
+  Glide,
+  Machine,
+  Swing,
+  toward,
+  type ModelScene,
+  type Point,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A dish that rocks on its round bottom, inside a level ring. Six figures stand on
+ * its rim, and each is a stored sentence. The orange weight is the question. A
+ * stiff dish tips as one piece, so what stands close to the weight goes down with
+ * it: a figure sinks as far as the cosine of the angle between the two is large.
+ *
+ * Angles are in degrees, counterclockwise from the right as seen from above, so 270
+ * is toward the reader.
+ */
+export const sentences = {
+  cat: { says: "a sleeping cat", at: 170 },
+  puppy: { says: "a tiny puppy", at: 130 },
+  latte: { says: "a milky latte", at: 250 },
+  tea: { says: "a cup of tea", at: 292 },
+  train: { says: "the morning train", at: 10 },
+  bus: { says: "a bus downtown", at: 50 },
+} as const;
+export type Figure = keyof typeof sentences;
+export const figures = Object.keys(sentences) as Figure[];
+
+/**
+ * Where each question belongs. `far` is how far from the middle: a question about
+ * something else has little to do with any place on the rim.
+ */
+export const questions = [
+  {
+    says: "a purring pet",
+    at: 160,
+    far: 1,
+    answer:
+      "Closest to “a purring pet”: a sleeping cat. They share no word but “a”.",
+  },
+  {
+    says: "a warm drink",
+    at: 283,
+    far: 1,
+    answer: "Closest to “a warm drink”: a cup of tea. The milky latte is next.",
+  },
+  {
+    says: "a café full of kittens",
+    at: 210,
+    far: 0.9,
+    answer:
+      "Half kittens, half coffee: the cat and the latte are equally close.",
+  },
+  {
+    says: "my tax return",
+    at: 350,
+    far: 0.2,
+    answer:
+      "Nothing here is about taxes. The train is closest, but it isn’t close.",
+  },
+] as const;
+
+export interface Near {
+  /** Which question it is. None, when the reader has turned the hand. */
+  asked?: number;
+  /** Whether the weight is where the question belongs, or close enough to know. */
+  found: boolean;
+  /** The two figures closest to the weight, and whether they are equally close. */
+  first: Figure;
+  second: Figure;
+  equal: boolean;
+}
+
+const RADIANS = Math.PI / 180;
+/** How far one angle is from another, from -180 to 180. */
+const between = (a: number, b: number) => ((((a - b) % 360) + 540) % 360) - 180;
+/** A place around the middle, to the right and toward the reader. */
+const around = (radius: number, angle: number): [number, number] => [
+  radius * Math.cos(angle * RADIANS),
+  -radius * Math.sin(angle * RADIANS),
+];
+
+const floor = 9;
+const dish = { radius: 90, deep: 34, high: 41, stand: 72, well: 54, sunk: 5 };
+/** The bottom of the dish is part of a ball, which rolls when the dish tips. */
+const curve = (dish.radius ** 2 + dish.deep ** 2) / (2 * dish.deep);
+/** How high the middle of that ball is, however the dish tips. */
+const middle = floor + curve;
+/** The ring is a bit lower than the feet of the figures on a level dish. */
+export const ring = { radius: 102, up: floor + dish.high - 5 };
+/** How far the weight and the grip are from the middle of the hand. */
+const hand = { weight: 37, grip: 40 };
+/** The weight without its knob, and how large the word on it is. */
+const mass = { radius: 13.6, high: 11.6, letters: 5.2 };
+const view = { turn: -20, lean: 25, at: [0, 38.6, 0], across: 238 } as const;
+/** How far the dish tips for a weight at the end of the hand, and at most. */
+export const tips = { full: 14, most: 17 };
+/** The floor of the well, which the hand goes around on. */
+const deck = floor + dish.high - dish.sunk;
+/**
+ * How high the grip and the weight are once the dish has tipped: one goes up and the
+ * other down. Their joints are there, because the kit reads the reader's finger in a
+ * level plane through the joint of what it turns.
+ */
+const tilt = tips.full * RADIANS;
+const tipped = (out: number, high: number) =>
+  middle - out * Math.sin(tilt) - (middle - high) * Math.cos(tilt);
+const held = {
+  grip: tipped(-hand.grip, deck + 13),
+  weight: tipped(hand.weight, deck + 11),
+};
+/** The dish is heavy. It follows the weight slowly, and rocks a little. */
+const heavy = { stiff: 22, loose: 0.6 };
+
+/** Where a figure stands while the dish is level. */
+export const foot = (name: Figure): Vector => {
+  const [x, z] = around(dish.stand, sentences[name].at);
+  return [x, floor + dish.high, z];
+};
+/** The figures closest to an angle. It compares places, and never any words. */
+function closest(angle: number) {
+  const far = (name: Figure) => Math.abs(between(sentences[name].at, angle));
+  const [a, b] = figures.toSorted((a, b) => far(a) - far(b));
+  const equal = far(b!) - far(a!) < 1.5;
+  const [first, second] = equal
+    ? figures.filter((name) => name === a || name === b)
+    : [a, b];
+  return { first: first!, second: second!, equal };
+}
+
+export class SearchMachine extends Machine<Near> {
+  asked: number | undefined = 0;
+  /** Where the hand points, and how far out the weight is on it. */
+  readonly hand = new Glide(182, { fast: 105, quick: 240 });
+  readonly out = new Glide(1, { fast: 0.9, quick: 2.4 });
+  /** How far the dish has tipped to the right, and to the back. */
+  readonly right = new Swing(0, heavy);
+  readonly back = new Swing(0, heavy);
+  /** Where the hand was when the reader took it, while they hold it. */
+  #from: number | undefined;
+
+  constructor() {
+    super();
+    // The page opens as the weight arrives at the cat. The dish is still sinking.
+    this.#pull();
+    for (const tip of [this.right, this.back]) tip.put(0.72 * tip.goal);
+  }
+
+  protected greet() {
+    this.ask(0);
+  }
+  /** The question gets a place, and the weight goes there the short way round. */
+  ask(question: number) {
+    const { at, far } = questions[question]!;
+    this.asked = question;
+    this.hand.goal = this.hand.at + between(at, this.hand.at);
+    this.out.goal = far;
+    this.begin();
+  }
+  next() {
+    this.ask(((this.asked ?? -1) + 1) % questions.length);
+  }
+  /** The reader turns the hand: by so many degrees since they took it. */
+  turn(turned?: number) {
+    if (turned === undefined) {
+      this.#from = undefined;
+      return;
+    }
+    this.#from ??= this.hand.at;
+    this.asked = undefined;
+    this.hand.goal = this.#from + turned;
+    this.out.goal = 1;
+    this.begin();
+  }
+
+  /** How far the dish has tipped, whichever way. */
+  get tipped() {
+    return Math.hypot(this.right.at, this.back.at);
+  }
+  /** The weight pulls its side of the dish down. */
+  #pull() {
+    const [right, front] = around(tips.full * this.out.at, this.hand.at);
+    this.right.goal = right;
+    this.back.goal = -front;
+  }
+  protected read(): Near {
+    const [now, there] = [closest(this.hand.at), closest(this.hand.goal)];
+    return {
+      asked: this.asked,
+      found:
+        now.first === there.first &&
+        now.second === there.second &&
+        now.equal === there.equal &&
+        Math.abs(this.out.goal - this.out.at) < 0.25,
+      ...now,
+    };
+  }
+  protected move(seconds: number) {
+    if (this.#from !== undefined) {
+      // It stays under the reader's finger, but it never jumps.
+      this.hand.speed = 0;
+      this.hand.at = toward(this.hand.at, this.hand.goal, 900 * seconds);
+    }
+    const pulls = [this.hand, this.out].map((part) => part.step(seconds));
+    this.#pull();
+    const dish = [this.right, this.back];
+    const rocks = dish.map((tip) => tip.step(seconds));
+    // Rocked on purpose, it still stays on its foot.
+    if (this.tipped > tips.most) {
+      const back = tips.most / this.tipped;
+      for (const tip of dish) {
+        tip.at *= back;
+        tip.speed *= back;
+      }
+    }
+    return [...pulls, ...rocks].includes(true);
+  }
+}
+
+export const machine = () => new SearchMachine();
+
+// ---- the figures
+
+type Bench = Parameters<NonNullable<ModelScene<never>["build"]>>[0];
+type Solid = ReturnType<Bench["ball"]>;
+type Place = Parameters<Bench["add"]>[2] & {};
+/** Adds a part of a figure. It goes from the middle of its foot. */
+type Put = (
+  paint: Parameters<Bench["add"]>[1],
+  solid: Solid,
+  place?: Place,
+) => void;
+
+/** A ball that is longer one way than another, around a middle. */
+function egg({ turned }: Bench, middle: Vector, radii: Vector): Solid {
+  const size = Math.max(...radii) > 4.5 ? 4.6 : 3.2;
+  const half = Array.from({ length: 9 }, (_, i): Point => {
+    const angle = (i / 8 - 0.5) * Math.PI;
+    return [i % 8 ? size * Math.cos(angle) : 0, size * Math.sin(angle)];
+  });
+  const { positions, normals, corners } = turned(half);
+  const stretched: Solid = { positions: [], normals: [], corners };
+  for (let i = 0; i < positions.length; i += 3) {
+    const faces = radii.map((radius, k) => normals[i + k]! / radius);
+    const long = Math.hypot(...faces);
+    radii.forEach((radius, k) => {
+      stretched.positions.push(
+        middle[k]! + (positions[i + k]! / size) * radius,
+      );
+      stretched.normals.push(faces[k]! / long);
+    });
+  }
+  return stretched;
+}
+
+/** A smooth limb through points, each with how thick it is there. */
+function limb(
+  { tube }: Bench,
+  points: readonly (readonly [...Vector, thick: number])[],
+  fine: number,
+): Solid {
+  const at = (i: number) =>
+    points[Math.max(0, Math.min(points.length - 1, i))]!;
+  // Catmull and Rom's curve goes through all of them.
+  const line = points.flatMap((point, i) =>
+    (i + 1 < points.length ? [0, 0.25, 0.5, 0.75] : [0]).map((t) =>
+      point.map((b, k) => {
+        const [a, c, d] = [at(i - 1)[k]!, at(i + 1)[k]!, at(i + 2)[k]!];
+        const bend = 2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a);
+        return b + 0.5 * t * (c - a + t * bend);
+      }),
+    ),
+  );
+  const solid = tube(
+    line.map(([x, y, z]): Vector => [x!, y!, z!]),
+    fine,
+  );
+  const { positions, normals } = solid;
+  // Each end has three more loops, for its round cap.
+  const loop = positions.length / (line.length + 6);
+  for (let i = 0; i < positions.length; i += 1) {
+    const nth = Math.floor(i / loop) - 3;
+    const [, , , thick] = line[Math.max(0, Math.min(line.length - 1, nth))]!;
+    positions[i]! += normals[i]! * (thick! - fine);
+  }
+  return solid;
+}
+
+function cat(bench: Bench, put: Put) {
+  // Its body curls around, and is thickest at the hips.
+  const thick = [7, 7.8, 8.2, 8, 7.4, 6.4, 5.6];
+  const body = thick.map((r, i): [...Vector, number] => {
+    const [x, z] = around(1, [-40, 0, 45, 90, 135, 180, 212][i]!);
+    return [-1 - 8.6 * x, r - 1.2, 1 + 5.4 * z, r];
+  });
+  put("record", limb(bench, body, 5));
+  put("record", egg(bench, [8, 6.6, 7], [7, 6, 6.2]));
+  const tail = [
+    [-14, 4, 1, 2.2],
+    [-12.4, 3, 8, 2.9],
+    [-6, 2.6, 12.8, 2.9],
+    [2, 2.4, 14.4, 2.5],
+    [8.4, 2.4, 14, 1.8],
+  ] as const;
+  put("pin", limb(bench, tail, 3));
+  const ear: Point[] = [
+    [3.2, 0],
+    [2.6, 2.6],
+    [0.8, 6.4],
+    [0, 6.8],
+  ];
+  for (const side of [-1, 1])
+    put("pin", bench.turned(ear), {
+      at: [8 + side * 3.5, 9.4, 6.6],
+      up: [side * 0.32, 1, -0.12],
+    });
+}
+
+function puppy(bench: Bench, put: Put) {
+  // It looks to the right here, and is turned to the reader.
+  const white = (solid: Solid) => put("record", solid, { spin: -72 });
+  const gray = (solid: Solid) => put("pin", solid, { spin: -72 });
+  const body = [
+    [-3.4, 6, 0, 7.6],
+    [-1.8, 12.4, 0, 6.8],
+    [0.6, 19, 0, 5],
+  ] as const;
+  white(limb(bench, body, 5));
+  for (const side of [-1, 1]) {
+    const leg = [
+      [3, 12.6, side * 3, 2.7],
+      [4.8, 5, side * 3.6, 2.3],
+      [5.4, 1.7, side * 3.7, 2.3],
+      [7.6, 1.5, side * 3.8, 1.9],
+    ] as const;
+    white(limb(bench, leg, 3));
+    white(egg(bench, [-1, 3, side * 6.2], [5.4, 3.4, 2.8]));
+    gray(egg(bench, [0.4, 22.6, side * 7], [2.9, 5.6, 1.7]));
+  }
+  white(egg(bench, [2, 25, 0], [7, 6.6, 6.8]));
+  white(egg(bench, [8, 23, 0], [4.2, 3.2, 3.6]));
+  gray(egg(bench, [11.6, 24.2, 0], [1.6, 1.4, 1.9]));
+  const tail = [
+    [-9.4, 3.6, 0, 1.8],
+    [-13.4, 6.6, 0, 1.7],
+    [-14.6, 11, 0, 1.2],
+  ] as const;
+  gray(limb(bench, tail, 3));
+}
+
+function latte({ turned }: Bench, put: Put) {
+  const glass: Point[] = [
+    [5.6, 0],
+    [5.9, 0.5],
+    [7.7, 20.6],
+    [7.3, 21],
+    [6.9, 20.6],
+    [5.2, 1.8],
+  ];
+  put("glass", turned(glass));
+  // Milk, coffee and foam.
+  put("well", turned([[5.1, 1.8], [5.6, 7]])); // prettier-ignore
+  put("pin", turned([[5.6, 7], [6.1, 13]])); // prettier-ignore
+  const foam: Point[] = [
+    [6.1, 13],
+    [6.8, 19.4],
+    [6.3, 20.8],
+    [4.8, 21.9],
+    [0, 22.8],
+  ];
+  put("record", turned(foam));
+}
+
+function tea({ turned, tube, slab, rect }: Bench, put: Put) {
+  const saucer: Point[] = [
+    [6, 0],
+    [13, 2.5],
+    [13.4, 3],
+    [12.8, 3.4],
+    [6, 1.5],
+  ];
+  put("record", turned(saucer));
+  const cup: Point[] = [
+    [5.4, 1.2],
+    [5.4, 2.4],
+    [8, 3.8],
+    [9.2, 6.4],
+    [9.8, 15],
+    [9.4, 15.5],
+    [9, 15],
+    [8.7, 11],
+  ];
+  put("record", turned(cup));
+  put("pin", turned([[0, 13.2], [8.8, 13.2]])); // prettier-ignore
+  const handle = Array.from({ length: 11 }, (_, i): Vector => {
+    const angle = (i * 15.6 - 78) * RADIANS;
+    return [9 + 5 * Math.cos(angle), 9.2 + 4.4 * Math.sin(angle), 0];
+  });
+  put("record", tube(handle, 1.2));
+  // The tag of its tea bag hangs out of it, on the left.
+  const [x, z] = around(1, 204);
+  const string = [
+    [8, 13.2],
+    [9.4, 15.9],
+    [10.4, 14.6],
+    [10.2, 11],
+  ].map(([out, up]): Vector => [x * out!, up!, z * out!]);
+  put("pin", tube(string, 0.35));
+  put("pin", slab(rect(5, 5.6, 0.6), 0.8, { round: 0.3 }), {
+    at: [x * 9.8, 8.6, z * 9.8],
+    up: [x, 0.05, z],
+  });
+}
+
+function train(bench: Bench, put: Put) {
+  const { block, rect, rod, slab, turned } = bench;
+  put("record", block(33, 2.6, 10, { round: 0.6 }), { at: [0, 4.4, 0] });
+  // The boiler, with a ring at its front.
+  put("record", rod(5.2, 21, 0.6), { at: [6, 12, 0], up: "-x" });
+  put("pin", rod(5.6, 1.6, 0.5), { at: [-13, 12, 0], up: "-x" });
+  const cab = { round: 0.5, holes: [rect(6, 5.6, 0.8, [0, 2.6])] };
+  put("record", slab(rect(11.4, 15, 0.8), 12, cab), {
+    at: [10.3, 14, -6],
+    up: "z",
+  });
+  put("pin", block(15, 2, 14.4, { round: 0.6 }), { at: [10.3, 21.4, 0] });
+  const chimney: Point[] = [
+    [1.9, 0],
+    [1.9, 4],
+    [3.3, 7.8],
+    [2.7, 8.2],
+    [0, 7.4],
+  ];
+  put("pin", turned(chimney), { at: [-9.4, 16.4, 0] });
+  put("pin", egg(bench, [-1.4, 16.8, 0], [2.8, 2.8, 2.8]));
+  for (const x of [-11, -3.4, 4.2, 11.8])
+    put("pin", rod(3.7, 13, 0.6), { at: [x, 3.7, -6.5], up: "z" });
+  put("record", slab(rect(17, 1.8, 0.85), 1, { round: 0.3 }), {
+    at: [0.4, 3.7, 6.4],
+    up: "z",
+  });
+}
+
+function bus({ block, rod }: Bench, put: Put) {
+  const [long, wide] = [35, 14];
+  put("record", block(long, 11, wide, { corner: 3, round: 0.6 }), {
+    at: [0, 3, 0],
+  });
+  put("record", block(long, 4, wide, { corner: 3, round: 1.4 }), {
+    at: [0, 20, 0],
+  });
+  // Windows all around it, with a post between two of them.
+  const glass = { corner: 2.6, round: 0 };
+  put("pin", block(long - 1.4, 8, wide - 1.4, glass), { at: [0, 13, 0] });
+  for (const x of [-9, -1.6, 5.8, 13])
+    put("record", block(1.7, 8, wide, { corner: 0, round: 0 }), {
+      at: [x, 13, 0],
+    });
+  for (const x of [-10, 10]) {
+    put("pin", rod(4.2, 15.2, 0.6), { at: [x, 4.2, -7.6], up: "z" });
+    put("record", rod(1.5, 15.8, 0.3), { at: [x, 4.2, -7.9], up: "z" });
+  }
+}
+
+export const scene: ModelScene<SearchMachine> = {
+  label:
+    "A round dish that rocks on its curved bottom, inside a level ring. Six figures stand on its rim, and each is a sentence: a cat, a puppy, a latte, a cup of tea, a train and a bus. An orange weight on a hand is the search. The figures beside it sink, and those that sink below the ring are a match.",
+  says({ asked, found, first, second, equal }) {
+    if (asked !== undefined) {
+      const { says, answer } = questions[asked]!;
+      return found ? answer : `The same model finds a place for “${says}”.`;
+    }
+    const [one, other] = [sentences[first].says, sentences[second].says];
+    return equal
+      ? `A search from here finds ${one} and ${other} equally close.`
+      : `A search from here finds ${one} first, then ${other}.`;
+  },
+  size: [644, 430],
+  view,
+  names: [],
+  build(bench) {
+    const { add, joint } = bench;
+    // A round foot, with an arm for each post, and the ring on them.
+    const base: Point[] = [
+      [48, 0],
+      [48.6, 0.8],
+      [48.6, 4.4],
+      [47.6, 6.8],
+      [45.4, 8.4],
+      [42.4, floor],
+      [0, floor],
+    ];
+    add(bench.turned(base), "board");
+    const collar: Point[] = [
+      [3.2, 0],
+      [3.2, 1.3],
+      [2.6, 2],
+      [0, 2],
+    ];
+    for (const at of [90, 210, 330]) {
+      const [x, z] = around(ring.radius, at);
+      const arm: Point[] = [
+        [40, -8],
+        ...bench.arc(5.4, -88, 88, [ring.radius, 0]),
+        [40, 8],
+      ];
+      add(bench.slab(arm, 7, { round: 0.6 }), "board", { spin: at });
+      add(bench.turned(collar), "pin", { at: [x, 7, z] });
+      add(bench.rod(1.8, ring.up - 7, 0), "pin", { at: [x, 7, z] });
+      add(egg(bench, [x, ring.up, z], [2.7, 2.7, 2.7]), "pin");
+    }
+    const hoop = Array.from({ length: 72 }, (_, i): Vector => {
+      const [x, z] = around(ring.radius, i * 5);
+      return [x, ring.up, z];
+    });
+    add(bench.tube(hoop, 1.4, { closed: true }), "pin");
+
+    // The dish turns around the middle of the ball that its bottom is part of. Four
+    // joints let it tip any way: turn there, tip, and turn back.
+    const at: Vector = [0, middle, 0];
+    joint("roll", { at });
+    joint("there", { at, on: "roll" });
+    joint("tip", { at, axis: "-z", on: "there" });
+    joint("dish", { at, on: "tip" });
+    const { radius, deep, high, well, sunk } = dish;
+    const bowl: Point[] = [
+      ...[0, 24, 42, 56, 68, 78, radius - 3].map(
+        (out): Point => [out, curve - Math.sqrt(curve ** 2 - out ** 2)],
+      ),
+      [radius - 0.6, deep - 0.4],
+      [radius, deep + 1.4],
+      [radius, high - 2.4],
+      [radius - 0.3, high - 1.2],
+      [radius - 1.2, high - 0.3],
+      [radius - 2.4, high],
+      [well + 2, high],
+      [well + 0.7, high - 0.5],
+      [well - 0.3, high - 1.4],
+      [well - 1.7, high - sunk + 0.9],
+      [well - 2.3, high - sunk + 0.4],
+      [well - 3.2, high - sunk],
+      [0, high - sunk],
+    ];
+    add(bench.turned(bowl), "board", { at: [0, floor, 0], on: "dish" });
+    // Felt in the middle, for the hand to go around on.
+    const felt = bench.rod(well - 3.6, 0.4, 0);
+    add(felt, "well", { at: [0, deck, 0], on: "dish" });
+
+    const shapes = { cat, puppy, latte, tea, train, bus };
+    for (const name of figures) {
+      const from = foot(name);
+      shapes[name](bench, (paint, solid, { at = [0, 0, 0], ...place } = {}) =>
+        add(solid, paint, {
+          at: [from[0] + at[0], from[1] + at[1], from[2] + at[2]],
+          on: "dish",
+          ...place,
+        }),
+      );
+    }
+
+    joint("hand", { at: [0, held.grip, 0], on: "dish" });
+    joint("weight", { at: [0, held.weight, 0], on: "dish" });
+    const pivot: Point[] = [
+      [7, 0],
+      [6.8, 2.4],
+      [6, 3.2],
+      [0, 3.2],
+    ];
+    add(bench.turned(pivot), "pin", { at: [0, deck, 0], on: "hand" });
+    const [from, to] = [-hand.grip - 5, hand.weight + 4];
+    const bar = bench.rect(to - from, 5.4, 2.6, [(from + to) / 2, 0]);
+    add(bench.slab(bar, 2.8, { round: 0.6 }), "record", {
+      at: [0, deck + 3.2, 0],
+      on: "hand",
+    });
+    const grip: Point[] = [
+      [3.2, 0],
+      [4.2, 3.4],
+      [5.2, 7.6],
+      [5, 10],
+      [4.2, 11.8],
+      [2.6, 13.2],
+      [0, 13.8],
+    ];
+    add(bench.turned(grip), "machine", {
+      at: [-hand.grip, deck + 5.6, 0],
+      on: "hand",
+    });
+    const { radius: edge, high: top } = mass;
+    const weight: Point[] = [
+      [edge - 0.8, 0],
+      [edge, 0.9],
+      [edge, top - 1.3],
+      [edge - 0.5, top - 0.4],
+      [edge - 1.5, top],
+      [5.6, top + 0.4],
+      [4.8, top + 1.2],
+      [4.8, top + 2.4],
+      [7, top + 3.6],
+      [7.7, top + 4.8],
+      [7.7, top + 6.6],
+      [6.9, top + 7.8],
+      [5.2, top + 8.4],
+      [0, top + 8.8],
+    ];
+    const low = deck + 3.4;
+    add(bench.turned(weight), "follow", { at: [0, low, 0], on: "weight" });
+    // The hand carries the weight around without turning it, so its word stays in
+    // front. Most of its letters are low, and it looks centered a bit above the middle.
+    const front = view.turn * RADIANS;
+    const [x, z] = [Math.sin(front), Math.cos(front)];
+    bench.print("search", mass.letters, {
+      at: [edge * x, low + top / 2 + 0.7, edge * z],
+      up: [x, 0, z],
+      bend: edge,
+      on: "weight",
+    });
+  },
+  press: { hand: (one) => one.next(), weight: (one) => one.next() },
+  twist: {
+    hand: (one, turned) => one.turn(turned),
+    weight: (one, turned) => one.turn(turned),
+  },
+  set(rig, one) {
+    return () => {
+      const way = Math.atan2(one.back.at, one.right.at) / RADIANS;
+      const [x, z] = around(curve * one.tipped * RADIANS, way);
+      rig.place("roll", [x, middle, z]);
+      rig.turn("there", way);
+      rig.turn("tip", one.tipped);
+      rig.turn("dish", -way);
+      rig.turn("hand", one.hand.at);
+      const [right, front] = around(hand.weight * one.out.at, one.hand.at);
+      rig.place("weight", [right, held.weight, front]);
+    };
+  },
+};

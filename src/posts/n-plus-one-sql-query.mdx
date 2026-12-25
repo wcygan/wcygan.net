@@ -2,30 +2,27 @@
 title: N+1 Query Problem (SQL)
 date: June 6, 2026
 description: How repeated lookups become an N+1 query problem
+idea: Ten rows in ten trips, or ten rows in one.
 tags: [Data, Databases]
 image: /n-plus-one-sql-query/file-cabinet.webp
 imageAlt: A file cabinet with its drawers open, full of records
 imageCaption: "Looking through a drawer for documents."
 ---
 
-import { NPlusOneQueryDemos } from "~/components/NPlusOneQueryDemos";
+import { Sources } from "~/pieces";
+import { Trips } from "./n-plus-one-sql-query";
 
-The classic N+1 query problem is one query to find a parent list, followed
-by N more queries for related rows. This demo assumes the order ids are already
-known: there is no extra user or parent fetch. If the app wants 10 orders and
-asks for them one by one, it performs 10 database round trips.
+The classic N+1 query problem is one query to find a list, followed by N more queries, one for each thing in it. Say the app already has a list of ten order IDs. If it asks for the orders one by one, it makes ten round trips to the database.
 
-The repeated trips, query execution, and result transfers usually cost more than
-one larger query the database can optimize. When the ids are already known, the
-fix is often to ask for all of them in one `WHERE id IN (...)` query before
-shaping them into the structure the application wants.[^planetscale-n-plus-one]
+Suppose one of those trips takes 25&nbsp;ms, and a larger query for all ten orders takes 35&nbsp;ms. One by one, the orders then take 250&nbsp;ms. These are the traces of the two functions below:
 
-<NPlusOneQueryDemos />
+<Trips />
 
-At a high level, the inefficient version moves the loop across the database
-boundary:
+With only one order, both make one trip, so a small test doesn't show the problem.
 
-```python
+The slow version has the query inside the loop:
+
+```python {4-5}
 def n_plus_one(db, order_ids):
     orders = []
 
@@ -39,15 +36,24 @@ def n_plus_one(db, order_ids):
     return orders
 ```
 
-The batched version keeps the same output shape, but asks for all 10 orders in
-one query:
+The fast version returns the same orders, and asks for all of them in one query:
 
-```python
+```python {4-5}
 def batch_query(db, order_ids):
+    placeholders = ", ".join("?" for _ in order_ids)
+
     return db.query(
-        "SELECT id, total FROM orders WHERE id IN (?)",
-        [order_ids],
+        f"SELECT id, total FROM orders WHERE id IN ({placeholders})",
+        order_ids,
     )
 ```
 
-[^planetscale-n-plus-one]: See PlanetScale's [What is the N+1 Query Problem and How to Solve it?](https://planetscale.com/blog/what-is-n-1-query-problem-and-how-to-solve-it).
+<Sources
+  items={[
+    {
+      title: "What is the N+1 Query Problem and How to Solve it?",
+      href: "https://planetscale.com/blog/what-is-n-1-query-problem-and-how-to-solve-it",
+      from: "PlanetScale",
+    },
+  ]}
+/>

@@ -1,0 +1,142 @@
+import { Machine, type ModelScene, type Point, type Vector } from "/Users/wcygan/Development/wcygan.net/src/pieces/model/index";
+import type { ModelPaint } from "/Users/wcygan/Development/wcygan.net/src/pieces/model/unpack";
+
+const PAINT: ModelPaint = "pin";
+const RINGS: ModelPaint = "pin";
+const PATH: ModelPaint = "well";
+const SPOT: ModelPaint = "record";
+const SHAPE = "plain" as string;
+const KNOB = true as boolean;
+
+const crown = 36;
+const R = 560;
+const half = 23;
+const wall = 3.6;
+const rim = 5;
+const end = 111;
+const post = { z: -24, r: 14.6, ring: 17.8, reach: 42.6 };
+const board = { low: crown + 7.5, high: 24, thick: 3.5, gap: 0.3 };
+const topAt = (x: number, more = 0) => crown - R + Math.sqrt((R + more) ** 2 - x * x);
+const on = (x: number, z: number): Vector => [x, topAt(x), z];
+const tall = 33;
+
+class Still extends Machine<{ on: boolean }> {
+  A: Vector = on(46, 5);
+  B: Vector = on(-75, 9.3);
+  arms = [0, 0, 0, 0];
+  turn = 180;
+  up = 0;
+  pose(what: { A?: [number, number]; B?: [number, number]; arms?: number[]; turn?: number; up?: number }) {
+    const { A, B, ...rest } = what;
+    if (A) this.A = on(...A);
+    if (B) this.B = on(...B);
+    Object.assign(this, rest);
+    this.begin();
+  }
+  protected read() { return { on: true }; }
+  protected move() { return false; }
+  protected greet() {}
+}
+export const machine = () => new Still();
+
+export const scene: ModelScene<Still> = {
+  label: "Prototype.",
+  says: () => "A saw that ticket 7 is free, but hasn't written a name on it yet.",
+  size: [644, 410],
+  view: { turn: -18, lean: 25, at: [-1, 49, -4], across: 238 },
+  names: [],
+  build(b) {
+    const { add, print, joint } = b;
+    const span = 70;
+    const rise = 25;
+    const low = (span ** 2 + rise ** 2) / (2 * rise);
+    const degrees = (x: number, r: number) => (Math.asin(x / r) * 180) / Math.PI;
+    const side = (more: number): Point[] => {
+      const r = R + more;
+      const a = degrees(end - 5, r);
+      const upper = b.arc(r, 90 - a, 90 + a, [0, crown - R]);
+      const l = degrees(span, low);
+      const under = b.arc(low, 90 + l, 90 - l, [0, rise - low]);
+      const y = upper[0]![1];
+      return [
+        [end, 1.5], ...b.arc(5, 0, 80, [end - 5, y - 5]), ...upper, ...b.arc(5, 100, 180, [-end + 5, y - 5]), [-end, 1.5], [-end + 1.5, 0],
+        [-span - 2, 0], ...under.slice(1, -1), [span + 2, 0], [end - 1.5, 0],
+      ];
+    };
+    add(b.slab(side(-0.6), 2 * half - 2 * wall + 1, { round: 0.6 }), "board", { at: [0, 0, -half + wall - 0.5], up: "z" });
+    for (const z of [-half, half - wall])
+      add(b.slab(side(rim), wall, { round: 1.3 }), "board", { at: [0, 0, z], up: "z" });
+    // the path
+    const strip: Point[] = [...b.arc(R, 90 - degrees(end - 7, R), 90 + degrees(end - 7, R), [0, crown - R]), ...b.arc(R - 2, 90 + degrees(end - 7, R), 90 - degrees(end - 7, R), [0, crown - R])];
+    add(b.slab(strip, 2 * (half - wall) - 1, { round: 0.3 }), PATH, { at: [0, 0, -half + wall + 0.5], up: "z" });
+    const word = (text: string, x: number) =>
+      print(text, 11, { at: [x, topAt(x) - 7, half], up: "z", spin: -degrees(x, R) });
+    word("false", -49);
+    word("true", 80);
+    for (const x of [-49, 80]) {
+      const [s, c] = [x / R, Math.sqrt(1 - (x / R) ** 2)];
+      add(b.flat(b.circle(12.4), [b.circle(10.8)]), SPOT, { at: on(x, 0), up: [s, c, 0] });
+    }
+
+    const slot = b.rect(26, 5, 0.6);
+    const top = board.low + board.high + 0.6;
+    add(b.turned([[20.5, 0], [20.5, board.low - 0.6], [16, board.low - 0.6], [16, crown]], { round: 1.4 }), "board", { at: [0, 0, post.z] });
+    add(b.slab(b.circle(post.r), top - crown + 2, { holes: [slot] }), "board", { at: [0, crown, post.z] });
+    add(b.slab(b.circle(18.8), 8, { holes: [slot], round: 2.2 }), "board", { at: [0, top, post.z] });
+    joint("ticket", { at: [0, top + 8, post.z] });
+    const [w, h, c] = [12.6, tall, 5];
+    const card: Point[] = [
+      [w, -5], [w, h - c],
+      ...b.arc(c, 270, 180, [w, h]).slice(1, -1),
+      [w - c, h], [-w + c, h],
+      ...b.arc(c, 0, -90, [-w, h]).slice(1, -1),
+      [-w, h - c], [-w, -5],
+    ];
+    add(b.slab(card, 4, { round: 0.7 }), "record", { at: [0, top + 8, post.z - 2], up: "z", on: "ticket" });
+    print("7", 19, { at: [0, top + 8 + 15.4, post.z + 2], up: "z", on: "ticket" });
+
+    joint("all", { at: [0, 0, post.z] });
+    const [from, to, hi] = [post.ring - 1.5, post.reach, board.high];
+    const outline: Point[] =
+      SHAPE === "garden"
+        ? [[from, 0], ...b.arc(3, -90, 0, [to - 3, 3]), ...b.arc(3, 0, 90, [to - 3, hi - 9 - 3]),
+           ...Array.from({ length: 11 }, (_, i): Point => { const t = i / 10; const x = to - 4 - t * (to - 4 - from - 2); return [x, hi - 9 + 9 * (1 - Math.cos(t * Math.PI / 2))]; }), [from, hi]]
+        : b.polygon([[from, 0], [to, 0], [to, hi], [from, hi]], 3.4);
+    const holes: Point[][] =
+      SHAPE === "window" ? [b.rect(to - from - 11, hi - 10, 3.4, [(from + to) / 2 + 1.5, hi / 2])]
+      : SHAPE === "garden" ? [0, 1, 2].map((k) => b.rect(3, 10 , 1.4, [from + 7 + k * 6, 8.5]))
+      : [];
+    for (let i = 0; i < 4; i += 1) {
+      const name = `arm${i}`;
+      joint(name, { at: [0, 0, post.z], on: "all" });
+      const each = board.high / 4;
+      add(b.ring(post.ring, post.r + 0.3, each - 0.3, 0.6), RINGS, { at: [0, board.low + i * each, post.z], on: name });
+      const off = (i - 1.5) * (board.thick + board.gap);
+      add(b.slab(outline, board.thick, { round: 0.9, holes }), PAINT, { at: [0, board.low, post.z + off - board.thick / 2], up: "z", on: name });
+      if (KNOB && !i) add(b.turned([[1.6, 0], [1.6, 2], [3.2, 3.2], [3.4, 5], [2.4, 6.6], [0, 7]], { round: 0.8 }), "machine", { at: [to - 6.5, board.low + hi / 2, post.z + off - board.thick / 2], up: "-z", on: name });
+    }
+
+    const body: Point[] = [
+      [8.2, 0], [8.8, 1.2], [8.9, 6], [8.6, 11], [7.7, 15.5], [6, 20], [4.6, 23.4], [4.1, 25],
+      ...b.arc(7.2, -52, 89.9, [0, 31.4]).map(([x, y]): Point => [Math.max(0, x), y]),
+      [0, 38.6],
+    ];
+    for (const [name, paint] of [["A", "follow"], ["B", "second"]] as const) {
+      joint(name, { axis: "z" });
+      add(b.turned(body), paint, { on: name });
+      print(name, 8.4, { at: [0, 10.4, 8.9], up: "z", bend: 8.9, on: name });
+    }
+  },
+  press: {},
+  set(rig, one) {
+    return () => {
+      for (const who of ["A", "B"] as const) {
+        rig.place(who, one[who]);
+        rig.turn(who, (-Math.asin(one[who][0] / R) * 180) / Math.PI);
+      }
+      rig.turn("all", one.turn);
+      one.arms.forEach((angle, i) => rig.turn(`arm${i}`, angle));
+      rig.place("ticket", [0, board.low + board.high + 8.6 - one.up, post.z]);
+    };
+  },
+};

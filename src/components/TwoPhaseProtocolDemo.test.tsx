@@ -121,7 +121,7 @@ describe("two-phase uniform scene playback", () => {
     );
     expect(scene(container)).toBe("1 / 7");
     expect(container.querySelector(".two-phase-vote-rule")?.textContent).toBe(
-      "0/2 = ABORT",
+      "0/2 YES",
     );
     expect(states(container)).toEqual(["voted-yes", "voted-yes"]);
     expect(container.querySelectorAll(".two-phase-message")).toHaveLength(0);
@@ -133,7 +133,7 @@ describe("two-phase uniform scene playback", () => {
       container.querySelectorAll('.two-phase-message[data-tone="yes"]'),
     ).toHaveLength(1);
     expect(container.querySelector(".two-phase-vote-rule")?.textContent).toBe(
-      "0/2 = ABORT",
+      "0/2 YES",
     );
     expect(
       container.querySelector(".two-phase-message rect")?.getAttribute("y"),
@@ -141,7 +141,7 @@ describe("two-phase uniform scene playback", () => {
     advance(600);
     expect(scene(container)).toBe("2 / 7");
     expect(container.querySelector(".two-phase-vote-rule")?.textContent).toBe(
-      "1/2 = ABORT",
+      "1/2 YES",
     );
     expect(states(container)).toEqual(["voted-yes", "voted-yes"]);
     expect(container.querySelectorAll(".two-phase-message")).toHaveLength(0);
@@ -171,11 +171,7 @@ describe("two-phase uniform scene playback", () => {
         expect(
           container.querySelector(".two-phase-vote-rule")?.textContent,
         ).toBe(
-          beat === 0
-            ? "0/2 = ABORT"
-            : beat === 1
-              ? "1/2 = ABORT"
-              : "2/2 = COMMIT",
+          beat === 0 ? "0/2 YES" : beat === 1 ? "1/2 YES" : "2/2 = COMMIT",
         );
       }
       if (beat === 0 || beat === 1) {
@@ -199,6 +195,28 @@ describe("two-phase uniform scene playback", () => {
     advance(10000);
     expect(scene(container)).toBe("7 / 7");
     expect(callbacks.size).toBe(0);
+  });
+
+  it("names an outcome only after every vote has arrived", () => {
+    const { container, getAllByRole } = render(
+      <TwoPhaseProtocolDemo phase="decision" />,
+    );
+    const tally = () => container.querySelector(".two-phase-vote-rule")!;
+    const labels = () =>
+      [...container.querySelectorAll(".two-phase-route-label")].map(
+        (label) => label.textContent,
+      );
+    fireEvent.click(getAllByRole("button", { name: "No" })[0]);
+    expect(tally().textContent).toBe("0/2 YES");
+    expect(tally().getAttribute("data-tone")).toBe("info");
+    expect(labels()).toEqual([]);
+    nextBeat();
+    expect(tally().textContent).toBe("0/2 YES");
+    expect(labels()).toEqual(["NO"]);
+    nextBeat();
+    expect(tally().textContent).toBe("1/2 = ABORT");
+    expect(tally().getAttribute("data-tone")).toBe("no");
+    expect(labels()).toEqual(["YES"]);
   });
 
   it("freezes a paused packet and Step resumes from its current position", () => {
@@ -225,15 +243,15 @@ describe("two-phase uniform scene playback", () => {
       <TwoPhaseProtocolDemo phase="decision" />,
     );
     expect(container.querySelector(".two-phase-vote-rule")?.textContent).toBe(
-      "0/2 = ABORT",
+      "0/2 YES",
     );
     fireEvent.click(getAllByRole("button", { name: "No" })[1]);
     expect(container.querySelector(".two-phase-vote-rule")?.textContent).toBe(
-      "0/2 = ABORT",
+      "0/2 YES",
     );
     fireEvent.click(getAllByRole("button", { name: "Yes" })[0]);
     expect(container.querySelector(".two-phase-vote-rule")?.textContent).toBe(
-      "0/2 = ABORT",
+      "0/2 YES",
     );
     for (let beat = 0; beat < 6; beat++) nextBeat();
     expect(states(container)).toEqual(["aborted", "aborted"]);
@@ -242,7 +260,7 @@ describe("two-phase uniform scene playback", () => {
     );
     fireEvent.click(getByRole("button", { name: "Replay" }));
     expect(container.querySelector(".two-phase-vote-rule")?.textContent).toBe(
-      "0/2 = ABORT",
+      "0/2 YES",
     );
     expect(states(container)).toEqual(["voted-yes", "rejected"]);
   });

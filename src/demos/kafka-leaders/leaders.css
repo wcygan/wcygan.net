@@ -1,0 +1,315 @@
+/* Partition Leaders: a producer caches leaders, then writes straight to them. */
+.kafka-leaders-demo {
+  margin-block: 32px;
+}
+
+.kafka-leaders-demo .article-graphic-title {
+  margin: 0 0 12px;
+}
+
+.site-container .post-content .kafka-leaders-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  color: #63635e;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+.site-container .post-content .kafka-leaders-keys li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+
+.kafka-leaders-keys i {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 2px;
+  background: var(--key-color);
+}
+
+/* Key colors match the Kafka Partitioning figure. */
+.kafka-leaders-demo [data-key="order-101"] {
+  --key-color: #d87842;
+}
+
+.kafka-leaders-demo [data-key="order-102"] {
+  --key-color: #527cad;
+}
+
+.kafka-leaders-demo [data-key="order-103"] {
+  --key-color: #66886b;
+}
+
+.kafka-leaders-demo [data-key="order-109"] {
+  --key-color: #9561c9;
+}
+
+.kafka-leaders-demo [data-key="order-113"] {
+  --key-color: #2b9991;
+}
+
+.kafka-leaders-demo [data-key="order-129"] {
+  --key-color: #cda52e;
+}
+
+/* Broker identity colors; the darker ink keeps label text at AA contrast. */
+.kafka-leaders-demo [data-broker="0"] {
+  --broker: #7a4fc4;
+  --broker-ink: #5f3aa6;
+}
+
+.kafka-leaders-demo [data-broker="1"] {
+  --broker: #d1477a;
+  --broker-ink: #ad2f5d;
+}
+
+.kafka-leaders-demo [data-broker="2"] {
+  --broker: #2f6bc4;
+  --broker-ink: #2558a6;
+}
+
+.kafka-leaders-stage {
+  position: relative;
+  block-size: 420px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #f7f6f3;
+}
+
+.kafka-leaders-label {
+  white-space: nowrap;
+  pointer-events: none;
+  color: #63635e;
+  font:
+    500 12px/1.25 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+.kafka-leaders-label > :is(b, span, i),
+.kafka-leaders-label > [data-broker] > :is(b, span, i),
+.kafka-leaders-cache-rows > span {
+  display: block;
+  text-align: center;
+  font-style: normal;
+}
+
+.kafka-leaders-short {
+  display: none;
+}
+
+.kafka-leaders-label b {
+  color: #21201c;
+  font-weight: 600;
+}
+
+.kafka-leaders-label-broker b {
+  color: var(--broker-ink);
+}
+
+.kafka-leaders-label-broker i {
+  color: #8d8c86;
+}
+
+.kafka-leaders-label-cache {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+}
+
+.kafka-leaders-cache-rows {
+  display: grid;
+  justify-items: start;
+}
+
+.kafka-leaders-cache-rows > :nth-child(1) {
+  grid-row: 1;
+}
+
+.kafka-leaders-cache-rows > :nth-child(2) {
+  grid-row: 2;
+}
+
+.kafka-leaders-cache-rows > :nth-child(3) {
+  grid-row: 3;
+}
+
+/* The empty note holds the middle row until the reply arrives. */
+.kafka-leaders-label .kafka-leaders-cache-empty {
+  grid-row: 2;
+  grid-column: 1;
+  justify-self: center;
+  color: #8d8c86;
+}
+
+.kafka-leaders-label .kafka-leaders-cache-row {
+  padding: 0 4px;
+  border-radius: 3px;
+  color: var(--broker-ink);
+  /* A lookup lights the row the producer just read, in its broker's color. */
+  background: color-mix(
+    in srgb,
+    var(--broker) calc(var(--lookup, 0) * 22%),
+    transparent
+  );
+  font-weight: calc(500 + var(--lookup, 0) * 200);
+}
+
+.kafka-leaders-label-payload span {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--broker-ink);
+  color: #fdfdfc;
+  font-weight: 600;
+}
+
+.kafka-leaders-label-record span {
+  color: #21201c;
+}
+
+.kafka-leaders-controls,
+.kafka-leaders-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kafka-leaders-controls {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+
+.kafka-leaders-controls button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #21201c;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.kafka-leaders-controls button:disabled {
+  color: #8d8c86;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kafka-leaders-controls button:not(:disabled):hover {
+    background: #efeee9;
+  }
+}
+
+.kafka-leaders-status {
+  display: grid;
+  gap: 8px;
+}
+
+.kafka-leaders-status p {
+  margin: 0;
+  color: #21201c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.kafka-leaders-status [role="status"] {
+  min-block-size: 3em;
+}
+
+.site-container .post-content .kafka-leaders-status table {
+  inline-size: 100%;
+  margin: 4px 0 0;
+  border-collapse: collapse;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.site-container .post-content .kafka-leaders-status :is(th, td) {
+  padding: 4px 8px 4px 0;
+  border: 0;
+  border-block-end: 1px solid #e4e3de;
+  background: none;
+  color: #21201c;
+  font: inherit;
+  text-align: start;
+}
+
+.site-container .post-content .kafka-leaders-status thead th {
+  color: #63635e;
+}
+
+.kafka-leaders-status th i {
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: 6px;
+  border-radius: 2px;
+  background: var(--broker);
+}
+
+.kafka-leaders-status td i {
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: 4px;
+  border-radius: 2px;
+  background: var(--key-color);
+}
+
+@media (max-width: 639px) {
+  .kafka-leaders-stage {
+    block-size: 300px;
+  }
+
+  .kafka-leaders-label {
+    font-size: 10px;
+  }
+
+  .kafka-leaders-long {
+    display: none;
+  }
+
+  /* The payload's text would cross Broker 0's name in this steeper view; the
+     caption says what it carries. */
+  .kafka-leaders-label-payload {
+    display: none;
+  }
+
+  .kafka-leaders-short {
+    display: inline;
+  }
+
+  /* Slots are too narrow for key names; the legend and table carry them. */
+  .kafka-leaders-label-record {
+    display: none;
+  }
+
+  .site-container .post-content .kafka-leaders-status table {
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kafka-leaders-controls button {
+    transition: none;
+  }
+}

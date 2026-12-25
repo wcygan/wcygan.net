@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Commit log: three directions</title
+  ><style>
+    @font-face {
+      font-family: Lilex;
+      font-weight: 100 700;
+      src: url(../../public/fonts/lilex-variable.woff2);
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+    }
+    body {
+      background: #fdfdfc;
+      color: #21201c;
+      font:
+        16px/24px Inter,
+        system-ui,
+        sans-serif;
+      padding: 48px 24px;
+    }
+    main {
+      max-width: 644px;
+      margin: auto;
+    }
+    h1,
+    h2 {
+      font-size: 16px;
+      font-weight: 500;
+    }
+    h1 + p,
+    h2 + p {
+      color: #63635e;
+      margin-bottom: 20px;
+    }
+    section {
+      margin-top: 72px;
+    }
+    .m {
+      font:
+        13px/20px Lilex,
+        monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .say {
+      min-height: 72px;
+      margin-top: 16px;
+    }
+    .ctl {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      min-height: 44px;
+      padding: 0 16px;
+      border: 1px solid #bcbbb5;
+      border-radius: 6px;
+      background: #fff;
+      color: #21201c;
+      font:
+        500 14px/20px Inter,
+        system-ui,
+        sans-serif;
+      cursor: pointer;
+    }
+    button:hover:enabled {
+      background: #f5f4f4;
+    }
+    button:disabled {
+      color: #767570;
+      border-color: #e4e3de;
+      cursor: default;
+    }
+    button:focus-visible {
+      outline: 2px solid #466eaa;
+      outline-offset: 2px;
+    }
+    .lab {
+      display: flex;
+      justify-content: space-between;
+      font-size: 14px;
+      line-height: 20px;
+      margin-bottom: 6px;
+    }
+    .lab i {
+      font-style: normal;
+      color: #63635e;
+    }
+    .hot {
+      background: #ffd9c8 !important;
+      color: #21201c !important;
+    }
+    /* 1 */
+    .sess {
+      display: grid;
+      grid-template-columns: 232px 1fr;
+      gap: 24px;
+    }
+    .con {
+      background: #21201c;
+      color: #a5a39a;
+      border-radius: 8px;
+      padding: 14px 16px;
+      align-self: stretch;
+    }
+    .con div {
+      padding: 4px 0;
+      white-space: pre;
+    }
+    .con .ran {
+      color: #fdfdfc;
+    }
+    .con .ok {
+      color: #ff9a70;
+    }
+    .box {
+      border: 1px solid #949186;
+      border-radius: 6px;
+      background: #fff;
+      overflow: hidden;
+      min-height: 30px;
+    }
+    .box.ram {
+      border-style: dashed;
+    }
+    .box.off .mem {
+      padding-bottom: 13px;
+    }
+    .box.off {
+      background: repeating-linear-gradient(
+        135deg,
+        #fff 0 7px,
+        #efede6 7px 9px
+      );
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 44px 1fr;
+      padding: 4px 10px;
+      border-top: 1px solid #e4e3de;
+    }
+    .row:first-child {
+      border: 0;
+    }
+    .none {
+      padding: 4px 10px;
+      color: #63635e;
+    }
+    .side > div {
+      margin-bottom: 16px;
+    }
+    .side > div:last-child {
+      margin: 0;
+    }
+    /* 2 */
+    .brd {
+      position: relative;
+      border-radius: 5px;
+      color: #fff;
+      transition:
+        filter 0.35s,
+        opacity 0.35s;
+    }
+    .dimm {
+      background: #2f6148;
+      padding: 18px 18px 30px;
+    }
+    .dimm:after {
+      content: "";
+      position: absolute;
+      left: 14px;
+      right: 14px;
+      bottom: 0;
+      height: 12px;
+      background:
+        linear-gradient(#fdfdfc, #fdfdfc) 46% 0/10px 100% no-repeat,
+        repeating-linear-gradient(90deg, #d9b04c 0 5px, #2f6148 5px 8px);
+    }
+    .dimm.off {
+      filter: grayscale(1);
+      opacity: 0.45;
+    }
+    .m2 {
+      background: #1d3a4d;
+      padding: 18px 18px 18px 34px;
+      margin-top: 0;
+    }
+    .m2:before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 14px;
+      bottom: 14px;
+      width: 12px;
+      background:
+        linear-gradient(#fdfdfc, #fdfdfc) 0 76%/100% 8px no-repeat,
+        repeating-linear-gradient(#d9b04c 0 5px, #1d3a4d 5px 8px);
+    }
+    .m2:after {
+      content: "";
+      position: absolute;
+      right: -9px;
+      top: 50%;
+      width: 18px;
+      height: 18px;
+      margin-top: -9px;
+      border-radius: 50%;
+      background: #fdfdfc;
+      box-shadow: 0 0 0 3px #d9b04c;
+      clip-path: inset(-4px 9px -4px -4px);
+    }
+    .chips {
+      display: grid;
+      gap: 12px;
+    }
+    .dimm .chips {
+      grid-template-columns: 1fr 1fr;
+    }
+    .m2 .chips {
+      grid-template-columns: 92px 1fr 1fr;
+    }
+    .chip {
+      background: #191917;
+      border-radius: 3px;
+      padding: 8px 10px;
+      min-height: 92px;
+      box-shadow:
+        0 0 0 1px #0004,
+        0 2px 0 #0003;
+    }
+    .chip small {
+      display: block;
+      font:
+        12px/18px Inter,
+        system-ui,
+        sans-serif;
+      color: #b9b7ae;
+      margin-bottom: 4px;
+    }
+    .chip span {
+      display: block;
+      padding: 0 4px;
+      margin: 0 -4px;
+      border-radius: 2px;
+      white-space: nowrap;
+    }
+    .ctrl {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #8d8b84;
+      color: #21201c;
+      text-align: center;
+    }
+    .ctrl small {
+      color: #21201c;
+      margin: 0;
+    }
+    .gap {
+      height: 20px;
+    }
+    /* 3 */
+    .strip {
+      position: relative;
+      height: 56px;
+      border: 1px solid #949186;
+      border-radius: 4px;
+      background: repeating-linear-gradient(
+        135deg,
+        #fff 0 7px,
+        #f1efe9 7px 8px
+      );
+      overflow: hidden;
+    }
+    .strip div {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      border-right: 1px solid #949186;
+      background: #f1efe9;
+      color: #63635e;
+      padding: 8px 6px;
+      font:
+        12px/18px Lilex,
+        monospace;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    .pos {
+      position: relative;
+      height: 46px;
+    }
+    .pos div {
+      position: absolute;
+      white-space: nowrap;
+      font-size: 14px;
+      line-height: 18px;
+      padding: 0 6px;
+      transition:
+        left 0.4s,
+        right 0.4s;
+    }
+    .pos .l {
+      border-left: 2px solid #21201c;
+    }
+    .pos .r {
+      border-right: 2px solid #d9561d;
+      text-align: right;
+    }
+    .top .l,
+    .top .r {
+      bottom: 0;
+      padding-bottom: 6px;
+    }
+    .bot > div {
+      top: 0;
+      padding-top: 6px;
+    }
+    .fly {
+      position: fixed;
+      z-index: 9;
+      pointer-events: none;
+      background: #ff7a45;
+      color: #21201c;
+      border-radius: 3px;
+      padding: 2px 8px;
+    }
+    @media (max-width: 560px) {
+      .strip div {
+        padding: 8px 3px;
+        letter-spacing: -0.02em;
+      }
+      .box.off .mem {
+        padding-bottom: 12px;
+      }
+      .m {
+        font-size: 12px;
+      }
+      .sess {
+        grid-template-columns: 1fr;
+        gap: 16px;
+      }
+      .m2 {
+        padding: 14px 14px 14px 26px;
+      }
+      .m2 .chips {
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .ctrl {
+        grid-column: 1/3;
+        min-height: 34px !important;
+      }
+      .dimm {
+        padding: 14px 14px 28px;
+      }
+      .dimm .chips {
+        gap: 8px;
+      }
+      .chip {
+        padding: 8px;
+      }
+      .say {
+        min-height: 96px;
+      }
+    }
+  </style>
+  <main>
+    <h1>Commit log: three directions</h1>
+    <p>
+      Each one works. Try crashing before and after the commit. The positions
+      and record sizes are examples.
+    </p>
+    <section id="s1">
+      <h2>1. The session</h2>
+      <p>SQL on one side, and what MySQL has changed on the other.</p>
+      <div class="v"></div>
+      <p class="say" aria-live="polite"></p>
+      <div class="ctl"></div>
+    </section>
+    <section id="s2">
+      <h2>2. The hardware</h2>
+      <p>The same transaction, on the memory and the drive that hold it.</p>
+      <div class="v"></div>
+      <p class="say" aria-live="polite"></p>
+      <div class="ctl"></div>
+    </section>
+    <section id="s3">
+      <h2>3. Two positions in the log</h2>
+      <p>The log runs ahead, and the data files catch up.</p>
+      <div class="v"></div>
+      <p class="say" aria-live="polite"></p>
+      <div class="ctl"></div>
+    </section>
+  </main>
+  <script>
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches,
+      $ = (e, q) => e.querySelector(q),
+      n = (x) => x.toLocaleString("en-US");
+    function fly(root, from, to, text, then) {
+      const a = $(root, from),
+        b = $(root, to);
+      if (!a || !b || calm) return then();
+      const p = a.getBoundingClientRect(),
+        q = b.getBoundingClientRect(),
+        f = document.createElement("div");
+      f.className = "fly m";
+      f.textContent = text;
+      f.style.left = p.left + "px";
+      f.style.top = p.top + "px";
+      document.body.append(f);
+      f.animate(
+        [
+          { transform: "none" },
+          { transform: `translate(${q.left - p.left}px,${q.top - p.top}px)` },
+        ],
+        { duration: 550, easing: "cubic-bezier(.4,0,.2,1)" },
+      ).onfinish = () => {
+        f.remove();
+        then();
+      };
+    }
+    function buttons(el, list) {
+      const at = [...el.children].indexOf(document.activeElement);
+      el.innerHTML = "";
+      for (const [t, on, go] of list) {
+        const b = document.createElement("button");
+        b.textContent = t;
+        b.disabled = !on;
+        b.onclick = go;
+        el.append(b);
+      }
+      if (at >= 0) {
+        const b = el.children[at];
+        (b && !b.disabled ? b : el.querySelector("button:enabled"))?.focus();
+      }
+    }
+    // One transaction. mem: the row in memory. buf: record in the log buffer. log: record on disk. file: the row in the data file.
+    const fresh = () => ({
+      mem: "free",
+      buf: 0,
+      log: 0,
+      file: "free",
+      sql: 0,
+      down: 0,
+      say: "User 42 is on the free plan, in memory and on disk.",
+    });
+    function tx(id, draw) {
+      const root = document.getElementById(id);
+      let s = fresh(),
+        busy = 0;
+      const set = (x) => {
+          s = { ...s, ...x };
+          busy = 0;
+          paint();
+        },
+        move = (a, b, t, x) => {
+          if (busy) return;
+          busy = 1;
+          $(root, ".ctl")
+            .querySelectorAll("button")
+            .forEach((b) => (b.ariaDisabled = "true"));
+          fly(root, a, b, t, () => set(x));
+        };
+      const next = () => {
+        if (busy) return;
+        if (s.sql == 0)
+          set({
+            sql: 1,
+            mem: "pro",
+            buf: 1,
+            say: "The UPDATE changed the row in memory. Its log record is still in memory too.",
+          });
+        else if (s.sql == 1)
+          move(".buf", ".log", "42 'pro'", {
+            sql: 2,
+            buf: 0,
+            log: 1,
+            say: "COMMIT finished once the record was on disk. The data file still says ‘free’.",
+          });
+        else if (s.file == "free")
+          move(".mem", ".file", "42 'pro'", {
+            file: "pro",
+            log: 2,
+            say: "MySQL wrote the page. Recovery no longer needs this record.",
+          });
+      };
+      const crash = () => {
+        if (!busy)
+          set({
+            down: 1,
+            mem: null,
+            buf: 0,
+            say: s.log
+              ? "The server crashed. Memory is gone, but the log still says ‘pro’."
+              : s.sql
+                ? "The server crashed before COMMIT. The change was only in memory."
+                : "The server crashed. Nothing had changed yet.",
+          });
+      };
+      const restart = () => {
+        if (busy) return;
+        if (s.log == 1)
+          move(".log", ".mem", "42 'pro'", {
+            down: 0,
+            mem: "pro",
+            say: "MySQL loaded the old page and applied the log. The committed change is back.",
+          });
+        else
+          set({
+            down: 0,
+            mem: s.file,
+            sql: s.log ? 2 : 0,
+            say: s.log
+              ? "The data file already had the change, so there was nothing to apply."
+              : "User 42 is still on the free plan. That’s correct, because nothing was committed.",
+          });
+      };
+      function paint() {
+        $(root, ".v").innerHTML = draw(s);
+        $(root, ".say").textContent = s.say;
+        buttons($(root, ".ctl"), [
+          [
+            s.down
+              ? "Restart"
+              : ["Run UPDATE", "Run COMMIT", "Write the page"][s.sql],
+            s.down || s.sql < 2 || s.file == "free",
+            s.down ? restart : next,
+          ],
+          ["Crash", !s.down, crash],
+          [
+            "Start over",
+            1,
+            () => {
+              if (!busy) {
+                s = fresh();
+                paint();
+              }
+            },
+          ],
+        ]);
+      }
+      paint();
+    }
+    const h = (v) => (v == "pro" ? "hot" : "");
+    tx("s1", (s) => {
+      const L = (t, k) =>
+          `<div class="${s.sql >= k && (k || s.sql) ? "ran" : ""}">${t}</div>`,
+        rows = (v, c) =>
+          `<div class=row><span>41</span><span>'free'</span></div><div class="row ${c} ${h(v)}"><span>42</span><span>'${v}'</span></div>`;
+      return `<div class=sess><div class="con m">${L("START TRANSACTION;", 0)}${L("UPDATE users\nSET plan = 'pro'\nWHERE id = 42;", 1)}${L("COMMIT;", 2)}${s.sql == 2 ? "<div class=ok>Query OK</div>" : ""}${s.down ? "<div class=ok>Lost connection</div>" : ""}</div>
+<div class=side><div><div class=lab><span>Memory</span><i>${s.down ? "empty" : "lost in a crash"}</i></div><div class="box ram m ${s.down ? "off" : ""}">${s.down ? '<div class="none mem">&nbsp;<br>&nbsp;</div>' : rows(s.mem, "mem")}<div class="none buf ${s.buf ? "hot" : ""}" style="border-top:1px dashed #949186">${s.down ? "&nbsp;" : s.buf ? "log buffer: 42 = 'pro'" : "log buffer: empty"}</div></div></div>
+<div><div class=lab><span>Redo log</span><i>on disk</i></div><div class="box m"><div class="none log ${s.log == 1 ? "hot" : ""}">${s.log ? "42 = 'pro'" + (s.log == 2 ? " (applied)" : "") : "nothing to replay"}</div></div></div>
+<div><div class=lab><span>Data file</span><i>on disk</i></div><div class="box m">${rows(s.file, "file")}</div></div></div></div>`;
+    });
+    tx("s2", (s) => {
+      const r = (v, c) =>
+        `<span>41 'free'</span><span class="${c} ${h(v)}">42 '${v}'</span>`;
+      return `<div class=lab><span>Memory</span><i>${s.down ? "no power, no data" : "needs power"}</i></div><div class="brd dimm ${s.down ? "off" : ""}"><div class=chips><div class="chip m"><small>Page with user 42</small>${s.down ? "<span class=mem>&nbsp;</span>" : r(s.mem, "mem")}</div><div class="chip m"><small>Log buffer</small><span class="buf ${s.buf ? "hot" : ""}">${s.buf ? "42 = 'pro'" : "&nbsp;"}</span></div></div></div><div class=gap></div>
+<div class=lab><span>Solid-state drive</span><i>keeps its data</i></div><div class="brd m2"><div class=chips><div class="chip ctrl"><small>Controller</small></div><div class="chip m"><small>Redo log</small><span class="log ${s.log == 1 ? "hot" : ""}">${s.log ? "42 = 'pro'" : "&nbsp;"}</span></div><div class="chip m"><small>Data file</small>${r(s.file, "file")}</div></div></div>`;
+    });
+    (() => {
+      const root = document.getElementById("s3"),
+        R = [
+          [41, 118, "free"],
+          [88, 142, "pro"],
+          [42, 124, "pro"],
+          [89, 138, "pro"],
+          [17, 131, "free"],
+          [63, 127, "pro"],
+        ],
+        A = 9000,
+        W = 780;
+      let c = 2,
+        k = 1,
+        down = 0,
+        say;
+      const at = (i) => A + R.slice(0, i).reduce((t, r) => t + r[1], 0),
+        pc = (x) => ((x - A) / W) * 100;
+      const words = (g) => g + (g == 1 ? " change" : " changes");
+      say = "The log has " + words(1) + " that the data files don’t have yet.";
+      function paint() {
+        const e = pc(at(c)),
+          q = pc(at(k));
+        $(root, ".v").innerHTML =
+          `<div class="pos top"><div class=r style="right:${100 - e}%">${e < 30 ? "Log" : "Log on disk"}<br><span class=m>${n(at(c))}</span></div></div><div class=strip>${R.slice(
+            0,
+            c,
+          )
+            .map(
+              (r, i) =>
+                `<div class="${i >= k ? "hot" : ""}" style="left:${pc(at(i))}%;width:${(r[1] / W) * 100}%">id ${r[0]}<br>'${r[2]}'</div>`,
+            )
+            .join(
+              "",
+            )}</div><div class="pos bot">${q > 60 ? `<div class=r style="right:${100 - q}%;border-color:#21201c">` : `<div class=l style="left:${q}%">`}Checkpoint<br><span class=m>${n(at(k))}</span></div></div>`;
+        $(root, ".say").textContent = say;
+        buttons(
+          $(root, ".ctl"),
+          down
+            ? [
+                [
+                  "Restart",
+                  1,
+                  () => {
+                    const g = c - k;
+                    down = 0;
+                    say = g
+                      ? `MySQL started at ${n(at(k))} and applied ${words(g)}. Nothing committed was lost.`
+                      : "The data files were complete, so there was nothing to apply.";
+                    paint();
+                  },
+                ],
+                ["Start over", 1, over],
+              ]
+            : [
+                [
+                  "Commit a change",
+                  c < R.length,
+                  () => {
+                    c++;
+                    say =
+                      "The commit added to the end of the log. The data files have " +
+                      words(c - k) +
+                      " to catch up on.";
+                    paint();
+                  },
+                ],
+                [
+                  "Write the pages",
+                  k < c,
+                  () => {
+                    k = c;
+                    say =
+                      "The data files have everything now, so the checkpoint moved up.";
+                    paint();
+                  },
+                ],
+                [
+                  "Crash",
+                  1,
+                  () => {
+                    down = 1;
+                    say =
+                      c > k
+                        ? `The server crashed. The data files are missing ${words(c - k)}, all of them in the log.`
+                        : "The server crashed, but the data files are complete.";
+                    paint();
+                  },
+                ],
+                ["Start over", 1, over],
+              ],
+        );
+      }
+      const over = () => {
+        c = 2;
+        k = 1;
+        down = 0;
+        say =
+          "The log has " + words(1) + " that the data files don’t have yet.";
+        paint();
+      };
+      paint();
+    })();
+  </script>
+</html>

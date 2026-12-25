@@ -3,6 +3,8 @@ export interface PostMetadata {
   title: string;
   date: string;
   description: string;
+  /** The post in one sentence, shown below its title. */
+  idea?: string;
   /** Optional hero image, 16:9. Path served from `public/`, e.g. `/batching/muffins.jpg`. */
   image?: string;
   imageAlt?: string;
@@ -13,7 +15,7 @@ export interface PostMetadata {
   published?: boolean;
   /** Available by its URL, but omitted from public post listings and indexes. */
   unlisted?: boolean;
-  /** Included in the interview question collection and given its article styling. */
+  /** Included in the interview question collection. */
   interviewQuestion?: boolean;
 }
 

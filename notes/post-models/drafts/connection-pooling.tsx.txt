@@ -1,0 +1,27 @@
+import { useState } from "react";
+import { Button } from "~/pieces";
+import { Model } from "~/pieces/model";
+import { machine, scene } from "./connection-pooling.machine";
+import still from "./connection-pooling.still.webp";
+
+export function Pool() {
+  const [one] = useState(machine);
+  return (
+    <Model machine={one} scene={scene} still={still}>
+      {({ working, more }) => (
+        <>
+          <Button
+            working={working}
+            room="Let the CPU work"
+            onClick={() => one.work()}
+          >
+            {working ? "Working" : "Let the CPU work"}
+          </Button>
+          <Button kind="other" disabled={more} onClick={() => one.add()}>
+            Add a slow query
+          </Button>
+        </>
+      )}
+    </Model>
+  );
+}

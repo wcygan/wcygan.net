@@ -1,0 +1,119 @@
+import { describe, expect, it } from "vitest";
+import { dice } from "~/pieces/model";
+import {
+  lifts,
+  machine,
+  scene,
+  wheels,
+  type WellMachine,
+  type Wheel,
+} from "./interview-questions.machine";
+
+const rest = (one: WellMachine) => {
+  let seconds = 0;
+  while (one.step(1 / 60)) expect((seconds += 1 / 60)).toBeLessThan(20);
+};
+const says = (one: WellMachine) => scene.says(one.now());
+/** Brings this bucket up, and the next one is there. */
+const bring = (one: WellMachine, wheel: Wheel) => {
+  const { stones } = one;
+  expect(lifts(wheel)).toBeGreaterThanOrEqual(stones);
+  if (one.wheel !== wheel) one.use(wheel);
+  while (one.stones === stones) {
+    one.pull();
+    rest(one);
+  }
+};
+
+describe("the well", () => {
+  it("opens with two stones halfway up, and then the question asks for three", () => {
+    const one = machine();
+    expect(one.now()).toMatchObject({ wheel: "medium", stones: 2, risen: 3 });
+    one.arrive();
+    rest(one);
+    expect(one.now()).toMatchObject({ stones: 3, risen: 0, took: [1, 2, 0] });
+    expect(says(one)).toContain("Now the question asks for three.");
+  });
+  it("lifts one stone more with each larger wheel", () => {
+    expect(wheels.map(lifts)).toEqual([1, 2, 3]);
+  });
+  it("doesn't move when the wheel is too small, however often it is pulled", () => {
+    const one = machine();
+    one.arrive();
+    rest(one);
+    for (let i = 0; i < 5; i += 1) {
+      one.pull();
+      if (i % 2) rest(one);
+      else one.step(0.1);
+      expect(one.turned).toBe(0);
+    }
+    expect(one.now()).toMatchObject({ stones: 3, stuck: true });
+    one.use("large");
+    one.pull();
+    rest(one);
+    expect(one.now()).toMatchObject({ stones: 3, risen: 2, stuck: false });
+  });
+  it("takes six pulls with the right wheel each time, and nine with the large one", () => {
+    const one = machine();
+    one.arrive();
+    rest(one);
+    bring(one, "large");
+    expect(says(one)).toContain("took six pulls");
+    for (const wheel of wheels) bring(one, wheel);
+    expect(one.now().took).toEqual([1, 2, 3]);
+    for (let i = 0; i < 3; i += 1) bring(one, "large");
+    expect(one.now().took).toEqual([3, 3, 3]);
+    expect(says(one)).toContain("took nine pulls");
+  });
+  it("waits while the reader holds the ring, and then ends the pull", () => {
+    const one = machine();
+    one.drag(-5);
+    rest(one);
+    expect(one.ring.at).toBe(5);
+    one.drag(-12);
+    rest(one);
+    expect(one.ring.at).toBe(12);
+    expect(one.risen).toBe(3);
+    one.drag();
+    rest(one);
+    expect(one.now()).toMatchObject({ stones: 3, took: [1, 2, 0] });
+  });
+  it("never lifts more than its wheel can, whatever the reader does", () => {
+    const next = dice(5);
+    const one = machine();
+    one.arrive();
+    const seen = new Set<string>();
+    for (let i = 0; i < 400; i += 1) {
+      const what = next();
+      if (what < 0.5) one.pull();
+      else if (what < 0.7) one.use(wheels[Math.floor(next() * 3)]!);
+      else if (what < 0.8) one.drag(next() * -40);
+      else if (what < 0.9) one.drag();
+      const moments = Math.ceil(next() * 40);
+      for (let t = 0; t < moments; t += 1) {
+        const { turned, stones, done } = one;
+        one.step(1 / 60);
+        if (one.turned > turned)
+          expect(lifts(one.on)).toBeGreaterThanOrEqual(stones);
+        // The catch holds the bucket until it has been all the way up.
+        if (one.turned < turned) expect(done || one.done).toBe(true);
+        const { stuck, wheel, took } = one.now();
+        if (stuck) expect(lifts(wheel)).toBeLessThan(one.stones);
+        if (/fewest/.test(says(one))) expect(took).toEqual([1, 2, 3]);
+        seen.add(says(one));
+      }
+      if (one.stones > 1) expect(one.took[0]).toBeGreaterThan(0);
+      if (one.stones > 2) expect(one.took[1]).toBeGreaterThan(1);
+    }
+    one.drag();
+    rest(one);
+    expect(one.turned % 24).toBe(0);
+    expect(one.ring.at).toBe(0);
+    expect(seen.size).toBeGreaterThan(20);
+    for (const sentence of seen) {
+      expect(sentence).toMatch(/^[A-Z].*\.$/);
+      expect(sentence).not.toMatch(/undefined|NaN/);
+      expect(sentence.length).toBeLessThanOrEqual(80);
+    }
+  });
+});

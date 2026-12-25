@@ -1,0 +1,643 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Path,
+  Player,
+  smooth,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A stream that forks twice, carved into a wooden pebble, and a fish in it. Each way
+ * down the stream spells a name, and the fish is as far as the text that is typed.
+ *
+ * Tab pushes the fish on, as far as there is only one way to go. At a fork, a flap
+ * points upstream and stops it by its nose. A letter swings the flap across the arm
+ * that no longer fits. Then only one way is left, and the next Tab takes it.
+ *
+ * Keys that stand up can be pressed: the letters that are possible next, or Tab when
+ * it knows something to type. All others are down.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const names = [
+  "feature-search",
+  "feature-login",
+  "feature-logout",
+] as const;
+export type Name = (typeof names)[number];
+export const fits = (text: string) =>
+  names.filter((name) => name.startsWith(text));
+/** What Tab makes of a text: all that the names that fit have in common. */
+export const completed = (text: string): string => {
+  const [first = text, ...others] = fits(text);
+  let long = first.length;
+  while (others.some((name) => !name.startsWith(first.slice(0, long))))
+    long -= 1;
+  return first.slice(0, long);
+};
+
+export type Letter = "s" | "l" | "i" | "o";
+export type Key = "f" | "tab" | Letter;
+export const order = ["f", "tab", "s", "l", "i", "o"] as const;
+
+export interface Typing {
+  /** What is typed so far. */
+  text: string;
+  /** Whether the fish is on its way there. */
+  moving: boolean;
+}
+
+// ---- the stream, as on a map: x to the right, and y away from the reader
+
+/**
+ * A smooth line that these corners pull at. An open one begins and ends at the outer
+ * two. The water, the board and the fish are all drawn with it.
+ */
+export function drawn(corners: readonly Point[], steps = 6, closed = false) {
+  const [first, last] = [corners[0]!, corners.at(-1)!];
+  const pulls = closed
+    ? [...corners, ...corners.slice(0, 3)]
+    : [first, first, ...corners, last, last];
+  const line = pulls.slice(3).flatMap((_, i) =>
+    Array.from({ length: steps }, (_, step): Point => {
+      const t = step / steps;
+      const strong = [
+        (1 - t) ** 3,
+        3 * t ** 3 - 6 * t ** 2 + 4,
+        -3 * t ** 3 + 3 * t ** 2 + 3 * t + 1,
+        t ** 3,
+      ];
+      const sum = (k: 0 | 1) =>
+        strong.reduce((all, pull, j) => all + pull * pulls[i + j]![k], 0) / 6;
+      return [sum(0), sum(1)];
+    }),
+  );
+  return closed ? line : [...line, last];
+}
+const [one, two]: [Point, Point] = [[-14, 7], [46, -20]]; // prettier-ignore
+const stretches = {
+  feature: drawn([[-103, 2], [-94, 24], [-66, 25], [-38, 14], one]), // prettier-ignore
+  search: drawn([one, [6, 15], [26, 40], [54, 50], [82, 47]]), // prettier-ignore
+  log: drawn([one, [4, -1], [22, -15], two]), // prettier-ignore
+  in: drawn([two, [62, -20], [80, -4], [104, -4]]), // prettier-ignore
+  out: drawn([two, [58, -26], [66, -44], [74, -57], [90, -57]]), // prettier-ignore
+};
+/** From the middle of the water to its edge, and how large a pond is. */
+const half = 11.5;
+const pond = 14.5;
+const pins: [Point, Point] = [[18, 7.6], [75.4, -27.8]]; // prettier-ignore
+const bay = 6;
+const ponds: readonly (readonly [Point, number])[] = [
+  ...pins.map((pin) => [pin, bay] as const),
+  [[-101, 7], pond],
+  [[82, 47], pond],
+  [[104, -4], pond],
+  [[90, -57], pond],
+];
+
+const apart = ([a, b]: Point, [c, d]: Point) => Math.hypot(a - c, b - d);
+const beside = ([x, y]: Point, line: readonly Point[]) => {
+  let near = Infinity;
+  for (let i = 1; i < line.length; i += 1) {
+    const [a, b] = line[i - 1]!;
+    const [c, d] = [line[i]![0] - a, line[i]![1] - b];
+    const t = clamp(((x - a) * c + (y - b) * d) / (c * c + d * d));
+    near = Math.min(near, Math.hypot(x - a - t * c, y - b - t * d));
+  }
+  return near;
+};
+/** How far a place is from the edge of the water: below 0 in it, above 0 on land. */
+export const ashore = (at: Point) => {
+  // Adding powers rounds the corners where two waters meet.
+  const soft = 0.42;
+  const waters = [
+    ...Object.values(stretches).map((line) => half - beside(at, line)),
+    ...ponds.map(([middle, radius]) => radius - apart(at, middle)),
+  ];
+  const sum = waters.reduce((all, deep) => all + Math.exp(deep * soft), 0);
+  return -Math.log(sum) / soft;
+};
+/** The way inland, as far as the distance to the water grows by one. */
+const inland = ([x, y]: Point): Point => {
+  const by = 0.05;
+  return [
+    (ashore([x + by, y]) - ashore([x - by, y])) / (2 * by),
+    (ashore([x, y + by]) - ashore([x, y - by])) / (2 * by),
+  ];
+};
+/** The place near this one that is so far ashore. */
+const shore = (at: Point, far = 0): Point => {
+  let [x, y] = at;
+  for (let i = 0; i < 6; i += 1) {
+    const [a, b] = inland([x, y]);
+    const by = (far - ashore([x, y])) / (a * a + b * b);
+    [x, y] = [x + a * by, y + b * by];
+    if (Math.abs(by) < 1e-3) break;
+  }
+  return [x, y];
+};
+
+// ---- the flaps, and how far the fish gets
+
+const RADIANS = Math.PI / 180;
+const blade = { long: 24, hub: 4.6, tip: 2.4 } as const;
+interface Fork {
+  /** What is typed when the fish gets there. */
+  text: string;
+  /** The letters for the arm on its left and on its right. */
+  left: Letter;
+  right: Letter;
+  /** Where the flap turns, at the tip of the land between them, and its way upstream. */
+  pin: Point;
+  up: number;
+}
+export const forks: readonly Fork[] = [
+  { text: "feature-", left: "s", right: "l", pin: pins[0], up: 177 },
+  { text: "feature-log", left: "i", right: "o", pin: pins[1], up: 168 },
+];
+/** The end of a flap that has turned by so many degrees. */
+export const tipOf = ({ pin, up }: Fork, turned = 0): Point => {
+  const angle = (up + turned) * RADIANS;
+  return [
+    pin[0] + blade.long * Math.cos(angle),
+    pin[1] + blade.long * Math.sin(angle),
+  ];
+};
+/** A flap turns until its tip meets the bank on the other side. */
+const turns = forks.map((fork) => {
+  const until = (side: number) => {
+    let turned = 0;
+    while (Math.abs(turned) < 80 && ashore(tipOf(fork, turned)) < -blade.tip - 0.5) turned += side; // prettier-ignore
+    return turned;
+  };
+  return { low: until(-0.5), high: until(0.5) };
+});
+
+/** How far its nose, its axles, its tail and the end of that are from its middle. */
+const fish = { nose: 20, axle: 10, tail: -14, end: -28 } as const;
+const way = (...parts: (readonly Point[])[]) => {
+  const line = parts.flatMap((part, i) => part.slice(i ? 1 : 0));
+  return new Path(line.map(([x, y]): Vector => [x, 0, -y]));
+};
+const { feature, search, log } = stretches;
+export const ways: Record<Name, Path> = {
+  "feature-search": way(feature, search),
+  "feature-login": way(feature, log, stretches.in),
+  "feature-logout": way(feature, log, stretches.out),
+};
+/** How far along a way it comes closest to a place. */
+const reach = (path: Path, [x, y]: Point) => {
+  let [best, near] = [0, Infinity];
+  for (let far = 0; far <= path.long; far += 0.25) {
+    const [a, , c] = path.at(far);
+    const off = apart([a, -c], [x, y]);
+    if (off < near) [best, near] = [far, off];
+  }
+  return best;
+};
+/** How far along its way the fish is, for each text that Tab or f leaves behind. */
+const stops: Readonly<Record<string, number>> = {
+  f: 29,
+  ...Object.fromEntries(
+    forks.map((fork) => [
+      fork.text,
+      reach(ways[fits(fork.text)[0]!], tipOf(fork)) - blade.tip - fish.nose,
+    ]),
+  ),
+  ...Object.fromEntries(names.map((name) => [name, ways[name].long - 8])),
+};
+
+export const lift = 4.4;
+
+export class StreamMachine extends Machine<Typing> {
+  /** What Tab typed last, and the letter that was typed after it. */
+  place = forks[0]!.text;
+  letter: Letter | "" = "";
+  /** How far down its way the fish is. */
+  readonly fish = new Glide(stops[this.place]!, { fast: 105, quick: 330 });
+  readonly tail = new Swing(0, { stiff: 190, loose: 0.62 });
+  /** From the end of a way back to the spring: 0 is there, and 1 is here. */
+  readonly leap = new Glide(1, { fast: 1.25, quick: 5 });
+  /** The way that it leaps from. */
+  from: Name = "feature-search";
+  readonly flaps = turns.map(
+    (limits) => new Swing(0, { stiff: 230, loose: 0.45, ...limits }),
+  );
+  readonly keys = Object.fromEntries(
+    order.map((key) => [
+      key,
+      new Glide(this.can(key) ? lift : 0, { fast: 45, quick: 520 }),
+    ]),
+  ) as Record<Key, Glide>;
+  /** A key that was pressed while the fish was still on its way. */
+  #ahead?: Key;
+  readonly #player = new Player();
+
+  get text() {
+    return this.place + this.letter;
+  }
+  get moving() {
+    return !this.fish.still || !this.leap.still;
+  }
+  /** The name whose way it is on. Up to a fork, it is the same for all that fit. */
+  get name() {
+    return fits(this.text)[0]!;
+  }
+  can(key: Key) {
+    if (key === "tab") return completed(this.text) !== this.text;
+    if (key === "f") return fits(this.place)[0] === this.place;
+    return key !== this.letter && fits(this.place + key).length > 0;
+  }
+
+  protected greet() {
+    this.#player.play(this.#show());
+    this.begin();
+  }
+  *#show(): Script {
+    yield 0.7;
+    this.#type("l");
+  }
+  press(key: Key) {
+    this.#player.stop();
+    if (this.moving) this.#ahead = key;
+    else if (this.can(key)) this.#type(key);
+    this.begin();
+  }
+  /** Pushes a flap over by hand. That is the same as typing the other letter. */
+  swing(which: number) {
+    const { text, left, right } = forks[which]!;
+    if (this.place === text) this.press(this.letter === right ? left : right);
+  }
+  #type(key: Key) {
+    if (key === "f") {
+      this.from = this.name;
+      this.leap.at = 0;
+      this.fish.put(stops.f!);
+      [this.place, this.letter] = ["f", ""];
+    } else if (key === "tab") {
+      this.place = completed(this.text);
+      this.letter = "";
+      // Only a flap stops it. At the end of the stream, it slows down by itself.
+      const pushes = forks.some(({ text }) => text === this.place) ? 9 : 0;
+      this.fish.goal = stops[this.place]! + pushes;
+    } else this.letter = key;
+    // The way is open, or it was pushed.
+    this.tail.speed += 260;
+  }
+
+  protected read(): Typing {
+    return { text: this.text, moving: this.moving };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    moving = this.#swim(seconds) || moving;
+    if (this.#ahead && !this.moving) {
+      const key = this.#ahead;
+      this.#ahead = undefined;
+      if (this.can(key)) this.#type(key);
+      moving = true;
+    }
+    for (const key of order) {
+      this.keys[key].goal = !this.moving && this.can(key) ? lift : 0;
+      moving = this.keys[key].step(seconds) || moving;
+    }
+    forks.forEach(({ text, left }, i) => {
+      const flap = this.flaps[i]!;
+      const next = this.text.startsWith(text) && this.text[text.length];
+      const { low, high } = turns[i]!;
+      flap.goal = !next ? 0 : next === left ? high : low;
+      moving = flap.step(seconds) || moving;
+    });
+    return moving;
+  }
+  #swim(seconds: number) {
+    const { fish, tail, leap } = this;
+    const leaps = leap.step(seconds);
+    const before = fish.at;
+    const swims = fish.step(seconds);
+    const stop = stops[this.place]!;
+    if (fish.at > stop) {
+      // It bumps into the flap, and is thrown back a little.
+      const hard = fish.speed;
+      if (hard > 25) {
+        fish.at = stop;
+        fish.speed = -0.4 * hard;
+        this.flaps[forks.findIndex(({ text }) => text === this.place)]!.speed += 60; // prettier-ignore
+      } else fish.put(stop);
+    }
+    // One stroke of its tail takes it about its own length.
+    const speed = (fish.at - before) / seconds;
+    tail.goal = clamp(speed / 60) * 20 * Math.sin(fish.at / 6.5);
+    return tail.step(seconds) || swims || leaps;
+  }
+
+  /** Where the fish is on the map, and which way it looks. */
+  pose(name = this.name, far = this.fish.at) {
+    const path = ways[name];
+    const [a, b] = [path.at(far - fish.axle), path.at(far + fish.axle)];
+    const [x, , z] = path.way(far + fish.tail - 6);
+    const heads = Math.atan2(a[2] - b[2], b[0] - a[0]) / RADIANS;
+    return {
+      x: (a[0] + b[0]) / 2,
+      z: (a[2] + b[2]) / 2,
+      heads,
+      bends: Math.atan2(-z, x) / RADIANS - heads,
+    };
+  }
+}
+
+export const machine = () => new StreamMachine();
+
+// ---- how it looks
+
+type Bench = Parameters<NonNullable<ModelScene<never>["build"]>>[0];
+type Solid = ReturnType<Bench["ball"]>;
+
+const top = 25;
+const bed = 13;
+/** How high capital letters are, and the keys on the map, with the rest of the word. */
+const size = 9;
+const cap = { wide: 15, high: 11, round: 3.8, well: 10 } as const;
+export const keys: Record<Key, { at: Point; spin: number; rest?: string }> = {
+  f: { at: [-82, -20], spin: 2, rest: "eature-" },
+  s: { at: [-3, 47], spin: 14, rest: "earch" },
+  l: { at: [0, -34], spin: -8, rest: "og" },
+  i: { at: [66, 14], spin: 3, rest: "n" },
+  o: { at: [40, -61], spin: 0, rest: "ut" },
+  tab: { at: [-58, -48], spin: -2 },
+};
+const wideOf = (key: Key) => (key === "tab" ? 34 : cap.wide);
+
+/** The board is a pebble. */
+export const pebble = drawn(
+  [
+    [142, -24],
+    [132, 56],
+    [70, 92],
+    [-14, 80],
+    [-86, 60],
+    [-140, 20],
+    [-130, -46],
+    [-66, -78],
+    [20, -88],
+    [112, -104],
+  ],
+  14,
+  true,
+);
+
+const unit = ([x, y]: Point): Point => {
+  const long = Math.hypot(x, y);
+  return [x / long, y / long];
+};
+/** Once around the water, with the land on the left, and closer steps in a bend. */
+export function bank(): Point[] {
+  const start = shore([-60, 40]);
+  const points = [start];
+  let [at, step] = [start, 2];
+  let out = unit(inland(at));
+  while (points.length < 900) {
+    const next = shore([at[0] + out[1] * step, at[1] - out[0] * step]);
+    const turned = unit(inland(next));
+    const bends = 1 - (out[0] * turned[0] + out[1] * turned[1]);
+    if (bends > 0.02 && step > 0.5) {
+      step /= 1.6;
+      continue;
+    }
+    if (points.length > 9 && apart(next, start) < step) break;
+    points.push(next);
+    [at, out] = [next, turned];
+    if (bends < 0.005) step = Math.min(5, step * 1.4);
+  }
+  return points;
+}
+
+/** Where each point of a closed line looks when it looks to the right of its way. */
+const sides = (line: readonly Point[]) =>
+  line.map((_, i): Point => {
+    const [a, b] = [line.at(i - 1)!, line[(i + 1) % line.length]!];
+    return unit([b[1] - a[1], a[0] - b[0]]);
+  });
+/** The same line, so far to the left of its way. */
+const leftOf = (line: readonly Point[], far: number) => {
+  const out = sides(line);
+  return line.map(([x, y], i): Point => [x - out[i]![0] * far, y - out[i]![1] * far]); // prettier-ignore
+};
+/** How far to the left of a line, how high, and how much it looks out and up there. */
+type Step = readonly [far: number, up: number, out: number, rise: number];
+/** A wall along a line, through a profile. */
+function wall(line: readonly Point[], profile: readonly Step[]): Solid {
+  const solid: Solid = { positions: [], normals: [], corners: [] };
+  const looks = sides(line);
+  profile.forEach(([far, up, ...way], r) => {
+    const [out, rise] = unit(way);
+    leftOf(line, far).forEach(([x, y], i) => {
+      const [c, s] = looks[i]!;
+      solid.positions.push(x, up, -y);
+      solid.normals.push(c * out, rise, -s * out);
+      if (!r) return;
+      const [low, next] = [(r - 1) * line.length, (i + 1) % line.length];
+      const high = low + line.length;
+      solid.corners.push(low + i, low + next, high + next);
+      solid.corners.push(low + i, high + next, high + i);
+    });
+  });
+  return solid;
+}
+/** A quarter of an ellipse in a profile. It begins level or upright, and ends as the other. */
+const quarter = ([a, b]: Point, [c, d]: Point, begins: "level" | "upright", steps = 6) =>
+  Array.from({ length: steps + 1 }, (_, i): Step => {
+    const angle = ((i / steps) * Math.PI) / 2;
+    const [s, k] = [Math.sin(angle), Math.cos(angle)];
+    return begins === "level"
+      ? [mix(a, c, s), mix(b, d, 1 - k), (d - b) * s, (c - a) * k]
+      : [mix(a, c, 1 - k), mix(b, d, s), (d - b) * k, (c - a) * s];
+  });
+
+function buildBoard(bench: Bench) {
+  const lid = (up: number, line: readonly Point[], holes: Point[][] = []) => {
+    const { positions, ...rest } = bench.flat(line, holes);
+    return { ...rest, positions: positions.map((v, i) => (i % 3 === 1 ? up : v)) }; // prettier-ignore
+  };
+  const under = (up: number, line: readonly Point[]) => {
+    const { positions, normals, corners } = lid(up, line);
+    return { positions, normals: normals.map((v) => -v), corners: corners.toReversed() }; // prettier-ignore
+  };
+  /** Several skins that make one solid. */
+  const add = (skins: Solid[], paint: "board" | "well") => {
+    const all: Solid = { positions: [], normals: [], corners: [] };
+    for (const { positions, normals, corners } of skins) {
+      const first = all.positions.length / 3;
+      for (const v of positions) all.positions.push(v);
+      for (const v of normals) all.normals.push(v);
+      for (const corner of corners) all.corners.push(first + corner);
+    }
+    bench.add(all, paint);
+  };
+
+  const water = bank();
+  const [cove, brim] = [{ wide: 5.4, high: 8 }, 2.6];
+  const wells = order.map((key) => {
+    const { at, spin } = keys[key];
+    const hole = bench.rect(wideOf(key) + 1.2, cap.wide + 1.2, cap.round + 0.6);
+    return bench.moved(bench.rotated(hole, spin), at).toReversed();
+  });
+  const floor = bed - 1;
+  add(
+    [
+      under(0, leftOf(pebble, 11)),
+      wall(pebble, [
+        ...quarter([11, 0], [0, 11], "level"),
+        ...quarter([0, 11], [9, top], "upright").slice(1),
+      ]),
+      lid(top, leftOf(pebble, 9), [
+        leftOf(water, brim),
+        ...wells.map((well) => leftOf(well, 0.6)),
+      ]),
+      wall(water, [
+        [0.7, floor, 1, 0],
+        [0.7, bed + cove.high - 2, 1, 0],
+        ...quarter([0, top - brim], [brim, top], "upright"),
+      ]),
+      lid(floor, leftOf(water, 0.7)),
+      ...wells.flatMap((well) => [
+        wall(well, [[0, top - cap.well, 1, 0], ...quarter([0, top - 0.6], [0.6, top], "upright", 2)]), // prettier-ignore
+        lid(top - cap.well, well),
+      ]),
+    ],
+    "board",
+  );
+  // The bed of the stream is another piece, with round banks.
+  const middle = water.toReversed();
+  add(
+    [
+      under(floor, middle),
+      wall(middle, [[0, floor, 1, 0], [0, bed + cove.high, 1, 0]]), // prettier-ignore
+      wall(
+        middle,
+        quarter([0, bed + cove.high], [cove.wide, bed], "upright", 7),
+      ),
+      lid(bed, leftOf(middle, cove.wide)),
+    ],
+    "well",
+  );
+}
+
+/** It is drawn with its middle at 0, on its belly, and looks to the right. */
+function buildFish(bench: Bench) {
+  const { add, joint, slab, turned, ball } = bench;
+  const plump = 9.2;
+  joint("fish");
+  joint("body", { at: [0, plump, 0], axis: "z", on: "fish" });
+  // Turned on a lathe, and then pressed flat a little.
+  const flat = 0.88;
+  const side: Point[] = [[0, 0], [2.6, 0], [2.2, 5], [6.2, 10], [10.4, 18], [10, 27], [7.4, 34], [3.6, 38], [0, 38]]; // prettier-ignore
+  const { positions, normals, corners } = turned(drawn(side, 4));
+  add(
+    {
+      positions: positions.map((v, i) => (i % 3 ? v : v * flat)),
+      normals: normals.flatMap((v, i) => {
+        if (i % 3) return [];
+        const [x, y, z] = [v / flat, normals[i + 1]!, normals[i + 2]!];
+        const long = Math.hypot(x, y, z);
+        return [x / long, y / long, z / long];
+      }),
+      corners,
+    },
+    "follow",
+    { at: [fish.nose - 38, plump, 0], up: "x", on: "body" },
+  );
+  const fin = (corners: Point[], thick: number, on: string) =>
+    add(slab(drawn(corners, 5, true), thick, { round: thick * 0.45 }), "follow", { at: [0, 0, -thick / 2], up: "z", on }); // prettier-ignore
+  joint("tail", { at: [fish.tail, plump, 0], on: "body" });
+  fin(
+    [[-12, 9.2], [-14, 6.6], [-22, 2], [-31, -1.6], [-27, 5], [-25, 9.2], [-27, 13.4], [-31, 20], [-22, 16.4], [-14, 11.8]], // prettier-ignore
+    3.2,
+    "tail",
+  );
+  fin([[12, 12], [7, 21], [-1, 26], [-11, 26], [-9, 18], [-8, 11]], 3, "body"); // prettier-ignore
+  for (const side of [-1, 1]) {
+    add(ball(2.6), "record", { at: [10.6, 11.8, side * 5.8], on: "body" });
+    add(ball(1.7), "print", { at: [11.2, 12, side * 7.1], on: "body" });
+  }
+}
+
+const flapName = (which: number) => `flap${which + 1}`;
+function buildFlap(bench: Bench, { pin: [x, y], up }: Fork, which: number) {
+  const on = flapName(which);
+  const { long, hub, tip } = blade;
+  const angle = Math.acos((hub - tip) / long) / RADIANS;
+  const seen = [
+    ...bench.arc(hub, angle, 360 - angle),
+    ...bench.arc(tip, -angle, angle, [long, 0]),
+  ];
+  bench.joint(on, { at: [x, top, -y] });
+  bench.add(bench.slab(seen, 9, { round: 1.4 }), "machine", {
+    at: [x, top - 7.4, -y],
+    spin: up,
+    on,
+  });
+  bench.add(bench.rod(1.7, top + 2.4 - bed, 0.6), "pin", { at: [x, bed, -y] });
+}
+
+export const scene: ModelScene<StreamMachine> = {
+  label: "A stream.",
+  says: ({ text }) => `Text is ${text}.`,
+  size: [644, 370],
+  view: { turn: 12, lean: 37, at: [0, 12, 0], across: 282 },
+  names: [],
+  build(bench) {
+    const { add, joint, print } = bench;
+    buildBoard(bench);
+    for (const key of order) {
+      const { at, spin, rest } = keys[key];
+      const place: Vector = [at[0], top + 1.2, -at[1]];
+      joint(key, { at: place });
+      const face = bench.rect(wideOf(key), cap.wide, cap.round);
+      add(bench.slab(face, cap.high, { round: 1.5 }), "machine", {
+        at: [place[0], place[1] - cap.high, place[2]],
+        spin,
+        on: key,
+      });
+      print(key, size, { at: place, spin, on: key, paint: "record" });
+      const [start] = bench.rotated([[cap.wide / 2 + 1.6, 3.4]], spin);
+      if (rest) print(rest, size, { at: [at[0] + start![0], top, -at[1] - start![1]], spin, align: "left" }); // prettier-ignore
+    }
+    forks.forEach((fork, i) => buildFlap(bench, fork, i));
+    buildFish(bench);
+  },
+  press: {
+    f: (one) => one.press("f"),
+    tab: (one) => one.press("tab"),
+    s: (one) => one.press("s"),
+    l: (one) => one.press("l"),
+    i: (one) => one.press("i"),
+    o: (one) => one.press("o"),
+    flap1: (one) => one.swing(0),
+    flap2: (one) => one.swing(1),
+  },
+  set(rig, one) {
+    return () => {
+      for (const key of order) rig.slide(key, one.keys[key].at);
+      one.flaps.forEach((flap, i) => rig.turn(flapName(i), flap.at));
+      const here = one.pose();
+      const part = smooth(one.leap.at);
+      const there = one.leap.still ? here : one.pose(one.from, stops[one.from]);
+      rig.place("fish", [
+        mix(there.x, here.x, part),
+        bed + 4 * 46 * part * (1 - part),
+        mix(there.z, here.z, part),
+      ]);
+      rig.turn("fish", mix(there.heads, here.heads, part) - 0.25 * one.tail.at);
+      rig.turn("body", 360 * part);
+      rig.turn("tail", mix(there.bends, here.bends, part) + one.tail.at);
+    };
+  },
+};

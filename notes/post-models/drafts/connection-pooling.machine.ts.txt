@@ -1,0 +1,554 @@
+import {
+  clamp,
+  Glide,
+  Machine,
+  mix,
+  Path,
+  Player,
+  smooth,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A pounding bench. Each hole is a connection, and each peg is a query. A peg fills
+ * its hole until it has been knocked all the way through. A slow query takes six
+ * blows, and has a line for each. A lookup takes one. The only mallet is the CPU: it
+ * gives every peg one blow in turn, so with more pegs each has to wait longer.
+ *
+ * A query that finds no free hole waits in line in front of the bench. The next hole
+ * that comes free takes the first in line, whichever hole that is.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const holes = [-63, -21, 21, 63] as const;
+const all = holes.length;
+/** How many lookups come while the CPU works. */
+export const lookups = 3;
+
+const plank = { wide: 226, deep: 54, low: 38, top: 60 } as const;
+const radius = 11.6;
+/** How far a blow drives a peg in, and how far apart the lines of a slow query are. */
+const line = 4.2;
+/** How much of a peg is above the plank at its last blow, with its round top. */
+const head = 6.6;
+const cap = 3.2;
+export const kinds = {
+  slow: { blows: 6, high: 38.4, many: 8 },
+  lookup: { blows: 1, high: 22, many: 7 },
+} as const;
+type Kind = keyof typeof kinds;
+/** How deep a new peg sits in its hole, from the top of the plank. */
+const held = (kind: Kind) => kinds[kind].high - head - kinds[kind].blows * line;
+
+/** The rod behind the holes, and the mallet that turns and slides on it. */
+const rod = { y: 82, z: -66 } as const;
+/** It waits at `up`, and above `over` it passes every peg. */
+const mallet = {
+  radius: 13.5,
+  half: 16.5,
+  aside: 28,
+  up: 36,
+  over: 24,
+} as const;
+/** The top of a peg is part of a ball this large. */
+const dome = (radius ** 2 + cap ** 2) / (2 * cap);
+const DEGREE = Math.PI / 180;
+/** The angle at which the mallet lies on a peg whose top is this high. */
+export const touches = (top: number) => {
+  const [up, out] = [top - dome - rod.y, -rod.z];
+  const lean = Math.asin((mallet.half + dome) / Math.hypot(up, out));
+  return (Math.atan2(up, out) + lean) / DEGREE;
+};
+
+/** Where the line stands, and how many have room in it. */
+const place = (i: number) => i * 28;
+const row = 66;
+const room = lookups + 1;
+
+/** Things fall a bit slower than in life, so that the eye can follow. */
+const falling = 5200;
+const swinging = 4200;
+/** Seconds that a peg takes into a hole, and to tip over and roll out below. */
+const hop = 0.38;
+const out = { over: 0.26, roll: 0.5, far: 47 } as const;
+
+export class Peg {
+  /** Not there, in line, on its way into a hole, in it, or through it. */
+  state: "away" | "line" | "hops" | "held" | "falls" = "away";
+  hole = 0;
+  /** How long it has been hopping or falling. */
+  time = 0;
+  /** How large it is, which grows as it joins the line, and where it stands there. */
+  readonly size = new Glide(0, { fast: 5 });
+  readonly x = new Glide(0, { fast: 260 });
+  /** How many blows it got, and how far they drove it in. */
+  blows = 0;
+  readonly deep = new Glide(0, { fast: 190, quick: 4000 });
+
+  constructor(
+    readonly kind: Kind,
+    readonly name: string,
+  ) {}
+  /** How high its top is while it is in its hole. */
+  get top() {
+    const { high } = kinds[this.kind];
+    return plank.top - held(this.kind) - this.deep.at + high;
+  }
+  hop(hole: number) {
+    this.state = "hops";
+    this.hole = hole;
+    this.time = 0;
+  }
+  sit(hole: number, blows = 0) {
+    this.state = "held";
+    this.hole = hole;
+    this.blows = blows;
+    this.deep.put(blows * line);
+  }
+  /** A blow drives it in by one line, where friction stops it. */
+  knock() {
+    this.blows += 1;
+    this.deep.goal = this.blows * line;
+    this.deep.speed = 185;
+  }
+  step(seconds: number) {
+    if (this.state === "away") return false;
+    if (this.state === "line") {
+      const moves = this.x.step(seconds);
+      return this.size.step(seconds) || moves;
+    }
+    if (this.state === "held") {
+      if (this.deep.step(seconds)) return true;
+      if (this.blows < kinds[this.kind].blows) return false;
+      this.state = "falls";
+      this.time = 0;
+      return true;
+    }
+    this.time += seconds;
+    if (this.state === "hops" && this.time >= hop) this.sit(this.hole);
+    if (this.state === "falls" && !this.pose().size) this.state = "away";
+    return true;
+  }
+
+  /** Where the middle of its bottom is, how far it has tipped, and its size. */
+  pose(): { at: Vector; tilt: number; size: number } {
+    const { high, blows } = kinds[this.kind];
+    const x = holes[this.hole]!;
+    const low = plank.top - held(this.kind);
+    if (this.state === "line")
+      return { at: [this.x.at, 0, row], tilt: 0, size: clamp(this.size.at) };
+    if (this.state === "held")
+      return { at: [x, low - this.deep.at, 0], tilt: 0, size: 1 };
+    if (this.state === "hops") {
+      // Up from the line, over the edge of the plank, and down into the hole.
+      const t = this.time / hop;
+      const across = smooth((t - 0.16) / 0.7);
+      const top = plank.top + (this.kind === "slow" ? 5 : 14);
+      const y =
+        t < 0.5
+          ? top * (1 - (1 - t * 2) ** 2)
+          : mix(top, low, (t * 2 - 1) ** 2);
+      return {
+        at: [mix(this.x.at, x, across), y, row * (1 - across)],
+        tilt: 0,
+        size: 1,
+      };
+    }
+    // It drops, tips over once it is out of the hole, and rolls to the front.
+    const start = low - blows * line;
+    const free = Math.sqrt((2 * (start + high - plank.low)) / falling);
+    const over = clamp((this.time - free) / out.over) ** 2;
+    const t = clamp((this.time - free - out.over) / out.roll);
+    const size = 1 - smooth((t - 0.55) / 0.45);
+    const half = (high / 2) * size;
+    const angle = over * 90 * DEGREE;
+    const [c, s] = [Math.cos(angle), Math.sin(angle)];
+    // Its middle falls until it lies on the desk.
+    const y = Math.max(
+      start + half - (falling * this.time ** 2) / 2,
+      half * c + radius * size * s,
+    );
+    return {
+      at: [x + half * s, y - half * c, out.far * (1 - (1 - t) ** 2)],
+      tilt: over * 90,
+      size,
+    };
+  }
+}
+
+export interface Pool {
+  /** How many connections slow queries hold, and whether a fifth one waits. */
+  slow: number;
+  more: boolean;
+  /** Lookups that are not through yet. */
+  waiting: number;
+  /**
+   * What the last round of work did: how many lookups got through, and how many
+   * slow queries are done, if they held every connection before.
+   */
+  through: number;
+  done: number;
+  /** Every slow query got a blow, and still no connection is free. */
+  stuck: boolean;
+  working: boolean;
+}
+
+export class PoolMachine extends Machine<Pool> {
+  readonly pegs = (Object.keys(kinds) as Kind[]).flatMap((kind) =>
+    Array.from(
+      { length: kinds[kind].many },
+      (_, i) => new Peg(kind, `${kind}${i}`),
+    ),
+  );
+  /** Where the mallet is on its rod, and how far it is up. */
+  readonly along = new Glide(holes[0], { fast: 520, quick: 4600 });
+  readonly arm = new Glide(mallet.up, { fast: 380, quick: 3200 });
+  /** The peg that the mallet falls on, and then drives in. */
+  #under: { peg: Peg; hit: boolean } | undefined;
+  readonly #player = new Player();
+  #again = false;
+  readonly #line: Peg[] = [];
+  /** Whether slow queries held every connection as this round began. */
+  #full = true;
+  #news = { done: 0, through: 0, stuck: false };
+
+  constructor() {
+    super();
+    // The page opens with every connection held, each query at another point.
+    const slow = this.pegs.filter(({ kind }) => kind === "slow");
+    [4, 2, 3, 1].forEach((blows, hole) => {
+      slow[hole]!.sit(hole, blows);
+      slow[hole]!.size.put(1);
+    });
+    this.#fill();
+    this.#line.forEach((peg, i) => {
+      peg.x.put(place(i));
+      peg.size.put(1);
+    });
+  }
+
+  protected greet() {
+    this.work();
+  }
+  /** The CPU gives every query some of its time. While it works, this asks for more. */
+  work() {
+    if (this.#player.busy) this.#again = true;
+    else this.#player.play(this.#rounds());
+    this.begin();
+  }
+  /** One more copy of the slow query, unless one waits already. */
+  add() {
+    if (this.#in("slow", "line", "hops", "held").length <= all)
+      this.#join("slow");
+    if (!this.#player.busy) this.#news = { done: 0, through: 0, stuck: false };
+    this.begin();
+  }
+
+  #in(kind: Kind, ...states: Peg["state"][]) {
+    return this.pegs.filter(
+      (peg) => peg.kind === kind && states.includes(peg.state),
+    );
+  }
+  /** How many connections slow queries hold. */
+  get slow() {
+    return this.#in("slow", "hops", "held").length;
+  }
+  /** How many lookups are not through yet. */
+  get waiting() {
+    return this.#in("lookup", "line", "hops", "held").length;
+  }
+
+  // ---- the line
+
+  #join(kind: Kind) {
+    const [peg] = this.#in(kind, "away");
+    if (!peg) return;
+    peg.state = "line";
+    peg.size.put(0);
+    this.#line.push(peg);
+  }
+  #fill() {
+    for (let i = this.waiting; i < lookups; i += 1) this.#join("lookup");
+  }
+  /** The first in line takes a free hole. Returns whether someone still has to appear. */
+  #queue() {
+    const [first] = this.#line;
+    const free = holes.findIndex(
+      (_, hole) =>
+        !this.pegs.some(
+          (peg) =>
+            peg.hole === hole && (peg.state === "hops" || peg.state === "held"),
+        ),
+    );
+    if (first && free >= 0 && first.size.at === 1 && first.x.still) {
+      this.#line.shift();
+      first.hop(free);
+    }
+    if (this.slow === all) this.#fill();
+    this.#line.forEach((peg, i) => {
+      // One appears after the other, and then they move up.
+      if (!peg.size.goal) {
+        const before = this.#line[i - 1];
+        if (i >= room || (before && before.size.at < 0.5)) return;
+        peg.size.goal = 1;
+        peg.x.put(place(i) + 24);
+      }
+      peg.x.goal = place(i);
+    });
+    return this.#line.some((peg) => !peg.size.goal);
+  }
+
+  // ---- the mallet
+
+  #nearest(pegs: Iterable<Peg>) {
+    const far = (peg: Peg) => Math.abs(holes[peg.hole]! - this.along.at);
+    return [...pegs]
+      .filter((peg) => peg.state === "held")
+      .reduce<
+        Peg | undefined
+      >((best, peg) => (best && far(best) <= far(peg) ? best : peg), undefined);
+  }
+  *#rounds(): Script {
+    do {
+      // Long enough to read what the round before it did.
+      if (this.#again) yield 0.6;
+      this.#again = false;
+      yield* this.#round();
+    } while (this.#again);
+  }
+  /** Every slow query gets one blow, and every lookup that gets a connection. */
+  *#round(): Script {
+    this.#full = this.slow === all;
+    this.#news = { ...this.#news, done: 0, through: 0 };
+    this.#fill();
+    const owed = new Set(this.#in("slow", "hops", "held"));
+    while (owed.size || (this.slow < all && this.waiting)) {
+      const next =
+        this.#nearest(this.#in("lookup", "held")) ?? this.#nearest(owed);
+      if (next) {
+        owed.delete(next);
+        yield* this.#strike(next);
+      }
+      // Someone is still on the way into a hole.
+      else yield 0.01;
+    }
+    this.#news.stuck = this.#full && !this.#news.done;
+  }
+  *#strike(peg: Peg): Script {
+    yield () => this.arm.at >= mallet.over;
+    this.along.goal = holes[peg.hole]!;
+    yield () => this.along.still && this.arm.still;
+    this.#under = { peg, hit: false };
+    yield () => !this.#under;
+  }
+  /** The mallet falls on a peg, drives it in by one line, and rises again. */
+  #swing(seconds: number) {
+    if (!this.#under) return this.arm.step(seconds);
+    const { peg, hit } = this.#under;
+    if (!hit) {
+      this.arm.speed -= swinging * seconds;
+      this.arm.at += this.arm.speed * seconds;
+      if (this.arm.at > touches(peg.top)) return true;
+      this.#under.hit = true;
+      peg.knock();
+    } else if (peg.deep.still) {
+      this.#under = undefined;
+      this.arm.speed = 0;
+      return true;
+    }
+    this.arm.at = touches(peg.top);
+    return true;
+  }
+  /** A query is done, and gives its connection back. */
+  #through({ kind }: Peg) {
+    if (kind === "lookup") this.#news.through += 1;
+    else if (this.#full) {
+      this.#news.done += 1;
+      this.#news.stuck = false;
+    }
+  }
+
+  protected read(): Pool {
+    return {
+      slow: this.slow,
+      more: this.#in("slow", "line", "hops", "held").length > all,
+      waiting: this.waiting,
+      ...this.#news,
+      working: this.#player.busy,
+    };
+  }
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    for (const peg of this.pegs) {
+      const { state } = peg;
+      moving = peg.step(seconds) || moving;
+      if (state === "held" && peg.state === "falls") this.#through(peg);
+    }
+    // A free hole is taken in the same moment.
+    moving = this.#queue() || moving;
+    moving = this.along.step(seconds) || moving;
+    return this.#swing(seconds) || moving;
+  }
+}
+
+export const machine = () => new PoolMachine();
+
+const view = { turn: -21, lean: 25, at: [-5, 59.5, -2], across: 272 } as const;
+
+export const scene: ModelScene<PoolMachine> = {
+  label:
+    "A pounding bench with four holes, the connections of a pool. Long orange pegs are copies of one slow query, and short white pegs are quick lookups. One mallet, the CPU, gives each peg a blow in turn, until the peg drops through its hole. Lookups that find no free hole wait in front of the bench.",
+  says({ slow, more, waiting, done, through, stuck }) {
+    // The number stays beside its word where the line breaks.
+    const some = `${waiting}\u00a0lookups`;
+    if (slow === all) {
+      if (more)
+        return `Slow queries hold all 4 connections. A fifth waits with ${some}.`;
+      if (stuck)
+        return `Each slow query got CPU time, but none is done. ${some} still wait.`;
+      return `Slow queries hold all 4 connections. ${some} wait.`;
+    }
+    if (done === 1)
+      return waiting
+        ? "One slow query is done. The next in line gets its connection."
+        : `One slow query is done. All ${through} lookups got through on its connection.`;
+    if (done)
+      return waiting
+        ? `${done} slow queries are done. The next in line get their connections.`
+        : `${done} slow queries are done. All ${through} lookups got through on their connections.`;
+    if (!slow)
+      return "No slow query is running. All 4 connections are free for lookups.";
+    if (slow === 1)
+      return "A slow query holds 1 connection. Lookups get through on the other 3.";
+    return `Slow queries hold ${slow} connections. Lookups get through on the ${slow === 3 ? "last one" : "other 2"}.`;
+  },
+  size: [644, 440],
+  view: { ...view, at: [...view.at] },
+  names: [],
+  build(bench) {
+    const { add, joint, print } = bench;
+    // There are many pegs and holes. Drawn at half their size and doubled, they need
+    // half as many corners to look round.
+    const circle = (r: number, x = 0) =>
+      bench.circle(r / 2).map(([a, b]): Point => [a * 2 + x, b * 2]);
+    const turned = (side: readonly Point[]) => {
+      const small = bench.turned(side.map(([r, y]): Point => [r / 2, y / 2]));
+      return { ...small, positions: small.positions.map((v) => v * 2) };
+    };
+
+    const thick = plank.top - plank.low;
+    add(
+      bench.slab(bench.rect(plank.wide, plank.deep, 15), thick, {
+        round: 3,
+        holes: holes.map((x) => circle(13.8, x)),
+      }),
+      "board",
+      { at: [0, plank.low, 0] },
+    );
+    const lining = bench.slab(circle(14.2), thick - 1.2, {
+      round: 0.5,
+      holes: [circle(radius + 0.7)],
+    });
+    for (const x of holes) add(lining, "pin", { at: [x, plank.low + 0.6, 0] });
+    print("pool of 4 connections", 8.5, {
+      at: [0, 49, plank.deep / 2],
+      up: "z",
+    });
+    const foot = bench.block(22, plank.low + 1, 47, { corner: 6, round: 2.4 });
+    for (const x of [-98, 98]) add(foot, "board", { at: [x, 0, 0] });
+
+    // One bent rod behind the holes. Its ends are in the back of the plank.
+    const bent = new Path(
+      [
+        [-96, 49, -20],
+        [-104, 56, -44],
+        [-109, rod.y, rod.z],
+        [109, rod.y, rod.z],
+        [104, 56, -44],
+        [96, 49, -20],
+      ],
+      9,
+    );
+    add(bench.tube(bent.points, 3), "pin");
+
+    // The mallet is drawn level, above the middle of the bench. Its handle comes from
+    // the side, so that it doesn't hide behind the head.
+    joint("mallet", { at: [0, rod.y, rod.z], axis: "-x" });
+    const { radius: r, half } = mallet;
+    const on = "mallet";
+    const from = [-mallet.aside, rod.y, rod.z] as const;
+    const way = [mallet.aside, 0, -rod.z] as const;
+    add(bench.ball(8.5), "board", { at: from, on });
+    add(bench.rod(4.6, Math.hypot(...way)), "board", { at: from, up: way, on });
+    const barrel: Point[] = [
+      [r - 2.4, 0],
+      [r, 3.4],
+      [r, half * 2 - 3.4],
+      [r - 2.4, half * 2],
+    ];
+    add(bench.turned(barrel, { round: 1.3 }), "machine", {
+      at: [0, rod.y - half, 0],
+      on,
+    });
+    const [s, c] = [Math.sin(view.turn * DEGREE), Math.cos(view.turn * DEGREE)];
+    print("CPU", 7, {
+      at: [s * r, rod.y, c * r],
+      up: [s, 0, c],
+      bend: r,
+      paint: "record",
+      on,
+    });
+
+    joint("pegs");
+    for (const kind of Object.keys(kinds) as Kind[]) {
+      const { high, blows, many } = kinds[kind];
+      // From the bottom up: a rounded edge, another one, and part of a ball.
+      const body = turned([
+        ...[-90, -60, -30, 0].map(
+          (a): Point => [
+            radius - 1.4 + 1.4 * Math.cos(a * DEGREE),
+            1.4 + 1.4 * Math.sin(a * DEGREE),
+          ],
+        ),
+        ...[0, 20, 40, 60].map(
+          (a): Point => [
+            radius - 1.6 + 1.6 * Math.cos(a * DEGREE),
+            high - cap + 1.6 * Math.sin(a * DEGREE),
+          ],
+        ),
+        ...[0.62, 0.32, 0].map((part): Point => {
+          const a = part * Math.asin(radius / dome);
+          return [dome * Math.sin(a), high - dome * (1 - Math.cos(a))];
+        }),
+      ]);
+      const mark = turned([
+        [radius + 0.06, 0],
+        [radius + 0.06, 0.65],
+      ]);
+      for (let i = 0; i < many; i += 1) {
+        const on = `${kind}${i}`;
+        joint(on, { axis: "z", on: "pegs" });
+        add(body, kind === "slow" ? "follow" : "record", { on });
+        // Each blow sinks one line out of sight, so those left are the blows to come.
+        for (let k = 1; kind === "slow" && k <= blows; k += 1)
+          add(mark, "print", { at: [0, held(kind) + k * line - 2, 0], on });
+      }
+    }
+  },
+  press: { mallet: (one) => one.work(), pegs: (one) => one.work() },
+  set(rig, one) {
+    return () => {
+      rig.slide("mallet", -one.along.at);
+      rig.turn("mallet", one.arm.at);
+      for (const peg of one.pegs) {
+        const { at, tilt, size } = peg.pose();
+        rig.place(peg.name, at);
+        rig.turn(peg.name, tilt);
+        rig.size(peg.name, peg.state === "away" ? 0 : size);
+      }
+    };
+  },
+};

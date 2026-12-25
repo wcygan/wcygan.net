@@ -1,9 +1,13 @@
 ---
 name: 3d-modeling
-description: Create, extend, review, or debug interactive 3D scenes for wcygan.net articles across any topic using Three.js, React Three Fiber, and Drei. Use when a lesson benefits from 3D geometry, spatial relationships, animation, or camera interaction; Kafka Partitioning and Failure Detectors are concrete examples.
+description: Extend, review, or debug the older interactive 3D figures of wcygan.net, built with Three.js, React Three Fiber, and Drei, such as Kafka Partitioning. No post shows them. Not for drawing in a post, which uses Pieces (src/pieces/README.md), whose tilted view is plain SVG.
 ---
 
 # 3D modeling for technical articles
+
+> Posts are drawn with Pieces: see `src/pieces/README.md`. This skill is about the
+> older figures that are still in `src/components` and `src/demos`. The Failure
+> Detectors example is no longer there, and commit `0021ca5` has it.
 
 Build small, inspectable 3D explanations inside the existing blog. Choose the
 working example that matches the behavior: **Kafka Partitioning** for routing
@@ -13,15 +17,15 @@ paths, and labels can explain the system.
 
 ## Stack
 
-| Layer            | Technology                              | Responsibility                                                    |
-| ---------------- | --------------------------------------- | ----------------------------------------------------------------- |
-| 3D engine        | `three`                                 | Geometry, materials, lights, cameras, colors, and WebGL rendering |
-| React renderer   | `@react-three/fiber`                    | Declarative scene objects, `Canvas`, `useFrame`, and `useThree`   |
-| Scene helpers    | `@react-three/drei`                     | `OrbitControls`, `Html`, `Edges`, and `Line`                      |
-| Application      | React 19 and TypeScript                 | Controls, lifecycle, accessible status, and simulation state      |
-| Blog integration | TanStack Start/Router and MDX           | SSR article routes and embedded React components                  |
-| Styling          | Tailwind CSS 3 and `src/styles/app.css` | Article layout, controls, and HTML labels                         |
-| Tooling          | Bun, Vite, and Vitest                   | Dependencies, development, builds, and model tests                |
+| Layer            | Technology                     | Responsibility                                                    |
+| ---------------- | ------------------------------ | ----------------------------------------------------------------- |
+| 3D engine        | `three`                        | Geometry, materials, lights, cameras, colors, and WebGL rendering |
+| React renderer   | `@react-three/fiber`           | Declarative scene objects, `Canvas`, `useFrame`, and `useThree`   |
+| Scene helpers    | `@react-three/drei`            | `OrbitControls`, `Html`, `Edges`, and `Line`                      |
+| Application      | React 19 and TypeScript        | Controls, lifecycle, accessible status, and simulation state      |
+| Blog integration | TanStack Start/Router and MDX  | SSR article routes and embedded React components                  |
+| Styling          | `src/styles/draft-figures.css` | Article layout, controls, and HTML labels                         |
+| Tooling          | Bun, Vite, and Vitest          | Dependencies, development, builds, and model tests                |
 
 Read `package.json` and `bun.lock` for current dependency versions before using
 an API. Both examples use Three.js 0.186, Fiber 9, and Drei 10. Reuse the
@@ -49,9 +53,9 @@ Run these searches from the repository root:
 
 ```sh
 rg -n '@react-three/(fiber|drei)|from "three"' src
-rg -n 'KafkaPartitioningDemo|FailureDetectorDemo' src/components src/posts
-rg --files src/demos/kafka-partitioning src/demos/failure-detectors
-rg -n '\.(kafka|fd)-' src/styles/app.css
+rg -n 'KafkaPartitioningDemo' src/components
+rg --files src/demos/kafka-partitioning
+rg -n '\.kafka-' src/styles/draft-figures.css
 ```
 
 Read the owning post, component shell, model, playback module, renderer, tests,

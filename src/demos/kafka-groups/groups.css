@@ -1,0 +1,195 @@
+/* Consumer Groups: a producer, three partitions, and two static groups. */
+.kafka-groups-demo {
+  margin-block: 32px;
+}
+
+.kafka-groups-demo .article-graphic-title {
+  margin: 0 0 12px;
+}
+
+.kafka-groups-stage {
+  position: relative;
+  block-size: 360px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #f7f6f3;
+}
+
+/* Member identity colours; model.ts repeats them for the 3D meshes. */
+.kafka-groups-demo [data-member="shipping-1"] {
+  --member-color: #d87842;
+}
+
+.kafka-groups-demo [data-member="shipping-2"] {
+  --member-color: #527cad;
+}
+
+.kafka-groups-demo [data-member="analytics-A"] {
+  --member-color: #9561c9;
+}
+
+.kafka-groups-demo [data-member="analytics-B"] {
+  --member-color: #cda52e;
+}
+
+.kafka-groups-demo [data-member="analytics-C"] {
+  --member-color: #2b9991;
+}
+
+.kafka-groups-demo [data-member="producer"] {
+  --member-color: #45443e;
+}
+
+.kafka-groups-label {
+  white-space: nowrap;
+  pointer-events: none;
+  color: #45443e;
+  font:
+    500 12px/1 Lilex,
+    monospace;
+  font-feature-settings: normal;
+}
+
+.kafka-groups-label-strong {
+  color: #21201c;
+  font-weight: 600;
+}
+
+/* A group's name sits on its platform, the largest label in the scene. */
+.kafka-groups-label-group {
+  color: #21201c;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Members are named on a tag in their own colour. */
+.kafka-groups-member {
+  display: inline-block;
+  padding: 3px 6px;
+  border-radius: 3px;
+  background: var(--member-color);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* The producer's write rate rides on its tag. */
+.kafka-groups-rate {
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.kafka-groups-controls,
+.kafka-groups-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kafka-groups-controls {
+  justify-content: space-between;
+  padding-block: 8px;
+}
+
+.kafka-groups-controls button {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #21201c;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.kafka-groups-controls button:disabled {
+  color: #8d8c86;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kafka-groups-controls button:not(:disabled):hover {
+    background: #efeee9;
+  }
+}
+
+.kafka-groups-status-text {
+  display: grid;
+  gap: 12px;
+}
+
+.kafka-groups-status-text p {
+  min-block-size: 3em;
+  margin: 0;
+  color: #21201c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.site-container .post-content .kafka-groups-status-text table {
+  inline-size: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font:
+    12px/1.5 Lilex,
+    monospace;
+  font-feature-settings: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.site-container .post-content .kafka-groups-status-text :is(th, td) {
+  padding: 4px 8px 4px 0;
+  border: 0;
+  border-block-end: 1px solid #e4e3de;
+  background: none;
+  color: #21201c;
+  font: inherit;
+  text-align: start;
+}
+
+.site-container .post-content .kafka-groups-status-text thead th {
+  color: #63635e;
+}
+
+.kafka-groups-status-text td i {
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: 6px;
+  border-radius: 2px;
+  background: var(--member-color);
+}
+
+@media (max-width: 639px) {
+  .kafka-groups-stage {
+    block-size: 230px;
+  }
+
+  .site-container .post-content .kafka-groups-status-text :is(th, td) {
+    padding-inline-end: 10px;
+    white-space: nowrap;
+  }
+
+  /* The dot and number identify the member; the word does not fit. */
+  .kafka-groups-word {
+    display: none;
+  }
+
+  .kafka-groups-label {
+    font-size: 10px;
+  }
+
+  .site-container .post-content .kafka-groups-status-text table {
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kafka-groups-controls button {
+    transition: none;
+  }
+}

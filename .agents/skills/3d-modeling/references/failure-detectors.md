@@ -1,5 +1,7 @@
 # Failure Detectors demo reference
 
+> A Pieces drawing has replaced this figure. Its files are in commit `0021ca5`.
+
 Read this when extending or debugging the Failure Detectors scene or building a
 continuous heartbeat simulation. This demo focuses on the evidence that triggers
 an election; it does not simulate voting, log replication, or a complete failure

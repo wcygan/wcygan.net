@@ -15,8 +15,11 @@ has a hidden holder.
   the proxy never listened. Continue with step 1.
 - `Port 443 is already in use` and `lsof -ti tcp:443` prints nothing → hidden
   holder. Continue with step 1.
-- Proxy fell back to port 1355 → port 443 is unavailable. `wcygan.localhost`
-  will not resolve with a port number. Find the 443 holder first.
+- `just dev` uses `http://` → port 443 is held, usually by Tailscale Serve.
+  This is a supported fallback: open `http://wcygan.localhost/`. Free 443 only
+  if the canonical HTTPS URL is needed. Until then, the `https://` address
+  fails, including when a browser fills it in from history.
+- `just dev` uses port 1355 → another program holds port 80 as well.
 - HTTP responds and the page appears briefly before disappearing → inspect
   the failing browser using the hydration section below before changing ports.
 
@@ -43,7 +46,9 @@ has a hidden holder.
    - `serve status` shows no 443 entry → a different network extension holds
      the port. Quit that extension, then repeat step 1.
 
-3. Move Tailscale Serve to port 8443. Serve allows 443, 8443, and 10000.
+3. Move Tailscale Serve to a port that `serve status` does not already list.
+   Reusing a listed port replaces that service. The example uses 8443. Ask
+   before changing Serve, because other devices may use the current address.
 
    ```bash
    tailscale serve --https=8443 --bg <target-from-status-output>
@@ -114,6 +119,10 @@ cause; investigate them separately only when evidence warrants it.
   and 2.
 - **Logs**: `~/.portless/proxy.log`. The log accumulates proxy errors and can
   grow past 100 MB. Truncate it freely.
-- **Fallback**: `portless proxy start -p 1355 --https` starts without port
-  443, but `wcygan.localhost` needs 443. Use the fallback only for
-  diagnosis, not for daily work.
+- **Fallback**: `scripts/dev.sh` tests port 443 before starting. If another
+  program holds it, the script uses plain HTTP on port 80, which browsers leave
+  out of the address, or on 1355 when 80 is also taken. It reuses any Portless
+  proxy already running there. `scripts/portless-http-proxy.ts` serves port 80
+  because `portless proxy start` asks for a password on every port below 1024.
+  Scripts that default to `https://wcygan.localhost` then need
+  `--base http://wcygan.localhost`.

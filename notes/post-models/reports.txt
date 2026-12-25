@@ -1,0 +1,359 @@
+================= anton
+-- build
+  stands: The drawer that the basement pushes out through its wall is cloudflared's connection to Cloudflare, with its only handle inside, and the orange cup is the reader's request, which rides in and comes back in the same drawer. The three black computers with a wheel on top are the cluster: any two still move the drawer, one can be knocked over, and the arm on the post is Cloudflare.
+  opens: My basement is pushing its drawer out to Cloudflare.
+  text: Only the paragraph around the model changed. "You can try it from here:" is gone, and the cloudflared paragraph now stands above the model instead of below it. It ends with "You can try it here. The drawer is that connection, and the orange cup is your request:", so a reader knows what the parts stand for before using them. The Envoy Gateway sentence stays below the model as its own paragraph. Frontmatter, photo, first paragraph and the Talos part are untouched. In anton.tsx the old drawing is deleted. The button still sends a real request to the same address with the same 8 seconds, and it also works without 3D.
+  checks: All run after the last change to the model. Own tests: 6 passed. posts.test.tsx -t "anton": 11 passed. Type check: no errors in anton files. Prettier: clean. use.ts: "Nothing wrong was found." on desktop, on the phone and with less movement. look.ts: 79,002 triangles and 66 draws at most, 3–94% across. Run just before the last change, which only moved and resized the printed word "my basement": step-by-step scans of a request, falls and changes of mind, with no parts running into each other, and seven planted faults, all caught by the tests. My own page test with faked answers gave the right sentence for ok, unreadable, HTTP 530, offline and 8 s of silence, and also without WebGL and with reduced motion. With the live address, every request currently ends in "My basement didn’t answer" (see doubts).
+  doubts:
+    - echo.wcygan.net currently answers every visitor with a redirect to a Cloudflare Access login page (checked again today with curl: HTTP 302). So on the live site every real request ends with "My basement didn’t answer. Try again in a minute." until Access is taken off that address. The old drawing timed that login page and called it an answer.
+    - The echo service sends no CORS headers. Once Access is gone, the page falls back to a no-cors request, which can't tell an error page from Cloudflare from a real answer. Allowing the site's origin on the echo service would make it certain.
+    - The model simplifies: one drawer carries one cup at a time and all three computers move it. The real connection stays open and carries many requests at once, and the assignment says that only two copies of cloudflared run.
+    - Only a request with "All well" is real. With "One down" the sentence says that it was not a real request. With "Not connected" it only says that the visitor gets an error from Cloudflare, not that this was played.
+    - Pressing a second computer sets the first one up again, because two are never down at once. The model doesn't say why (the last one would have no majority).
+  kit:
+    - slab silently tears or fills its lid when the corners of an outline are less round than its edge. An error message would have saved time.
+    - There is no way to cut a hole into the side of a slab, or to round one edge along its depth. I overlapped several parts instead, and where two faces of the same paint lie in one plane, specks can show in a shadow. I removed the ones I saw.
+    - Model hides its sentence and controls when 3D can't run, and doesn't tell the post. I worked around it with a small child component in anton.tsx that reports when it is mounted, so that the real request still works there.
+    - use.ts doesn't try a browser without WebGL, so that case has no shared check.
+    - print takes the height of the capitals and centers on them, so letters like y can hang over a rounded edge. look.ts doesn't notice it.
+  sheet: (not kept)
+-- review working
+================= ascii-animation
+-- build
+  stands: The flip clock is the browser: its 12 black pages are the finished pages of letters, and each notch of the knob is one tick of the timer that shows the next page. The wooden hot dog on top is the 3D model the photos were taken of, and the clock works the same when you lift it off.
+  opens: Page 2 of 12: a photo of the hot dog from this side, turned into letters.
+  text: Three small changes; everything else is as it was, and the spinning ASCII hot dog is still first.
+
+1. Step 4 said "The page shows about 30 a second." It now says "The browser gets only these pages of letters, and shows about 30 a second." This adds the key fact, introduces the word "pages" that the clock uses, and no longer uses "page" for the web page.
+2. New before the clock: "A flip clock works the same way. This one has 12 pages, and the animation above has 120." I wrote "the animation above" where the assignment suggested "Mine", because the clock is the author's too.
+3. The credit now begins "The hot dog in the photos is by jeremy", because the wooden one on the clock is not his. The license link and Poly Pizza stay. The author should confirm this wording, since it is the license credit.
+  checks: Tests: my 5 pass, and so do the 11 shared ones for this post. There are no type errors in my files, and prettier is clean. My tests also caught all 17 faults I planted in copies of the machine.
+
+use.ts, unchanged: its only complaint is "it never rests", after every press. That comes from the endless loop of the spinning ASCII hot dog at the top. With the clock at rest, all 120 animation callbacks in 2 seconds came from that loop and none from the clock.
+
+use.ts, scratch copy that ignores that loop: "Nothing wrong was found." The clock rests 1.9 s after arriving, 2.9 s after Flip and 0.5 s after the Hot dog switch. Both runs used a small script that stopped the page reloading when others saved files.
+
+On the real page I also tried the keyboard, reduced motion, emulated touch and turning the knob both ways, and checked widths of 1440, 390 and 320 px. Nothing scrolls sideways. I did these before the last visual changes (matte pages, a slower race, longer hinge pins).
+
+Cost: at most about 69,500 triangles and 59 draws in the moments I looked at.
+  doubts:
+    - The hot dog turns in step with the pages, so the letters can seem to follow it live. Only lifting it off, or holding the knob between two notches, shows that they don't. A reader who only presses Flip has just the sentence to tell them.
+    - The clock is coarser than the real animation. Its 12 pages jump 30 degrees where the real 120 move 3, and I recalculated them from the author's data as 24 by 10 larger letters instead of 100 by 41.
+    - The race shows about 10 pages a second. Glossy pages flashed up to 14 times a second over the area limit in the WCAG guideline, which allows 3. With matte pages and a speed limit it is at most once a second, but only just around the limit. That is my own measurement, averaged over 8 px squares, not a certified test. A finer 2 px measurement of matte pages was still over the limit 8 times a second.
+    - On a 390 px phone, "flip" and the page number are only about 9 px high. They are readable but small. The button and the sentence say the same things.
+    - I left the ASCII animation at the top exactly as it is. It still has no label for screen readers and keeps running when out of view, which the assignment's note wanted changed.
+  kit:
+    - use.ts counts every animation on the page, so on this post it always says "NEVER RESTS". It should watch only the model's own loop. It also breaks when somebody else saves a file.
+    - There is no matte dark paint. `machine` is glossy, so a large dark plate flashes light gray as it swings past the lamp. I used `print` for the pages.
+    - check.ts ignores parts painted `print`, so it no longer checks my pages for collisions. I checked a copy with solid paint through a fall and a race, and it found none.
+    - A knob seen from its side can't be turned with a finger, because a vertical drag scrolls the page. Tapping it works.
+    - `takeOut` lifts a part 50 mm, which leaves a tall picture. I wrote a shorter lift in my own file.
+    - The ends of `tube` are coarse, and a `turned` solid can't be bent. I bent the sausage's points myself.
+  sheet: (not kept)
+-- review working
+================= batching
+-- build working
+================= change-data-capture
+-- build
+  stands: The drum is the database, and each rung of the ladder on top of it is one change in its log, with the newest at the bottom. The two signs are search and the cache: each rung a sign comes down turns it over once, and nothing else decides whether it says free or pro.
+  opens: The database says pro. Search is 3 changes behind and still says free.
+  text: I added a short paragraph before the model: "Here, every rung is a change to this person's plan. They cancel, come back, and cancel again." Without it, a reader can't know what a rung is or why the plan goes back and forth. <Readers /> became <Ladder />, and I removed the old drawing from change-data-capture.tsx, because the ladder shows the same thing and the reader works it. The photo, the SQL with its marked line, the links and all other text are unchanged.
+  checks: All of these ran on the final files. change-data-capture.machine.test.ts: 5 passed. posts.test.tsx -t change-data-capture: 11 passed. tsc: no errors in my files. Prettier: clean. use.ts on the real page (wide, phone size, less movement): "Nothing wrong was found." It also lists three places that "do nothing now", where the wire stood before the first press moved it. look.ts on the 12 moments of the final sheet: no overlaps, nothing leaves the picture, 75,326 triangles and 65 draws. A longer look.ts run of 40 moments with quick presses was also clean. It came before I tidied the building code, after which the five pictures I compared differed by at most 1 of 255 color steps.
+  doubts:
+    - The drum lies on its side and the lane names are on the bar at the top. The directions asked for a round drum, with the names where the lanes end below. Lying down, it fills the wide picture, and the crank turns the same way as the signs, but some readers may see a roller before they see a database.
+    - When the list is full, search starts again by itself and its switch flips, although the reader had stopped it. A sentence says why. In reality search would lose its place and need a full copy, and nothing on the page says so. The limit of 6 changes is a toy number.
+    - The plan only flips, so a sign can be right by luck, while a real entry holds the new value. Postgres's log and the Kafka topic are also one ladder here.
+    - By itself only the cache lands, within about a second. The best movement, search coming down three rungs, is seen only after the reader turns the switch on.
+    - I tried phone size only in a desktop browser, not on a real phone. The wire covers the left end of search's sign while search is stopped, and an orange sign shines nearly white for one frame as it turns.
+  kit:
+    - There is no helper for parts that lie along x. A slab needs up: "-x" and its `at` at the right end before its outline reads as [front, up]. I wrote a small one, `lying`, in my file.
+    - A machine that opens in the middle of a movement has to override settle(). With less movement nothing greets the reader, so that movement would never end.
+    - look.ts doesn't report two faces in the same plane. They flicker, and I only found it by enlarging the picture.
+    - ModelPaint isn't exported from ~/pieces/model, so I wrote out the names of the paints I needed as a type.
+    - bench.crank has no boss where it meets the body, so I added one.
+    - use.ts says "does nothing now" about places that a moved part has left, which reads like a fault.
+    - The gloss of the paint makes a flat face flash nearly white for one frame as it turns through one angle.
+  sheet: (not kept)
+-- review working
+================= commit-log
+-- build
+  stands: The six pointed entries in front are the log, and behind each is a plate for its change: white plates 1 to 3 are in the data file for good, orange plates 4 to 6 are only in memory. The black lever is the crash, which tips the orange plates onto their blank-backed faces, and the black wedge is the replay from the checkpoint: it lifts each entry, whose arm pushes its plate up again.
+  opens: The crash wiped 5 and 6 from memory. The log still has them.
+  text: Nothing. commit-log.mdx and commit-log.tsx are byte for byte as I found them, because every sentence near the model is still true of it. The model's own sentences and controls are the same too. Only its description for screen readers (label) is new, because the parts look different.
+  checks: Tests: 8 of 8 in commit-log.machine.test.ts and 11 of 11 for commit-log in posts.test.tsx pass. I also broke eight rules of the machine one by one in a scratch copy, and the tests caught each of them. Type check: no errors in my files (I ignored other files). Prettier: clean. use.ts, run on the final version: "Nothing wrong was found." look.ts: no overlaps in 184 random moments, 4 to 5% margin in the main states, at most 65,893 triangles and 59 draws. On the real page I also pressed the lever and dragged the wedge with a mouse at 1440 and 390 px wide, with no page errors. That was before my last change to the machine, which only gave the lever a softer start and stop. The still was rendered again after that change.
+  doubts:
+    - The plates now fall forward onto their faces. In the old model they fell back and still showed their numbers. Now a lost 6 is nowhere to be read, which fits the lesson better, but it is a visible change to an idea the author liked.
+    - A lifted entry only stands on the wedge, with the foot of its plate on its arm. Nothing visible guides it, so a picky eye could say that it would tip over.
+    - On its way back to the checkpoint the wedge lifts the entries once more, as in the old model. It does no harm, but a strict reader may ask why.
+    - A whole replay takes 2 s, and 3.3 s with the way back, a little over the 3 s in the brief. I kept the speed of the old simulation.
+    - I tried touch only with simulated events in a browser, not on a real phone. The four words have capitals about 8.5 px high there: readable in my pictures, but the smallest thing on the model.
+  kit:
+    - slab breaks without a warning when a corner of the outline is less round than the edge (round): the top folds over itself, a triangle is missing and holes are not cut. I kept every corner at least as round as its edge.
+    - A part less than about 2 mm above a surface gets a bright spot in the middle of its own shadow, probably from normalBias 1.2 in stage.ts. I raised the wedge's knob by 2 mm.
+    - rig.takeOut only goes straight up, which would pull entry 6 through its plate. I move it with place and size instead: first forward, then up.
+    - polygon has one radius for all corners, so the sides of the case have one compromise radius.
+    - scripts/models/pack.ts still names src/posts/commit-log.model.bin as an output. Nothing imports that file any more, so both can go together.
+  sheet: (not kept)
+-- review
+  understood: A rack for a desk with two rows of numbers. In front hang six entries, the log. Behind them stand six plates, the data. 1 to 3 are white and fixed, so they are safe on disk. 4 to 6 are orange and stand on hinges, so they can be lost. The crash lever has a bar behind those three and tips them over. The black wedge starts at the checkpoint and runs along the log, and each entry it lifts pushes its plate up again. If entry 6 is missing, nothing lifts plate 6. So what was written to the log survives a crash, what wasn't is lost, and 1 to 3 need no replay. That was right, and I had most of it from the opening picture and its sentence.
+
+I had to work out one word by elimination. The sentence speaks of memory, but nothing on the machine or in the post is called that, and the orange plates stand in the row called "data".
+
+I pressed Crash first, which did what I expected. Recover then taught me the mechanism.
+
+Three things confused me. With less movement the page opened with "The crash wiped 5 and 6", although 4 had clearly been down too. After "Change 6 is gone. It was never in the log" I turned the switch on and read "The log still has it". And I first took the knob of the wedge for a ball beside a ramp.
+  scores: {'idea': 4, 'object': 4, 'clarity': 3, 'movement': 3, 'truth': 2, 'phone': 4}
+  problems:
+    - [must] Flipping "Entry 6 is in the log" after a crash rewrites the past and undoes the lesson. Switch off, Crash, Recover: "Change 6 is gone. It was never in the log." Switch on: "The crash wiped 6 from memory. The log still has it." Recover: 6 is back. Everybody who puts the toy right again sees this. The other order is wrong too: Crash ("The log still has them"), switch off, Recover gives "It was never in the log", although the reader saw it there a moment ago. No database loses or gains an entry between a crash and its recovery. The test "can't bring back what was never in the log" even ends by checking that it comes back.  FIX: Close the log from a crash until the end of the recovery. If the switch is flipped in that time, keep() lets the replay run first, and only then the hand moves entry 6. (Simpler: `disabled` on the switch while something waits to be replayed.) If 6 is already lost, switching on means that change 6 is written again: the hand puts the entry in and lifts it once by 11 mm, so its arm stands plate 6 up, and the sentence goes straight to the one for 4, 5 and 6. Let the sentence follow the entry itself (`taken`), not the switch. Change the end of that test: no replay may be needed after keep(true).
+    - [must] "The crash wiped 5 and 6 from memory. The log still has them." is false as soon as one change has been replayed. The crash wiped 4 as well, and the wedge has just stood it up again. This sentence is in the page's HTML. With less movement it stays until the first press, under the only picture of the mechanism that those readers get (4 up, 5 halfway, 6 down). Everybody else reads it while pulling the wedge or after letting it go: "The crash wiped 6", right after they put 4 and 5 back by hand. It never says what the wedge did.  FIX: Give the state in between its own sentence: "Change 4 is back in memory. Changes 5 and 6 are still only in the log." and "Changes 4 and 5 are back in memory. Change 6 is still only in the log." (70 characters each). Keep "The crash wiped 4, 5 and 6 from memory" for when all three plates are down.
+    - [must] In every state at rest, memory has no place. Three of the five sentences speak of it, but no part of the machine carries the word, and the post never uses it. The orange plates stand in the row called "data", while the sentence says they are only in memory and in the log. A reader has to work out that the hinged half of the upper row is memory.  FIX: Print "memory" where 4 to 6 stand: on a thin upright board behind the three plates and the bar (z about -52) that rises about 12 mm above the plates. After a crash it stands empty under its word. The picture then needs about 24 px more height. The small version is a name, `{ text: "memory", at: [34, 97, -46] }`, with about 16 px more height. Print "data files", the post's own word, on the block under 1 to 3. In the post, add one short sentence after "the data files can catch up later": "Until then the change is only in that log and in memory."
+    - [must] After every replay, and at the end of the greeting, the wedge goes home under the log. It lifts 6, 5 and 4 once more, three times as fast and in reverse, although the post says "in order". Because that would stand the plates up again, a crash has to wait for it. On the page, "Crash" pressed as soon as the button offered it after a replay took 0.9 s (0.1 s at rest). Pressed again every 0.2 s it took 2.7 s, because each press starts the wedge from rest. So the first answer to "Crash" is another replay. The lever is also 0.7 s late in the middle of a replay. And only 0.7 s of the 2.4 s greeting is the replay, too short to read its sentence.  FIX: Take the wedge out from under the log before it goes back. A hand draws it 6 mm toward the reader, slides it back in front of the points and pushes it in at the checkpoint. `lift` is 0 while it is out. The groove has to reach to z 16, and the checkpoint line starts there. Then nothing is lifted twice, and crash() can tip the lever in the same moment as the press, always, while the wedge goes home by itself. Keep "Replaying" and "Recovering" until the wedge has reached the end of the log. At the very least, a second press must not start the wedge from rest again.
+    - [should] When entry 6 is switched off, it floats out of its slot and shrinks to nothing in the air. Switched on, it grows out of nothing. It is the only thing here that isn't held by something, and it looks like a screen effect on a toy that is otherwise believable.  FIX: Keep it at full size, and let a hand carry it in an arc of about 0.6 s to the desk in front of the right end of the base. There it stands on its point and the end of its arm like a small easel, leaning back about 42 degrees, with its 6 still to read. That corner of the picture is empty; it needs about 20 px more below. Then "not in the log" is something one can see.
+    - [should] At rest, and most of all on a phone, the knob of the wedge looks like a loose ball beside a ramp, because its neck is hidden behind it. It also covers the point of 3, and the point of each entry as it comes down.  FIX: Show the neck. Let about 8 mm of it stick out level from the blunt left end of the wedge, above the step, with the ball at its end. At the checkpoint the ball then stands free between the points of 2 and 3, and the black parts read as one handle, like the crash lever.
+    - [should] "Change 6 is gone. It was never in the log." leaves a reader asking whether MySQL has just lost a committed change. The post has the answer above the code (by default the log is on disk before the commit finishes), but nothing connects the two, although COMMIT is the marked line of the code.  FIX: Say it in the same sentence: "Change 6 is gone. It wasn't in the log, so its commit hadn't finished." (70 characters).
+    - [should] Two words for one thing, in the controls and the sentences. The switch says "Entry 6", the sentences "change 6", the post only "change". The button says "Recover", its sentence "Replaying", and the idea at the top "replay the list". And "only in memory and in the log" sounds like a contradiction at first.  FIX: Switch: "6 is in the log" ("Change 6 is in the log" would no longer fit beside the button at 390 px). Button: "Replay" and "Replaying", with room for "Replaying". At rest: "Changes 4, 5 and 6 are in memory and in the log, not yet in the data files." (75 characters).
+  keep: The chain that one can see: the wedge lifts an entry, its arm lifts the foot, and the plate turns up on its hinge. It holds in close-ups and from every side; I found no part that runs into another. Where entry 6 is missing, the wedge passes a hollow place and nothing stands up: that is the lesson, without words. Also keep the two rows with air between them, white and fixed against orange and hinged, the bar behind the plates that makes the crash believable, the pace of about half a second for each entry, the large numbers, and the calm case.
+
+On the builder's doubts:
+- Plates that fall on their faces are better than the old way. A wiped change should not be readable.
+- Nobody will ask what guides a lifted entry. From the reader's side the slot and the edge of the shelf seem to hold it.
+- The second lifting on the way back does do harm (problem 4). The replay itself is not too slow, only the way home is.
+- The four printed words are readable at 390 px. In an emulated phone, a tap on the lever, a pull on the wedge and scrolling over it all worked. I had no real phone either.
+  sheet: (not kept)
+-- repair working
+================= conflict-free-replicated-data-types
+-- build
+  stands: The left wings of the butterfly are copy A and the right wings copy B; on both sides the orange spots on the upper wing are A's number and the blue ones on the lower wing are B's. Closing the wings is the merge: wet paint prints onto the same place on the other side, and paint on paint is still one spot, so the longer row wins.
+  opens: Copy A says 4, copy B says 6. They agreed at 3, then both counted on.
+  text: I added only the two sentences from the assignment, after "The total is their sum.": "Below, each side of the butterfly is a copy. The upper wings show A's number as spots, the lower wings B's." Without them a reader can't know what the sides and wings stand for. Every other sentence, link and source is unchanged, and I read the whole post again on the real page, wide and on a phone.
+  checks: My 5 tests pass, and they failed as they should on seven deliberately broken copies of the machine (for example adding the copies, merging before the wings touch, no limit at 5). The 11 shared tests for this post pass. The type check and Prettier report nothing in my files. use.ts: "Nothing wrong was found." look.ts reports no overlaps or loose parts at rest or during a merge; the cost is about 71,700 triangles and 44 draws at the opening, and 78,158 and 68 when every place is full. On the real page I also pulled the bead by hand (half way, all the way, let go), counted while the wings were closing, pressed twice and started again; every sentence stayed true.
+  doubts:
+    - A real counter sends the number 3, not three marks, and only one way at a time. The butterfly always merges both ways at once, so with two copies you never see old news arrive late; only the text says that the order doesn't matter.
+    - There are three buttons, although BUILD.md asks for one main action and at most one more; the assignment needs both counts. I put Count at A and Count at B first and the main button Merge last, unlike the other posts, so that A and B stay side by side on a phone and the first useful press comes first.
+    - The places end at 5, so after the opening merge A can count twice and B only once before the page's button is disabled. The sentence that explains the full wing appears only when the button on the model is pressed.
+    - While a new spot grows (about 0.2 s), look.ts says that it runs into the wing by about 1 mm, because the paint rises out of the wood. It reports pressed buttons in the same way, and I could not see it in the pictures.
+    - The view is nearly from the front (turn -10), so that all four wings are seen well. The word "copy B" curves away on the round foot and looks a little narrower than "copy A"; I could still read it on a phone.
+  kit:
+    - There is no helper for a smooth closed outline through some corners, and none to move an outline inward (`grown` in solids.ts is private), so my file has its own `curve` and `within`.
+    - Several parts on one joint can't each grow in their own place: `size` pulls them toward the joint, and `stretch` is not true along a tilted axis. My spots slide out of the wood instead.
+    - `flat` faces are open, so look.ts reported false overlaps with them. I used very thin closed slabs.
+    - One kit button costs about 9,700 of the 80,000 triangles as look.ts counts them, and a wide `rod` with a rounded edge is expensive too. I made the foot with `turned`.
+    - `turned` gives a pinched highlight at the tip of a flat dome unless a point of the profile lies close to the axis.
+    - White surfaces that face the lamp become as bright as the page. The wings needed a gray frame to keep their outline.
+    - The controls can't keep a pair together when they wrap on a phone; only their order can do that.
+    - posts.test.tsx fails for every post while a single other post has no still yet, because the import breaks. I had to wait and run it again.
+  sheet: (not kept)
+-- review working
+================= connection-pooling
+-- build working
+================= consensus
+-- build working
+================= database-indexing
+-- build working
+================= distributed-transactions
+-- build
+  stands: A lowered gate is a node's yes vote and the lock on its account. It takes that node's stop out of the track, so the orange train, which is the decision to commit, can leave only when both gates are down. Each sign shows a balance and turns over as the train passes; the blue car is another payment that needs A's account.
+  opens: B already has the $50. A voted yes, so it must keep its account locked and wait.
+  text: I added one sentence before the model, exactly as assigned: "Here a lowered gate is a yes vote, the train is the decision, and the car is another payment that needs A's account." Nothing else in the post changed. The paragraph after the model already says what the opening picture shows. The old drawing and its three-way choice are deleted from the .tsx; the component is still called TwoPhases. I departed from the design lead in one word: the button says "Next payment", not "New payment". The model's sentence says "The next payment sends $50 from B to A", and "New payment" next to the switch "Another payment" read like the same thing.
+  checks: Machine tests: 5 passed. I also put 11 faults into a copy outside the repository, and the tests noticed all of them. posts.test.tsx for this post: 11 passed. That run also printed 5 unhandled errors (one.elect and one.ask are not functions); they come from leader-election.tsx, not from this post. Type check: no errors in my files. Prettier: clean. use.ts on the real page: "Nothing wrong was found." look.ts: 75,160 triangles and 67 draws, always inside the picture. It reports only stops in their slots, plus the cab roof touching the sign it turns.
+  doubts:
+    - The train reaches B and then A, but a real coordinator tells both at once, and a waiting node may also ask the other one. Neither the model nor the text says so.
+    - The old drawing had a choice where the coordinator stops after two yes votes. Now a reader sees that only by not pressing on: both gates stay down and the sentence says they keep their accounts locked, but nothing says that the coordinator failed.
+    - When A votes no, B's gate goes up again without a visible cause. The sentence says "So both abort", but no part shows the coordinator telling B.
+    - After the first payment the next one goes back from B to A, so that the signs can simply turn over again. That is not in the post, though the balances stay $800 or $750 and $300 or $350.
+    - "A can't take its yes back. For all it knows, B has already committed." appears only when a reader presses a lowered gate on the model, for 3 seconds, and not at all with less movement. The letters on the two stops are also small on a phone.
+  kit:
+    - bench.button alone costs 2,880 triangles, and round parts can't be asked for with fewer points. I made my own button and coarser circles to stay under 80,000.
+    - The holes of a slab get the same edge rounding as its outside, so a narrow slot in a base isn't possible. The slots of the stops are flat painted shapes.
+    - The Bench type isn't exported from ~/pieces/model, so I derive it from ModelScene.
+    - check.ts reports false overlaps for thin parts on a turned joint. It said the engine's rods ran 6.8 mm into a post; measured over a whole round, the gap never falls below 5.1 mm.
+  sheet: (not kept)
+-- review working
+================= durable-execution
+-- build working
+================= embeddings
+-- build
+  stands: Each of the six figures on the dish's rim is a stored sentence, and the orange weight marked "search" is the question, taken by the hand to where its meaning belongs. The stiff dish tips toward the weight, so every figure sinks exactly as far as its cosine similarity, and what sinks below the level ring is a match.
+  opens: Closest to “a purring pet”: a sleeping cat. They share no word but “a”.
+  text: Two places, nothing else. (1) "Here is a tiny map, drawn by hand:" became "Here is a tiny space on a dish, placed by hand. Each figure is a sentence, and the weight is the search. What sinks below the ring is a match:". The assignment gave all of this except the sentence about the ring, which I added because a reader can't know what the ring stands for. (2) The post now ends with "On the dish, that is how far a figure sinks.", as assigned, to tie the movement to cosine similarity. The old drawing and its imports are gone from embeddings.tsx, which exports only Near.
+  checks: embeddings.machine.test.ts: 5 of 5 passed. posts.test.tsx -t "embeddings": 11 passed. Type check: no errors in the files of this post. Prettier: clean. look.ts: 78,982 triangles and 33 draws, inside the picture in all states; the only overlap it reports is the hand's bar in the weight's slot (2.6 mm, intended). use.ts: three runs were interrupted by page reloads, and the undisturbed fourth said "Nothing wrong was found." It rests at most 5.0 s after any search. I also broke copies of the machine in 15 ways, and the tests noticed all 15. use.ts did not turn the hand, so I dragged the grip (1100 px wide) and the weight (390 px) on the real page with my own script: both followed the pointer all the way round. The still was rendered after the last change.
+  doubts:
+    - Two numbers replace hundreds, and a hand chose the places. The far side of the dish rises, as if a bus were the opposite of a cat. In the similarities recorded with EmbeddingGemma, unrelated sentences still score a little above zero (0.16 to 0.26 for “a purring pet”).
+    - A real search has no natural ring: somebody chooses where a match ends. “Equally close” is also rounded: for “a café full of kittens”, EmbeddingGemma gave the cat 0.36 and the latte 0.35.
+    - The word “search” on the weight is my addition. You asked for nothing printed on the figures, and the weight is not one, but it is your call. On a phone its capitals would be about 7.5 px high: readable, but small.
+    - Turned by hand to the back, between puppy and bus, the latte hides the black grip and part of the word. The latte also passes in front of the word for a moment on the way from cat to tea. In all four questions the word is free at rest. If a reader takes the grip or the weight far above or below its middle, the hand can be up to about 27 degrees off the pointer.
+    - Consensus is also a tilted round dish. The ring, the legs and the figures make this one different, but side by side the two are the closest pair among the first sixteen.
+  kit:
+    - `twist` reads the pointer in a level plane through the joint's home. A handle that rides above its joint is read wrongly: my grip was up to 180 degrees off until grip and weight each got their own joint at their real height. An option for the height of the handle would solve it.
+    - `flat` is an open surface, so look.ts reported overlaps of 16 to 20 mm with it. I used a thin closed disc instead.
+    - `turned` always takes up to 112 steps around for a large radius, with no way to ask for fewer, which is most of what this model costs. There is also no ellipsoid and no tapered limb, so I made `egg` and `limb` in my own file for the cat and the puppy. Other posts with animals could use them.
+    - use.ts did not drag a part that also reacts to a press, so turning the hand is not covered by it.
+  sheet: (not kept)
+-- review working
+================= failure-detectors
+-- build
+  stands: Each bell is a node that another node listens to. Lowering the shelf marked "suspected" is waiting, and each cord from the beam marked "network" is as long as the time until that node's next heartbeat: a bell left hanging rings because its heartbeat arrived, and one that still stands looks the same whether its node is late or has crashed.
+  opens: B and C are suspected after 150 ms. C crashed, but B is only late.
+  text: Three small changes; no sentence, link or source was removed. (1) The idea now says "the node may be down" instead of "the machine may be down", so the idea, the text and the model use the same word. (2) After the sentence about the trade I added "Until a heartbeat arrives, a slow node and a crashed one look the same.", as the assignment asked. (3) Before the model there is a new short paragraph: "Below, one node waits to hear from three others. When a node's heartbeat arrives, its bell rings." The first sentence is from the assignment. The second is my addition, because nothing else on the page says what a ringing bell means. In failure-detectors.tsx the model with its slider and switch replaces the old Timeout drawing.
+  checks: All of these ran on the final files. failure-detectors.machine.test.ts: 6 passed. posts.test.tsx -t "failure-detectors": 11 passed, the rest skipped. Type check: no errors in my files (I ignored other files). Prettier: clean. look.ts: no warnings in any state, 79,226 triangles (just under the limit of 80,000) and 57 draws. use.ts on the real page with a mouse, on a phone and with less movement: "Nothing wrong was found." The arrival takes 3.6 s until everything rests. The still was rendered after the last visual change. My own extra checks: 12 deliberate breaks of the machine were all caught by its tests; 780 random uses had no part running into another or leaving the picture; and a mouse pull on the real page follows the hand, stops at 50 and 400 ms, and settles on a mark, with slider and sentence agreeing.
+  doubts:
+    - A bell is let go 40 ms before its mark, so that it hangs clear of the shelf at the mark. While the shelf moves, the sentence is therefore a little ahead of the pointer: it says 200 ms when the handle is at about 180 (second picture of the sheet). At rest on 100, 200 and 350 ms, the bell that has just been freed shows only a sliver of its orange clapper.
+    - The model bends the truth in two places, and neither the page nor the model says so: one wait covers three nodes that last spoke at the same moment, while real timers restart at every heartbeat; and 400 ms looks safe, although a heartbeat can always be later.
+    - I named the switch "C crashed" instead of the lead's "The third one crashed", because the bells have letters and the sentences use them. At 50 ms the switch changes neither the model nor the sentence, so it may seem broken there. With A, B, C, two words, "ms" and five numbers, there is also more print than the "about six" in the brief.
+    - The false alarm at 150 ms is the best moment of the lesson, but the greeting leaves it after about 0.3 s. Many readers will first read the sentence at 200 or 250 ms, and see the false alarm properly only when they move the shelf up again.
+    - On a phone the numbers of the scale are only about 8 px high. A finger that drags the shelf up or down should scroll the page instead; a tap moves the shelf one step. I tried the tap only with simulated touch events, and neither on a real phone.
+  kit:
+    - The canvas has `touch-action: pan-y`, so a vertical `pull` can't work with a finger. The kit could keep the page from scrolling when a finger lands on a part that has a `pull`.
+    - No check notices letters that are larger than the face they are printed on. "suspected" ran over the rounded edges of the shelf, and I saw it only at `--sharp 3`.
+    - The shadow of a tall open frame reaches the right border of the canvas, where `fadeAtEdge` ends it in a soft but straight vertical edge.
+    - `check.ts` samples surfaces by area, so it misses the end of a long thin rod and said that a clapper touched nothing. I made the stem thicker toward its end.
+    - `turned` chooses its number of segments itself, so the triangle budget is hard to steer with three detailed bells.
+    - The top speed of a `Glide` can't be changed later. I step it with a pace instead: slow in the greeting, quick in a hand.
+    - `use.ts` doesn't try pulls, so I wrote my own script for that. `look.ts` timed out now and then while many others were working, and worked when run again.
+    - The still is 95 KB, about twice the others I compared it with, probably because of its wide soft shadows.
+  sheet: (not kept)
+-- review working
+================= fanout
+-- build
+  stands: One turn of the crank is a request, and each black bump on the wheel is a call: it tips a lever and pushes the needle bar of the machine, which is the service, down once. Both needles hang on that bar, so every call leaves two orange stitches, its database reads, in the ribbon on the bed, which is the database.
+  opens: This request has made 2 calls so far, and 4 database reads.
+  text: Before the model I added one short paragraph: "On this sewing machine, one turn of the crank is a request, each black bump on the wheel is a call, and each stitch is a database read." The bumps and stitches carry no words, so a reader couldn't know this otherwise. The sentence before it now ends with a period instead of a colon. In the story, "each request sent 2 or 3 requests" is now "each request made 2 or 3 calls", and "99% of these requests" is "99% of these calls", so that "request" and "call" mean the same as on the machine. I removed the second drawing (100 dots, one orange), because the sentence above it already says 99%, and the last line of the post joined that paragraph. The idea line, photo, frontmatter, numbers and order are unchanged.
+  checks: All on the final files. fanout.machine.test.ts: 6 of 6 passed. posts.test.tsx -t "fanout": 11 passed. Type check: no errors in the fanout files. Prettier: clean. use.ts: "Nothing wrong was found" on a wide screen, a phone and with less movement; a request with three calls takes 2.4 to 2.5 s. look.ts: at most 77,666 triangles and 59 draws, 5–94% across and 2–97% down, no overlaps at rest or in the opening. In the middle of a turn it reports the needles 0.8 mm in the ribbon, which they pierce, and old stitches sinking up to 1.3 mm into the bed before they vanish. By hand on the real page, just before two last small changes (stitches vanish slightly earlier, longer label): pressing each visible bump, pressing the wheel once and three times quickly, and dragging the crank forward, backward and one and a half times around all did the right thing, with no page errors. That hand test also found a real fault, now fixed: the model stopped during a turn because a third stitch on the round end had no joint. The new sixth test fails without the fix.
+  doubts:
+    - Calls run one after another and nothing ever slows down. Real calls can overlap, and a cache can spare the database some repeats. The model doesn't show either.
+    - Please ask the author about the 99%: it would leave about 80 of 8,000 queries per second, not 10. I left both numbers as they were.
+    - The bumps carry no word, so only the paragraph before the model and the control say that they are calls. A bump that was pressed in is out of sight in its slot, so only the choice "Calls for each request" brings it back.
+    - "request" is the smallest word, about 8 px high on a phone, and the crank's handle covers part of it for a moment in every turn.
+    - The idea line says that one request "becomes six at the bottom", while the post and the model now separate requests, calls and reads. I kept it, as the assignment says that it fits.
+  kit:
+    - If `set` names a joint that doesn't exist, the page's loop ends and the model simply stops, with the button still on "Sending". look.ts, posts.test.tsx and use.ts all missed it, because it only happened for a moment within a turn. A check of every moment in posts.test.tsx would catch it for all posts.
+    - use.ts pressed the wheel but none of the small bumps, and it doesn't drag parts that turn. I tested both by hand.
+    - Nothing warns about an outline that overlaps itself, for example when two bends on one side are too long. It shows up as spikes and false overlap reports.
+    - Circles from `rod` and `coil` use many more steps than small parts need, so I made my own with fewer to stay below 80,000 triangles.
+    - `names` can't follow a moving part, so the bumps couldn't be labeled "call".
+  sheet: (not kept)
+-- review working
+================= gossip-protocols
+-- build
+  stands: Each of the twelve pegs is a machine: one that knows the news stands tall on an orange neck, and the one with the black cap knew it first. A pocket for two is one conversation, the shut and shaken lid is chance picking the pairs, and the peg lying outside the box is a crashed machine.
+  opens: 4 of 12 machines know, and each is next to one that doesn't.
+  text: The second sentence is now "A machine picks another at random, the two share what they know, and both can pass it on.", as assigned: the old one said "node" and didn't mention chance or that both sides share. Before the model I added "Each peg below is a machine, and the tall ones know the news. The one with the black cap knew it first.", because a reader can't know what the pegs are. Below it is the assigned "Twice as many machines need only one or two more rounds. After the first exchange, even the one that started it can crash." I simulated the first of these with three ways of choosing peers: doubling the machines cost 0.7 to 2.0 more rounds. The idea, the Cassandra paragraphs, the links and the sources are unchanged. The old flat drawing with its slider is gone from the .tsx.
+  checks: All after the last edit. Machine test: 5 passed. posts.test.tsx -t "gossip-protocols": 11 passed, 806 skipped. Type check: no errors in my files. Prettier: clean. use.ts: "Nothing wrong was found." for wide, phone and less movement (the first try broke because the page was reloaded). My own run of 12,000 random presses: biggest jump of a peg 3.8 mm in 1/240 s, no two heads ever overlapped, nobody was told by a machine that wasn't beside it, and everything rested within 4.6 s. Shortly before the last wording changes I also used a real mouse on the page: a 12 px tug on the black-capped peg does nothing, a 60 px pull takes it out or puts it back, and a crash during the shake waits until the lid is open. The still was rendered again and matches the live opening.
+  doubts:
+    - More draws than the limit of 70: 74 as it opens, 98 when all twelve are up, and up to 128 with the first machine out. Triangles stay below 73,200. Twelve heads and twelve orange necks that move alone are 24 parts, and each counts three times with its shadows.
+    - Everyone talks at the same moment, exactly once per round, about one piece of news. Real machines keep their own clocks, and some get called twice or not at all. The post doesn't say this.
+    - The box is so tight that real pegs could not change pockets when it is shaken. They change places at once in the middle of the shake, while the lid hides it.
+    - When both rows are up, the front heads hide part of the necks behind them, and a low peg in the back row can be half hidden. I chose the starting numbers so that this doesn't happen as the page opens or in the first rounds, but later rounds are up to chance.
+    - Pulling the first machine out by hand needs a mouse, because a vertical finger drag scrolls the page. Pressing it, or using the switch, works everywhere. A whole round takes about 3.3 to 3.7 seconds until everything rests, slightly more than the 3 seconds in the guide.
+  kit:
+    - Equal parts on joints can't be drawn together, so twelve pegs cost a draw for every head and neck. rig.balls could do it for the heads, but its balls always have 2,976 triangles: twelve would be about 107,000 with shadows. A choice of fewer sides would help.
+    - turned has no option for fewer sides, and there is no shape for a hollow box with soft corners. I worked around both with a small lathe function in my file, which scales the profile and pulls the round shape apart.
+    - The check in posts.test.tsx looks for a drawn part only on the pressable joint or on a joint directly on it, not deeper. The first peg needs two joints below the pressable one, so its felt had to go on the upper of them.
+  sheet: (not kept)
+-- review working
+================= interview-questions
+-- build
+  stands: The orange stones in the bucket are what the question asks for, the wheel that carries the cord and black ring is the design, and pulls are its price. Every pull is equally strong and long, so a larger wheel lifts more stones but not as far, and too small a wheel doesn't turn at all.
+  opens: Two stones are halfway up. The medium design needs one more pull.
+  text: The idea is now "Small systems to design out loud. Start with the smallest design that works.", because that is the lesson. Below the list, which stays first and unchanged, I added: "A warm-up: get the bucket out of the well. The stones are what the question asks for, and the wheel is your design. A larger wheel lifts more stones, but it takes more pulls." It says what stands for what, and it keeps the lesson in the text for readers who see no movement. I did not add each question's description below its title, as the assignment asked, because the list is a shared component and the design lead wants plain links.
+  checks: My 6 tests pass, and so do the 11 shared post tests for this post. The type check shows no errors in my files, and Prettier is clean. use.ts: "Nothing wrong was found." look.ts counts 78,026 triangles and 61 draws. The only overlaps it reports are the axle in its wheels and posts, and cord or rope ends where they are attached. use.ts never pulls the ring, so I dragged it myself on the real page: it follows the pointer, stops while held, and goes back when let go. All of this ran in a desktop browser, partly at phone size, and not on a real phone.
+  doubts:
+    - The wheels are at the left end of the axle, not the right end as the design lead asked. The light comes from the left, so on the right their faces were in shade and the shadow was cut off at the edge of the picture.
+    - The bucket doesn't tip its stones out. They stay in it, it goes down again, and one more stone hops in from the rim; after three, two hop back out. This shows 'more is asked' directly, but no hand is seen doing it, and the catch opens by itself.
+    - Changing the wheel is quick and free here, although in production that can be the expensive part. And too small a design simply doesn't move here, while the seventh ticket in the ticket question fails with a wrong answer.
+    - The model fills 81% of the width (9 to 90%), not 90%, because the roof already reaches the greatest height allowed. When the bucket is all the way up, the drum hides part of its handle and the tops of the stones.
+    - I added a small toothed wheel with a weighted catch, so that something visibly holds the bucket halfway up. The lesson doesn't need it, and on a phone it is only a small gray detail. The name 'design' also floats beside the wheels, and only the text and the control say that it means all three.
+  kit:
+    - `turned` always closes to the middle, so it can't make a grooved ring with a hole. Each wheel is three slabs instead.
+    - `circle`, `rod` and `ring` use up to 112 corners, which is too many for a model with this many round parts. I made my own circle with a chosen number of corners.
+    - use.ts sees parts that overlap in the picture as one part. It pressed only one of the three wheels and the ring, and it never tried to pull the ring.
+    - The main lamp is always at the upper left, and shadows fade out at the edge of the picture. A tall model that is heavy on its right side gets a shadow with a visible straight edge. README or BUILD.md could mention this.
+    - look.ts cuts parts open when it comes close: at `across` 64 the near parts were clipped, although the guide says this only happens below 60.
+  sheet: (not kept)
+-- review
+  understood: A toy wishing well with a roof. Three white wheels, small to large, sit on the left end of its axle. A black ring hangs on a cord from one of them, and a bucket of orange stones hangs over the well. From the opening picture and its sentence alone I understood only that one more pull brings two stones up. "The medium design" told me nothing. The paragraph above gave me the key: stones are what the question asks for, the wheel is my design, and a larger wheel lifts more but needs more pulls. So I took the lesson to be: use the smallest design that does the job, and change it when more is asked. What a pull stands for I had to guess (work, or cost).
+
+I pressed Pull first. The ring twitched, nothing rose, and the sentence said three stones are too heavy for the medium design. That taught me something. Large and three pulls then worked.
+
+I was lost in three places. On the page the model had already moved before I looked, so "Two stones came up in two pulls" read like a contradiction, because the bucket stood at the bottom. When three stones were up and the bucket fell back, it looked as if the machine had lost its grip. "All three buckets took six pulls" made me look for a bucket I had missed. Only when I kept pulling one stone with the large wheel (three pulls, "the small design needs one") did I see why too large a design is bad.
+  scores: {'idea': 4, 'object': 4, 'clarity': 3, 'movement': 2, 'truth': 3, 'phone': 3}
+  problems:
+    - [must] A finished lift never stands. After the last pull of every load, and in the greeting, the bucket hangs at the top for 0.55 s. Then the catch opens with nobody touching it and the bucket drops back with the same stones. 'Two stones came up in two pulls.' stays for another 1.1 s while it falls and stands at the bottom. With less movement the top is never shown: at 'Two stones are halfway up', pressing Pull makes the bucket go down, with three stones in it, under 'Two stones came up in two pulls'. The model is also on the first screen of this short page, so the greeting is over 2.5 s after the page begins to open, while the reader still reads the title.  FIX: Make the top a place where the machine rests. After the last pull it stops there and says what the design did, for example 'The medium design works for two stones, in two pulls.' The main button then reads 'Next' instead of 'Pull' (a longer text doesn't fit: on a phone only 20 px are free beside the Choice). Only that press opens the catch and sends the next load down. Give the catch this job on the model too: paint its weight near-black, and let a press on it, or on the orange stone waiting on the rim, do the same as 'Next'. At the top the drum now covers the handle and reaches the tops of the stones, so raise the axle by about 5 mm and flatten the roof from 35 to about 27 degrees to keep the total height.
+    - [must] After three stones the bucket drops to the bottom with all three, and from down there two of them hop by themselves over the wall onto the rim. That is the work that has just taken three pulls, done for nothing. It breaks the one rule of the machine: a stone leaves the well only if the wheel can lift it. Every extra stone is also put in down at the bottom.  FIX: Change the load only at the top, where the bucket hangs level with the rim. On 'Next' the waiting stone goes over into the bucket first, and then the heavier bucket goes down. After three, two stones go onto the rim first, and then the bucket goes down with one. In `#ask` this means moving the stones before `catch.goal = 1`. Then no stone ever leaves the well except in the bucket.
+    - [must] 'All three buckets took six pulls. That is the fewest possible.' ends the first round (arrive, Pull, Large, Pull, Pull, Pull). By then the reader has seen two loads, not three, and five pulls at most, one of them in vain. The machine starts with a made-up count, `took = [1, 1, 0]`, for a stone nobody saw come up. There is only one bucket, and failed pulls aren't counted. The story also begins with the medium wheel, although the line under the title says 'Start with the smallest design that works'.  FIX: Begin at the small wheel. Opening picture: one stone is up, the ring hangs on the small wheel, and two stones wait on the rim, with 'The small design works for one stone, in one pull.' As its greeting the model asks for two and pulls once in vain: 'The small design works for one stone, not for two.' The reader's first choice is then the lesson, and the sentence also makes sense to someone who missed the movement. The end can say 'Six pulls lifted one, two and three stones. No other choice needs fewer.' If the opening stays as it is, leave the sum out until a round has begun with one stone in front of the reader, and say 'Three stones came up in three pulls. Only the large design can lift them.'
+    - [should] The words, in all states. The text says wheel, while the control, the floating name and the sentences say design. So we read that a 'design lifts three stones a third of the way with each pull'. No sentence uses the words of the idea, 'the smallest design that works'. Nothing says what a pull stands for, although that price is the whole reason to start small. At 360 px, 'Three stones are two thirds of the way up. The large design needs one more pull.' takes three lines, so the Pull button jumps 24 px down and back between two presses.  FIX: Say in the text what a pull is: 'The stones are what the question asks for, the wheel is your design, and each pull is work. A larger wheel lifts more stones, but needs more pulls.' In the sentences let the design work or not work, and leave the way up to the stones: 'The medium design works for two stones, not for three.' 'Three stones are two thirds of the way up. One more pull.' 'The large design took three pulls for one stone. The small one needs one.' Keep every sentence below about 75 characters.
+    - [should] The pull that fails is the turning point of the lesson, and it is nearly invisible. With three stones on the medium wheel the ring twitches by 4.5 mm for half a second, which is 14 px on a desktop and 8 px on a phone. Wheels, drum, rope and bucket don't react at all, and the hanging cord gets a quarter longer, like rubber. The reader is told that the stones are too heavy, but doesn't see it.  FIX: Let everything between hand and stones strain. The wheels and the drum give about 5 degrees, the rope tightens, and the bucket tips 3 to 4 degrees on the edge of its bottom and knocks back. The ring holds its lowest point for about 0.3 s before it goes up again. Use a separate value for this strain, so that the drum ends at 0 and nothing has been lifted.
+    - [should] Choosing another design (Small, Medium, Large, or pressing a wheel) makes the cord vanish from its groove. The ring then floats past the wheels for half a second with a short stub of cord and nothing holding it, and a new cord appears on the next wheel.  FIX: Leave a cord wound on all three wheels, each with a short hanging end and a small hook. Only the ring comes off one hook, goes over in an arc as a hand would carry it, and hangs on the next. Then nothing appears or vanishes.
+    - [should] The only word on the model, 'design', floats at the upper left and belongs visibly to none of the three wheels. On a phone it stands exactly on the left edge of the text, like a stray word. The object itself says nothing about its subject, so whoever skips the paragraph sees just a toy well. The other finished models have their words printed on the wood.  FIX: Take the floating name away, because the control already says Design. Print 'question' on the front of the wall instead: one lower block about 40 mm wide, with letters about 5 mm high, bent around the wall. Then the well is the question, the stones are what it asks for, and the control is the design.
+    - [should] On a phone the ring can't really be pulled. When a finger drags it down, the page scrolls instead. In my test the page moved 55 px, the browser cancelled the touch after 17 px, and the pull then ran by itself while the ring didn't follow the finger. A tap on the ring uses the normal press and should be fine, but I didn't test that with touch.  FIX: This is in the shared kit (`touch-action: pan-y` on the canvas in pieces.css), so it is for the design lead and not the builder. In `live.ts`, add a `touchstart` listener with `passive: false` that calls `preventDefault()` when the finger lands on a part listed in `scene.pull`. Everywhere else on the picture the page keeps scrolling.
+  keep: The well itself: a silhouette anybody can name, the wall of hand-cut blocks, the board roof, three wheels whose sizes tell the story, one black ring, and orange stones you can count.
+
+The law of the lever is honest. The same pull lifts one, two or three stones the whole way, half or a third, and always using the large wheel takes nine pulls instead of six. In the odd orders I tried (double presses, changing the wheel in the middle of a pull, holding the ring), no wheel ever lifted more than it can.
+
+Also keep the catch that holds the bucket between pulls, and the way a reader who just goes on with the large wheel finds that one stone now takes three pulls. Keep the list of links first and the short paragraph before the model.
+
+Of the builder's doubts, three are no problem. The wheels are right at the left end, 81% of the width is enough, and changing the wheel for free is fine on a page about designing out loud. The doubts about the stones, the catch and the floating name are real and are in the list.
+  sheet: (not kept)
+-- repair working
+================= leader-election
+-- build working
+================= llm-tool-calling
+-- build working
+================= mermaid-diagrams
+-- build working
+================= multi-region-data
+-- build working
+================= n-plus-one-sql-query
+-- build working
+================= optimistic-locking
+-- build working
+================= really-good-software
+-- build working
+================= reconciliation
+-- build working
+================= remote-workspace
+-- build working
+================= replication
+-- build
+  stands: Each orange marble is a write, and the two columns are the data that the primary and the replica have, so the difference in height is the lag. Every write lets a pair of marbles go. One drops into the primary's column. Its copy rolls to the replica and waits twice on the way, at the network's arm and then at the apply lever.
+  opens: The replica is 3 writes behind: 2 still traveling, 1 waiting to be applied.
+  text: I changed nothing in replication.mdx or replication.tsx. I read the post again at the end: the sentences before the model name the same two places where writes wait, and use the same words (write, primary, replica, traveling, waiting to be applied).
+
+In the machine, all sentences, controls and exports are the same as before. I made two small corrections to the simulation:
+- A write now counts when its marble drops into the column, and a copy counts as arrived when it is past the arm. The sentence therefore matches what the reader sees during a movement too.
+- Marbles that touch now roll on together. Before, a marble could stop dead in the middle of the rail.
+  checks: All of these ran on the final files.
+- Machine tests: 5 of 5 passed, including 300 random presses.
+- posts.test.tsx for replication: 11 of 11 passed. The same run also printed 5 unhandled errors ("one.elect is not a function", "one.ask is not a function"). Those are methods of the leader-election machine, not of this post.
+- Type check: no errors in my files. Prettier: clean.
+- use.ts on the real page: "Nothing wrong was found", with mouse, phone and less movement.
+- look.ts: no complaints. The model fills 6–94% across and 3–97% down, with 73,476 triangles and 62 draws.
+- My own check over thousands of random presses: levers, arm and marbles never overlap by more than 0.01 mm, no count goes back by itself, and everything rests within 2.3 s.
+- I turned the model as far as a reader can on the real page. It looked whole from every side, though parts leave the picture at the farthest angles.
+- The still was rendered again (99.6 KB).
+  doubts:
+    - Marbles that stand still at the closed network are called "still traveling". That is the original sentence and it fits the post, but a strict reader could object.
+    - After the greeting, only one more write is left before "Write" is disabled. The reader then has to open the network and apply everything to get to Reset. This is the original opening, but it is a little stingy.
+    - On Reset the marbles climb back up by themselves, like a film run backwards, and the sentence already gives the opening state while they do, for about 1.5 seconds.
+    - The two wire fingers on each lever hold back the next marble, so one press can never let two go. On a phone they are small, and at "apply" they can look like little claws at first.
+    - The slot is only 0.15 mm narrower on each side than a marble. It looks right, but a real one would have to be narrower to keep the marbles in.
+  kit:
+    - `ball` costs about 1,500 triangles and everything is drawn three times, so 12 marbles alone take 54,000 of the 80,000 allowed. I cut my own marbles with `turned`, with a pole toward the reader.
+    - Shadows are offset a little, which leaves a bright ring where two balls touch. I hid a thin disc inside each marble to keep it dark there.
+    - `rect` and `polygon` with a radius close to half a side leave hairline gaps, and look.ts then reports collisions that don't exist. Radii that leave at least 1 mm of straight edge avoid it.
+    - `slab` can only be cut in one direction and can't slope. The columns are therefore made of layers, and I slope the rail by changing its positions by hand.
+    - The type `Solid` isn't exported from ~/pieces/model, so I used `ReturnType<typeof slab>`.
+  sheet: (not kept)
+-- review working
+================= sharding-versus-partitioning
+-- build working
+================= street-maps
+-- build working
+================= talking-to-my-computer
+-- build working
+================= the-big-database-at-work
+-- build working
+================= ticket-claiming
+-- build working
+================= top-k-recent-access
+-- build working

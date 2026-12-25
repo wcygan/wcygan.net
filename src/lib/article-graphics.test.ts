@@ -94,6 +94,19 @@ describe("article graphic markers", () => {
     expect(markers[2]?.element.dataset.graphicFrame).toBe("workbench");
   });
 
+  it("names a picture that can change after what it says", () => {
+    const container = articleContent(`
+      <figure data-graphic-frame="workbench">
+        <svg aria-hidden="true"></svg>
+        <p aria-live="polite">Oregon is the nearest region.</p>
+      </figure>
+    `);
+
+    expect(markArticleGraphics(container, "regions")[0]?.label).toBe(
+      "Oregon is the nearest region.",
+    );
+  });
+
   it("clears only generated marker metadata", () => {
     const container = articleContent(`
       <figure

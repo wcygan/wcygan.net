@@ -2,95 +2,30 @@
 title: Top K Recently Accessed Keys
 date: September 26, 2026
 description: Rank keys by recent successful reads
+idea: Count the last day's reads, and return the busiest few.
 tags: [Systems Design]
 unlisted: true
 interviewQuestion: true
 ---
 
-import { ProblemBoard } from "../components/ProblemBoard.tsx";
+import { Busiest } from "./top-k-recent-access";
 
-<ProblemBoard title="Top K Recently Accessed Keys">
+Add a top-k query to a key-value store. It returns the `k` keys with the most successful reads in the last 24 hours, together with their values and their counts. When two keys tie, the one that comes first by name wins.
 
-## Problem
+Every dot below is one read of a key, and `GET /top-k?k=3` returns the three keys in orange:
 
-Add a top-k query to a key-value store. It returns the keys with the most successful reads in the rolling 24 hours before the query, along with their current values and access counts.
+<Busiest />
 
-## Requirements
+A read counts for 24 hours, so the answer can change while nobody reads anything.
 
-1. A successful read counts as one access.
-2. Accesses older than 24 hours do not count toward the recent top-k results.
-3. Return at most `k` entries, ordered by access count descending.
-4. Break ties by key to make the order predictable.
+## Count when somebody asks
 
-</ProblemBoard>
+Keep the time of every read next to its key. A query drops the times that are older than a day, counts what is left, and sorts.
 
-## Operations
+Reads stay cheap, but every query looks at every key, even when it needs only three. That is fine for a small store, or when nobody asks often.
 
-### Read a value
-
-- **Input:** A key.
-- **Result:** Its current value, or no value if the key does not exist.
-- **Effect:** A successful read counts as one access.
-
-### Find the most accessed keys
-
-- **Input:** A maximum number of entries, `k`.
-- **Result:** Up to `k` entries. Each contains a key, its current value, and its successful-read count in the rolling 24-hour window before the query.
-- **Ordering:** Access count descending, then key order for ties.
-
-## HTTP mapping
-
-One possible HTTP mapping is:
-
-```http
-GET /keys/{key}
-GET /top-k?k=3
-```
-
-A successful `GET /keys/{key}` returns the current value and counts as one access. For example:
-
-```http
-GET /keys/theme
-```
-
-```json
-{
-  "key": "theme",
-  "value": "dark"
-}
-```
-
-`GET /top-k?k=3` returns up to three entries, ordered by access count descending and then key order. For example:
-
-```json
-{
-  "entries": [
-    { "key": "theme", "value": "dark", "access_count": 18 },
-    { "key": "language", "value": "en", "access_count": 12 },
-    { "key": "timezone", "value": "UTC", "access_count": 7 }
-  ]
-}
-```
-
-## Progression
-
-### 1. Single server without concurrency
-
-You can build the ranking when `topK` runs, or update it as reads happen. Both approaches keep current string values and count only successful reads from the past 24 hours.
-
-#### Batch ranking on each query
-
-Build the ranking when `topK` runs.
-
-- **Read:** Keep timestamps for each key. A successful `get` adds one and removes old timestamps for that key.
-- **Query:** Remove old timestamps, scan stored keys, and sort those with recent reads.
-- **Benefit:** Reads stay cheap, and there is little ranking state to maintain. This fits when `topK` runs rarely.
-- **Tradeoff:** Every `topK` scans and sorts, even when it needs only a few keys.
-
-<details className="top-k-implementation">
-  <summary>View Java implementation and complexity</summary>
-
-Standard library imports are omitted for brevity.
+<details>
+<summary>The code in Java</summary>
 
 ```java
 public final class KVStore {
@@ -155,64 +90,18 @@ public final class KVStore {
 }
 ```
 
-<div className="top-k-complexity">
-  <section>
-    <h5>Time</h5>
-
-    `topK(k)` takes `O(n + e + q log q)`.
-
-    <ul>
-      <li>
-        Scan <code>n</code> stored keys.
-      </li>
-      <li>
-        Remove <code>e</code> expired timestamps.
-      </li>
-      <li>
-        Sort <code>q</code> keys with recent reads, even if <code>k</code> is
-        small.
-      </li>
-      <li>
-        <code>put</code> and <code>delete</code> average <code>O(1)</code>.{" "}
-        <code>get</code> takes <code>O(1 + e)</code> for that key; here{" "}
-        <code>e</code> is the expired timestamps removed by that read.
-      </li>
-    </ul>
-
-  </section>
-  <section>
-    <h5>Space</h5>
-
-    Stored state takes `O(n + r)`; `topK` uses `O(q)` extra space.
-
-    <ul>
-      <li>
-        Keep <code>n</code> keys and <code>r</code> stored read timestamps.
-      </li>
-      <li>
-        Old timestamps for an inactive key remain until that key is read,
-        included in a <code>topK</code> query, or deleted.
-      </li>
-    </ul>
-
-  </section>
-</div>
+With `n` stored keys, `e` old reads to drop and `q` keys that were read in the last day, `topK` takes `O(n + e + q log q)`. The times of a key that nobody reads stay in memory until the next query.
 
 </details>
 
-#### Incremental ranking on reads
+## Count on every read
 
-Keep the ranking up to date as reads happen.
+Keep a count for each key, and a heap with the busiest key on top. Reads that get too old lower the count again. A query takes `k` keys off the top.
 
-- **Read:** Keep accesses in one time-ordered deque. Each successful `get` updates the key's count and adds a ranking snapshot to a max-heap.
-- **Query:** Expire old accesses, skip outdated heap entries, and take the highest-ranked current keys.
-- **Benefit:** A small `topK` usually avoids scanning and sorting every key. This fits when small queries run often.
-- **Tradeoff:** Reads do more work. Expiration or heap cleanup can still make one read or query slow.
+Small queries no longer look at every key, but every read has to update the heap. Entries that are out of date stay in it until a query runs into them, or until the heap is built again.
 
-<details className="top-k-implementation">
-  <summary>View Java implementation and complexity</summary>
-
-Standard library imports are omitted for brevity.
+<details>
+<summary>The code in Java</summary>
 
 ```java
 public final class KVStore {
@@ -313,62 +202,14 @@ public final class KVStore {
 }
 ```
 
-<div className="top-k-complexity">
-  <section>
-    <h5>Time</h5>
+With `h` entries in the heap, `topK` usually takes `O(k log h)`. Every old read it has to drop, and every outdated entry it skips, adds another `O(log h)`.
 
-    A clean `topK(k)` usually takes `O(k log h)`, where `h` is the heap size.
-
-    <ul>
-      <li>
-        Take up to <code>k</code> current leaders from the heap.
-      </li>
-      <li>
-        If <code>e</code> accesses expire and <code>s</code> old heap entries
-        are skipped, the call takes <code>O((e + k + s) log h)</code>.
-      </li>
-      <li>
-        A heap rebuild adds <code>O(c log c)</code>, where <code>c</code> is the
-        number of keys with positive counts. So one query is not guaranteed to
-        be faster.
-      </li>
-      <li>
-        A successful <code>get</code> takes <code>O(log h)</code> for its heap
-        update, plus <code>O(e log h)</code> to expire old accesses.{" "}
-        <code>put</code> and <code>delete</code> average <code>O(1)</code>.
-      </li>
-    </ul>
-
-  </section>
-  <section>
-    <h5>Space</h5>
-
-    After a successful read or nonzero `topK`, stored state takes
-    `O(n + a + c + 1)`; the query uses `O(k)` extra space.
-
-    <ul>
-      <li>
-        Keep <code>n</code> stored keys and <code>a</code> access records in the
-        global deque.
-      </li>
-      <li>
-        Periodic rebuilds keep old heap snapshots proportional to <code>c</code>
-        . A small fixed allowance remains.
-      </li>
-      <li>Records for deleted keys stay in the deque until they expire.</li>
-    </ul>
-
-  </section>
-</div>
-
-This version assumes access times arrive in nondecreasing order.
+This version expects the clock never to go back.
 
 </details>
 
-#### Recommendation
+## Which one to pick
 
-Use **batch ranking** for a small store or when `topK` runs only occasionally. It keeps each read cheap and avoids maintaining a heap.
+Count when somebody asks, until that gets too slow. Count on every read when small queries run all the time.
 
-- **Batch fits:** Many reads between queries, a modest number of keys, or requests for a large `k`. Paying for one scan and sort at query time is usually reasonable.
-- **Incremental fits:** Frequent `topK` queries that ask for a small `k` compared with the number of ranked keys. Updating counts during reads can avoid scanning and sorting every key for each query.
-- **Measure the slow calls:** Both approaches may remove many expired accesses in one call. The incremental version may also skip stale heap entries or rebuild its heap, so its worst-case `topK` can still be slow.
+Measure the slowest calls and not only the average. Both versions sometimes have to drop many old reads at once.

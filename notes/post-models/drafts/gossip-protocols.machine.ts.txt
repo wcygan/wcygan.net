@@ -1,0 +1,582 @@
+import {
+  clamp,
+  dice,
+  Glide,
+  Machine,
+  mix,
+  Player,
+  smooth,
+  Swing,
+  type ModelScene,
+  type Point,
+  type Script,
+  type Vector,
+} from "~/pieces/model";
+
+/**
+ * A box of twelve pegs, and each is a machine. One whose head is up knows the news.
+ * A pocket holds two, so in each round a machine talks to one other. The lid hides
+ * who goes where, because nobody plans it.
+ *
+ * Heads are on springs, and a catch holds them down, as in a ballpoint pen. After a
+ * shake, one that is up leans over and knocks on the other. If that is still down,
+ * the knock frees it. The one that told it stays up: telling uses nothing up.
+ *
+ * Lengths are in millimeters, and angles in degrees.
+ */
+export const count = 12;
+
+const box = { wide: 234, deep: 87, corner: 27, wall: 4.4, rim: 20, floor: 14 };
+const lid = { deep: 34, open: 95 };
+const pocket = { wide: 47.4, deep: 24.2, bottom: 5, across: 68, down: 35.6 };
+/** `low` is from the top of its body to the middle of its head while that is down. */
+export const peg = { wide: 11.4, high: 15, head: 9, low: 6.6, neck: 5.8, apart: 23.2 }; // prettier-ignore
+export const rise = 13;
+const shake = { long: 0.8, far: 5, times: 4 };
+/** Where the first machine lies after a crash, and how high a hand lifts it. */
+const desk = { at: [70, 11.3, 60] as Vector, turn: -94, lift: 60 };
+
+const pockets = [0, 1, 2, 3, 4, 5].map(
+  (i): Point => [
+    ((i % 3) - 1) * pocket.across,
+    (Math.floor(i / 3) - 0.5) * pocket.down,
+  ],
+);
+const placeAt = (place: number): Vector => {
+  const [x, z] = pockets[Math.floor(place / 2)]!;
+  return [x + ((place % 2) - 0.5) * peg.apart, pocket.bottom, z];
+};
+
+export interface Peg {
+  /** Where it stands: 0 and 1 are in the first pocket, 2 and 3 in the next one. */
+  place: number;
+  knows: boolean;
+  /** How far its head is up. */
+  head: Swing;
+  /** How far it leans over to the other one in its pocket. */
+  lean: Swing;
+}
+
+export interface News {
+  round: number;
+  /** How many know it, of all that are up. */
+  know: number;
+  all: number;
+  /** How many knew it before this round, and in how many pairs both did. */
+  before: number;
+  both: number;
+  /** What happened last. At first, the pairs have met but not talked. */
+  last: "met" | "round" | "crash" | "return" | "start";
+  /** Everyone knows it, or nobody does any more. */
+  over: boolean;
+  busy: boolean;
+  /** Whether the reader took out the first machine. */
+  out: boolean;
+}
+
+export class GossipMachine extends Machine<News> {
+  round = 0;
+  out = false;
+  readonly pegs: Peg[] = Array.from({ length: count }, (_, i) => ({
+    place: i,
+    knows: !i,
+    head: new Swing(i ? 0 : rise, {
+      stiff: 420,
+      loose: 0.62,
+      low: -0.8,
+      high: rise + 2.4,
+    }),
+    lean: new Swing(0, { stiff: 130, loose: 0.56 }),
+  }));
+  /** The machine that started it. */
+  readonly first = this.pegs[0]!;
+  readonly lid = new Glide(lid.open, { fast: 360, quick: 2100 });
+  /** The way of the first machine: 0 is in the box, and 1 is on the desk. */
+  readonly way = new Glide(0, { fast: 1.7, quick: 7 });
+  /** How high the reader pulls it up. */
+  readonly hand = new Glide(0, { fast: 500, quick: 5000 });
+  #shaking = 0;
+  readonly #dice: () => number;
+  readonly #player = new Player();
+  /** Pockets where the two have not talked yet in this round. */
+  #left: number[] = [];
+  #before = 0;
+  #both = 0;
+  #last: News["last"] = "met";
+
+  /** With this seed, no peg stands hidden behind a tall one as the page opens. */
+  constructor(seed = 23882) {
+    super();
+    this.#dice = dice(seed);
+    // It opens in the third round. The pairs have met, but not talked.
+    for (let i = 0; i < 3; i += 1) {
+      this.#mix();
+      if (i < 2) this.#talk();
+    }
+  }
+
+  protected greet() {
+    this.#player.play(this.#greeting());
+  }
+  /** What the button and the lid do: one more round, or something new to tell. */
+  next() {
+    const { over, busy } = this.read();
+    // While the lid is shut, it goes on with what it does.
+    if (this.isOpen) {
+      this.#last = over ? "start" : "round";
+      if (over) this.#player.play(this.#start());
+      else if (this.#left.length && !busy) this.#player.play(this.#tell(0.2));
+      else this.#player.play(this.#round());
+    }
+    this.begin();
+  }
+  /** Takes the first machine out of the box, or puts it back in. */
+  crash(out: boolean) {
+    this.out = out;
+    this.begin();
+  }
+  /** Does the same by hand: it goes along with the hand until that lets go. */
+  pull(far?: number) {
+    if (far !== undefined && this.isOpen) this.hand.goal = clamp(far, 0, 40);
+    if (far === undefined) {
+      if (this.hand.goal > 12) this.out = !this.out;
+      this.hand.goal = 0;
+    }
+    this.begin();
+  }
+
+  get isOpen() {
+    return this.lid.still && this.lid.goal > 0;
+  }
+  /** Whether the first machine lies on the desk or stands in its pocket. */
+  get isDown() {
+    return this.way.still && this.hand.still && !this.hand.goal;
+  }
+  get isHome() {
+    return this.isDown && !this.way.goal;
+  }
+  /** The two that have a place in a pocket. The first one may be somewhere else. */
+  pair(which: number) {
+    return this.pegs.filter(({ place }) => Math.floor(place / 2) === which);
+  }
+
+  /** The pegs change places, and chance decides who goes where. */
+  #mix() {
+    const places = this.pegs.map(({ place }) => place);
+    for (const one of this.pegs)
+      one.place = places.splice(
+        Math.floor(this.#dice() * places.length),
+        1,
+      )[0]!;
+    this.round += 1;
+    this.#left = pockets.map((_, i) => i);
+    this.#before = this.pegs.filter(({ knows }) => knows).length;
+    this.#both = 0;
+  }
+  /** All pairs talk at once, before anybody sees it. */
+  #talk() {
+    for (const which of this.#left) {
+      const pair = this.pair(which);
+      if (!pair.some(({ knows }) => knows)) continue;
+      for (const one of pair) {
+        one.knows = true;
+        one.head.put(rise);
+      }
+    }
+  }
+
+  *#greeting(): Script {
+    yield 0.5;
+    this.#last = "round";
+    yield* this.#tell(0.3);
+  }
+  /** One pocket after the other: whoever knows leans over to the other one. */
+  *#tell(pause: number): Script {
+    while (this.#left.length) {
+      const pair = this.pair(this.#left.shift()!);
+      const tells = pair.filter(({ knows }) => knows);
+      const alone = pair.includes(this.first) && !this.isHome;
+      if (alone || !tells.length) continue;
+      if (tells.length === 2) this.#both += 1;
+      for (const { lean } of tells) lean.goal = 34;
+      yield pause;
+    }
+    yield () => this.pegs.every(({ lean }) => !lean.goal);
+  }
+  *#round(): Script {
+    yield* this.#tell(0);
+    yield () => this.isDown;
+    this.lid.goal = 0;
+    yield () => this.lid.still;
+    this.#shaking = shake.long;
+    yield shake.long / 2;
+    this.#mix();
+    yield () => !this.#shaking;
+    // The heads still sway when the lid opens.
+    for (const { lean, place, knows } of this.pegs)
+      if (knows) lean.speed = place % 2 ? 130 : -130;
+    this.lid.goal = lid.open;
+    yield () => this.lid.still;
+    yield 0.25;
+    yield* this.#tell(0.14);
+  }
+  /** Something new happens, and only the first machine will know it. */
+  *#start(): Script {
+    this.#left = [];
+    this.round = 0;
+    this.out = false;
+    this.way.goal = 0;
+    for (const one of this.pegs) {
+      one.knows = false;
+      one.lean.goal = 0;
+    }
+    yield () => this.way.still;
+    // A hand presses all heads down, from left to right.
+    const across = this.pegs.toSorted(
+      (a, b) => placeAt(a.place)[0] - placeAt(b.place)[0],
+    );
+    for (const { head } of across) {
+      head.goal = 0;
+      yield 0.035;
+    }
+    yield 0.3;
+    // It may have crashed meanwhile, or crashed and come back.
+    yield () => this.isDown;
+    if (this.out) return;
+    this.#last = "start";
+    this.first.knows = true;
+    this.first.head.goal = rise;
+  }
+
+  protected read(): News {
+    const know = this.pegs.filter(({ knows }) => knows).length;
+    const all = count - this.way.goal;
+    // After it came back, somebody told it the news again.
+    const told = this.#last === "return" && this.first.knows;
+    return {
+      round: this.round,
+      know,
+      all,
+      before: this.#before,
+      both: this.#both,
+      last: told ? "round" : this.#last,
+      over: !know || know === all,
+      busy: this.#player.busy,
+      out: this.out,
+    };
+  }
+
+  protected move(seconds: number) {
+    let moving = this.#player.step(seconds);
+    moving = this.lid.step(seconds) || moving;
+    this.#shaking = Math.max(0, this.#shaking - seconds);
+
+    // Nobody can take a peg out of a box that is shut.
+    const goal = this.out ? 1 : 0;
+    if (this.way.goal !== goal && this.isOpen) {
+      this.way.goal = goal;
+      this.#last = goal ? "crash" : "return";
+      this.first.knows = false;
+      this.first.head.goal = this.first.lean.goal = 0;
+    }
+    moving = this.way.step(seconds) || this.way.goal !== goal || moving;
+    moving = this.hand.step(seconds) || moving;
+
+    for (const { head, lean } of this.pegs) {
+      moving = head.step(seconds) || moving;
+      moving = lean.step(seconds) || moving;
+      // It leaned over, and nobody was there.
+      if (lean.goal && lean.at > 31) lean.goal = 0;
+      // It swings too little to see.
+      if (!lean.goal && Math.hypot(lean.at, lean.speed / 11) < 0.1) lean.put(0);
+    }
+    pockets.forEach((_, i) => this.#knock(this.pair(i)));
+    return moving || this.#shaking > 0;
+  }
+  /** Two heads can't be in the same place. When they touch, one tells the other. */
+  #knock([a, b]: Peg[]) {
+    if (!a || !b || this.between(a, b) >= 2 * peg.head) return;
+    const news = a.knows || b.knows;
+    for (const one of [a, b]) {
+      one.lean.goal = 0;
+      const down = one === this.first && this.way.goal === 1;
+      if (one.knows || !news || down) continue;
+      one.knows = true;
+      one.head.goal = rise;
+      one.head.speed -= 45;
+      one.lean.speed -= 60;
+    }
+    // Whoever leaned over is pushed back.
+    for (let i = 0; this.between(a, b) < 2 * peg.head && i < 200; i += 1)
+      for (const { lean } of [a, b])
+        if (lean.at > 0) {
+          lean.at -= 0.2;
+          lean.speed = Math.min(lean.speed, 0);
+        }
+  }
+
+  /** How far the whole box has slid to the side. */
+  get shift() {
+    const part = this.#shaking / shake.long;
+    const sway = Math.sin(2 * Math.PI * shake.times * part);
+    return shake.far * sway * Math.sin(Math.PI * part);
+  }
+  /** The middle of the bottom of a peg. */
+  where(one: Peg): Vector {
+    const [x, y, z] = placeAt(one.place);
+    if (one !== this.first) return [x + this.shift, y, z];
+    const { at } = this.way;
+    // Straight up, across, and straight down.
+    const across = smooth((at - 0.2) / 0.7);
+    const up = desk.lift * 4 * at * (1 - at) + this.hand.at;
+    return [
+      mix(x + this.shift, desk.at[0], across),
+      mix(y, desk.at[1], across) + up,
+      mix(z, desk.at[2], across),
+    ];
+  }
+  /** How far a peg has turned to lie on its side. Only the first one ever does. */
+  turn(one: Peg) {
+    if (one !== this.first) return 0;
+    return desk.turn * smooth(clamp((this.way.at - 0.5) / 0.45));
+  }
+  /** The middle of the head of a peg. */
+  top(one: Peg): Vector {
+    const [x, y, z] = this.where(one);
+    const turned = (this.turn(one) * Math.PI) / 180;
+    const lean = (one.place % 2 ? one.lean.at : -one.lean.at) * (Math.PI / 180);
+    const long = peg.low + one.head.at;
+    return [
+      x - peg.high * Math.sin(turned) - long * Math.sin(turned + lean),
+      y + peg.high * Math.cos(turned) + long * Math.cos(turned + lean),
+      z,
+    ];
+  }
+  /** From the middle of one head to the middle of the other. */
+  between(a: Peg, b: Peg) {
+    const [p, q] = [this.top(a), this.top(b)];
+    return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  }
+}
+
+export const machine = () => new GossipMachine();
+
+const machines = (many: number, all: number) =>
+  all < count
+    ? `${many} of the other ${all} machines`
+    : `${many} of ${all} machines`;
+
+export const scene: ModelScene<GossipMachine> = {
+  label:
+    "A box with an open lid holds twelve pegs, two in each of its six pockets. Each peg is a machine: one that knows the news stands tall on an orange neck, and the one that knew it first has a black cap. In each round the lid shuts, the box shakes, and the pegs change places at random. Then each one that knows tells the one beside it.",
+  says({ round, know, all, before, both, last, busy }) {
+    const knows = know === 1 ? "knows" : "know";
+    const rounds = round === 1 ? "1 round" : `${round} rounds`;
+    if (last === "start") return `1 of ${count} machines knows something new.`;
+    if (last === "met")
+      return `${know} of ${count} machines know, and each is next to one that doesn't.`;
+    if (busy)
+      return "In each round, random pairs meet, and whoever knows tells the other.";
+    if (last === "crash") {
+      if (!know)
+        return "The first machine crashed before it told anyone, so the news is lost.";
+      if (know === all)
+        return "The first machine crashed. All the others know, so nothing is lost.";
+      return `The first machine crashed. ${know} of the other ${all} ${knows}, so the news goes on.`;
+    }
+    if (last === "return") {
+      if (!know)
+        return "The first machine is back, but nobody knows the news any more.";
+      const others =
+        know === all - 1
+          ? "The others all know"
+          : `${know} of the others ${knows}`;
+      return `The first machine is back and has heard nothing. ${others}.`;
+    }
+    if (know === count)
+      return `All ${count} machines know after ${rounds}, and nobody planned who told whom.`;
+    if (know === all)
+      return `All ${all} others know after ${rounds}, without the machine that started it.`;
+    const so = `${machines(know, all)} ${knows} after ${rounds}`;
+    if (know === 2 * before) return `${so}, twice as many as before.`;
+    if (!both) return `${so}.`;
+    return `${so}. In ${both} ${both === 1 ? "pair" : "pairs"}, both knew already.`;
+  },
+  size: [644, 440],
+  view: { turn: -10, lean: 43, at: [-2, 50, -14], across: 281 },
+  names: [],
+  build(bench) {
+    const { add, slab, rect, circle, flat, turned, joint, print } = bench;
+    const { wide, deep, wall, rim, floor, corner: c } = box;
+    /** Part of a circle for the side of something turned. */
+    const bend = (
+      [x, y]: Point,
+      radius: number,
+      from: number,
+      to: number,
+      steps: number,
+    ) =>
+      Array.from({ length: steps + 1 }, (_, i): Point => {
+        const angle = (mix(from, to, i / steps) * Math.PI) / 180;
+        return [x + radius * Math.cos(angle), y + radius * Math.sin(angle)];
+      });
+    /**
+     * Turned on a lathe, with fewer sides than usual, because there are many. It is
+     * pulled apart by `far` on each side: that makes a soft box from a round one.
+     */
+    const lathe = (side: Point[], by = 2, far = [0, 0, 0]) => {
+      const { positions, ...rest } = turned(
+        side.map(([r, h]) => [r / by, h / by]),
+      );
+      return {
+        ...rest,
+        positions: positions.map(
+          (v, i) => v * by + (v < 0 ? -1 : 1) * far[i % 3]!,
+        ),
+      };
+    };
+    const far = [wide / 2 - c, 0, deep / 2 - c];
+
+    joint("box", { axis: "x" });
+    add(
+      lathe(
+        [
+          [0, 0],
+          ...bend([c - 1.6, 1.6], 1.6, -90, 0, 4),
+          ...bend([c - 1.6, rim - 1.6], 1.6, 0, 90, 4),
+          ...bend([c - wall + 1.4, rim - 1.4], 1.4, 90, 180, 4),
+          [c - wall, pocket.bottom],
+          [0, pocket.bottom],
+        ],
+        3,
+        far,
+      ),
+      "board",
+      { on: "box" },
+    );
+    const inside = rect(wide - 2 * wall + 3, deep - 2 * wall + 3, c - wall + 1);
+    const holes = (more: number) =>
+      pockets.map(([x, z]) =>
+        rect(pocket.wide + more, pocket.deep + more, 99, [x, -z]),
+      );
+    add(
+      slab(inside, floor - pocket.bottom, { round: 0.69, holes: holes(0) }),
+      "board",
+      { at: [0, pocket.bottom, 0], on: "box" },
+    );
+    for (const hole of holes(2))
+      add(flat(hole), "well", { at: [0, pocket.bottom, 0], on: "box" });
+
+    joint("lid", { at: [0, rim, -deep / 2], axis: "-x", on: "box" });
+    const l = lid.deep;
+    add(
+      lathe(
+        [
+          [0, 0],
+          ...bend([c - 14, 14], 14, -90, 0, 7),
+          ...bend([c - 1.6, l - 1.6], 1.6, 0, 90, 4),
+          ...bend([c - wall + 1.4, l - 1.4], 1.4, 90, 180, 4),
+          ...bend([c - wall - 9, 13], 9, 0, -90, 6),
+          [0, 4],
+        ],
+        3,
+        far,
+      ),
+      "board",
+      { at: [0, rim + l, 0], up: "-y", on: "lid" },
+    );
+    print("gossip", 15, { at: [0, rim + l - 4, -5], up: "-y", on: "lid" });
+    const knob: Point[] = [
+      [2.8, 0],
+      [2.6, 2],
+      [6, 2.6],
+      ...bend([6.6, 4.8], 2, -70, 60, 4),
+      [4.4, 7.4],
+      [0, 8],
+    ];
+    add(turned(knob), "machine", {
+      at: [0, rim + 11, deep / 2 - 0.5],
+      up: "z",
+      on: "lid",
+    });
+    const hinge = [0, 8, 16].flatMap((h): Point[] => [
+      [2, h],
+      [2.7, h + 0.5],
+      [2.7, h + 7],
+      [2, h + 7.5],
+    ]);
+    for (const x of [-68, 44])
+      add(turned(hinge), "pin", {
+        at: [x, rim + 0.6, -deep / 2 - 0.4],
+        up: "x",
+        on: "box",
+      });
+
+    // A head is a ball that is cut flat below, and lies in a hollow on its body.
+    const { wide: w, high, head: r, low, neck: n } = peg;
+    const body = lathe([
+      [w - 0.8, 0],
+      [w, 0.8],
+      [w, 3],
+      [w * 0.86, 5.6],
+      [w * 0.7, 9.6],
+      [w * 0.64, 13],
+      [w * 0.68, 14.4],
+      [w * 0.62, high],
+      [n + 0.4, high],
+      [n, high - 0.7],
+    ]);
+    const neck = lathe([
+      [n - 0.1, -0.7],
+      [n, rise - 0.4],
+    ]);
+    const head = lathe([...bend([0, 0], r, -52, 76, 9), [0, r]]);
+    const cap = lathe([
+      [r - 0.6, 1.2],
+      ...bend([0, 0], r + 0.8, 8, 76, 6),
+      [0, r + 0.8],
+    ]);
+    // Twelve bodies that stand still are one part, which is quicker to draw.
+    joint("bodies", { on: "box" });
+    joint("first", { axis: "y" });
+    for (let i = 0; i < count; i += 1) {
+      const top: Vector = [0, high, 0];
+      add(body, "record", { at: placeAt(i), on: "bodies" });
+      joint(`peg${i}`, { axis: "z", ...(i ? {} : { on: "first" }) });
+      joint(`body${i}`, { on: `peg${i}` });
+      add(body, "record", { on: `body${i}` });
+      joint(`lean${i}`, { at: top, axis: "z", on: `peg${i}` });
+      joint(`neck${i}`, { at: top, on: `lean${i}` });
+      add(neck, "follow", { at: top, on: `neck${i}` });
+      joint(`head${i}`, { at: top, on: `lean${i}` });
+      const middle: Vector = [0, high + low, 0];
+      add(head, "record", { at: middle, on: `head${i}` });
+      if (i) continue;
+      add(cap, "machine", { at: middle, on: `head${i}` });
+      // Felt, which shows when it lies on its side.
+      add(flat(circle(w - 2.4)), "well", { up: "-y", on: `peg${i}` });
+    }
+  },
+  press: {
+    lid: (one) => one.next(),
+    first: (one) => one.crash(!one.out),
+  },
+  pull: { first: (one, far) => one.pull(far) },
+  set(rig, one) {
+    return () => {
+      rig.slide("box", one.shift);
+      rig.turn("lid", one.lid.at);
+      rig.show("bodies", one.isHome);
+      rig.place("first", one.where(one.first));
+      one.pegs.forEach((each, i) => {
+        const { place, head, lean } = each;
+        if (i) rig.place(`peg${i}`, one.where(each));
+        rig.turn(`peg${i}`, one.turn(each));
+        rig.show(`body${i}`, !one.isHome);
+        rig.turn(`lean${i}`, place % 2 ? lean.at : -lean.at);
+        rig.stretch(`neck${i}`, Math.max(0, head.at / rise));
+        rig.slide(`head${i}`, head.at);
+      });
+    };
+  },
+};
