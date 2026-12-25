@@ -80,15 +80,16 @@ export class Film {
     const over = (this.over = new AbortController()),
       { signal } = over,
       { bay } = this,
-      picture = bay.querySelector<HTMLImageElement>(".bay-still")!;
+      picture = bay.querySelector<HTMLImageElement>(".bay-sharp")!;
     // The page's first scripts may have begun with the shaders already.
-    let lit = window.bayKindled;
+    let lit = window.bayKindled,
+      canvas: HTMLCanvasElement | undefined;
     window.bayKindled = undefined;
     signal.addEventListener("abort", () => {
       this.scene?.dispose();
       this.scene = null;
       lit?.snuff();
-      (lit?.gl.canvas as HTMLCanvasElement | undefined)?.remove();
+      canvas?.remove();
     });
     let here = false,
       built = false;
@@ -97,7 +98,7 @@ export class Film {
       if (here) window.bayPage?.(built);
     };
     try {
-      const parts = load(signal, (share) => {
+      const parts = load(window.bayStill!, signal, (share) => {
         this.set({ share });
         if (share < 1) return;
         here = true;
@@ -105,9 +106,10 @@ export class Film {
       });
       const shown = painted(picture);
       lit ??= kindleHere(window.bayShaders!);
-      if (!lit) throw new TooOld("no WebGL 2");
-      const canvas = lit.gl.canvas as HTMLCanvasElement,
+      const gl = lit.open(),
         seed = new URLSearchParams(location.search).get("seed");
+      if (!gl) throw new TooOld("no WebGL 2");
+      canvas = gl.canvas as HTMLCanvasElement;
       canvas.tabIndex = 0;
       canvas.setAttribute("role", "img");
       canvas.setAttribute(
@@ -115,6 +117,7 @@ export class Film {
         `${bay.getAttribute("aria-label")}. ${HELP}`,
       );
       const scene = await start({
+        gl,
         kindled: lit,
         shaders: window.bayShaders!,
         shown,
@@ -145,7 +148,7 @@ export class Film {
         onDive: () => this.set({ above: false }),
         onReady: (things) => {
           this.set({ things, status: "ready" });
-          if (this.asked) canvas.focus({ preventScroll: true });
+          if (this.asked) canvas?.focus({ preventScroll: true });
         },
         onLost: () => {
           if (signal.aborted) return;

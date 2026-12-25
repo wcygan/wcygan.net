@@ -4,12 +4,20 @@ import { Shape, clamp, gloss, lerp, mulberry, smooth, type V3 } from "./kit";
 import * as THREE from "./math";
 import type { Spray } from "./wakes";
 
+interface Place {
+  x: number;
+  z: number;
+}
 /** Where a gull flies: around a middle that may itself move, at some distance and height. */
 interface Way {
-  middle: () => { x: number; z: number };
+  middle: () => Place;
   around: number;
   high: number;
 }
+/** Gulls that circle above the water, how many of them rest on posts, and how far from what the picture shows they may be before they turn up somewhere else. */
+const CIRCLING = 13,
+  RESTING = 8,
+  LEFT = 620;
 interface Gull {
   way: Way;
   turn: 1 | -1;
@@ -19,6 +27,8 @@ interface Gull {
   /** A post to rest on, for those that have one. */
   post: THREE.Vector3 | null;
   facing: number;
+  /** Where it lives, for those that don't follow a boat. */
+  home: Place | null;
   /** 0 on the post, 1 in the air. */
   up: number;
   until: number;
@@ -99,23 +109,30 @@ export class Gulls {
   private readonly e = new THREE.Euler();
   private readonly s = new THREE.Vector3();
 
-  /** `perches` are the tops of posts to rest on. */
+  private readonly random = mulberry(29);
+
+  /** `posts` are the tops of posts to rest on, and `shore` tells how many metres it is to the shore, less than nothing on land. */
   constructor(
     private readonly copies: Copies,
     mail: { x: number; z: number; fx: number; fz: number },
-    perches: readonly V3[],
+    private readonly posts: () => Iterable<V3>,
+    private readonly shore: (x: number, z: number) => number,
   ) {
-    const random = mulberry(29),
-      still = (x: number, z: number) => () => ({ x, z }),
+    const { random } = this,
       astern = { x: 0, z: 0 };
     const behind = () => {
       astern.x = mail.x - mail.fx * 15;
       astern.z = mail.z - mail.fz * 15;
       return astern;
     };
-    const add = (way: Way, post: THREE.Vector3 | null = null) =>
+    const add = (
+      way: Way,
+      home: Place | null = null,
+      post: THREE.Vector3 | null = null,
+    ) =>
       this.flock.push({
         way,
+        home,
         turn: random() < 0.5 ? 1 : -1,
         speed: 6.5 + random() * 2,
         seed: random() * 60,
@@ -136,28 +153,62 @@ export class Gulls {
       });
     for (let i = 0; i < 4; i++)
       add({ middle: behind, around: 6 + random() * 7, high: 6 + random() * 5 });
-    // Off the marina, the village pier, the beach, and wherever a boat at anchor may have a snack to spare.
-    for (const [x, z, n] of [
-      [446, -424, 4],
-      [84, -462, 3],
-      [206, -520, 3],
-      [198, -350, 3],
-    ])
-      for (let i = 0; i < n; i++)
-        add({
-          middle: still(x + (random() - 0.5) * 40, z + (random() - 0.5) * 24),
-          around: 14 + random() * 20,
-          high: 7 + random() * 10,
-        });
-    for (const [x, y, z] of perches)
+    for (let i = 0; i < CIRCLING + RESTING; i++) {
+      const home = { x: 1e6, z: 1e6 };
       add(
         {
-          middle: still(x + (random() - 0.5) * 16, z + 10),
-          around: 14 + random() * 12,
-          high: 7 + random() * 6,
+          middle: () => home,
+          around: 14 + random() * (i < CIRCLING ? 20 : 12),
+          high: 7 + random() * (i < CIRCLING ? 10 : 6),
         },
-        new THREE.Vector3(x, y + 0.14 * 1.4, z),
+        home,
+        i < CIRCLING ? null : new THREE.Vector3(1e6, 1, 1e6),
       );
+    }
+  }
+
+  /** Gulls that were left behind turn up near `focus`, where `sees` says that nobody looks. */
+  gather(focus: Place, sees: (x: number, z: number) => boolean) {
+    const { random } = this,
+      away = ({ x, z }: Place) => Math.hypot(x - focus.x, z - focus.z);
+    let free: V3[] | null = null;
+    for (const { home, post } of this.flock) {
+      if (!home || away(home) < LEFT || sees(home.x, home.z)) continue;
+      if (post) {
+        free ??= [...this.posts()].filter(
+          ([x, , z]) =>
+            away({ x, z }) < LEFT * 0.7 &&
+            !sees(x, z) &&
+            !this.flock.some((g) => g.post && g.post.x === x && g.post.z === z),
+        );
+        if (!free.length) continue;
+        const [[x, y, z]] = free.splice(Math.floor(random() * free.length), 1);
+        post.set(x, y + 0.14 * 1.4, z);
+        // It circles over the water beside its post.
+        const side = [0, 1, 2, 3].map((i) => {
+          const u = x + Math.sin(i * 1.571) * 14,
+            v = z + Math.cos(i * 1.571) * 14;
+          return { x: u, z: v, far: this.shore(u, v) };
+        });
+        Object.assign(
+          home,
+          side.reduce((a, b) => (b.far > a.far ? b : a)),
+        );
+        continue;
+      }
+      // Off a beach, a pier, or wherever a boat at anchor may have a snack to spare.
+      for (let tries = 0; tries < 12; tries++) {
+        const a = random() * 6.283,
+          far = lerp(40, 460, Math.sqrt(random())),
+          x = focus.x + Math.sin(a) * far,
+          z = focus.z + Math.cos(a) * far,
+          water = this.shore(x, z);
+        if (water < 14 || water > 150 || sees(x, z)) continue;
+        home.x = x;
+        home.z = z;
+        break;
+      }
+    }
   }
 
   /** `pointer` is a place on screen from -1 to 1, or null. Gulls close to it take fright. */

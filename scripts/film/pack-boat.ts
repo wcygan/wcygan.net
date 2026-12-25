@@ -1,5 +1,6 @@
 /**
- * Makes the Baja of the film on the home page from the full model in the workshop: a simple copy in src/home/film/files/bay.bin, and one with everything in baja.bin.
+ * Makes the Baja of the film on the home page from the full model in the workshop: a simple copy in src/home/film/files/lite.bin, and one with everything in baja.bin.
+ * The simple one travels in the file that a visit begins with, so run starts.ts next.
  * That has 424,000 triangles, far more than anyone can see here, so each of its 544 pieces is simplified by itself, as far as its own tolerance allows.
  * Usage: bun scripts/film/pack-boat.ts ../baja-boat-236
  */
@@ -11,10 +12,9 @@ import {
   lite,
   type BoatSource,
   type PartName,
+  type V,
 } from "../../src/home/film/pack/boat";
 import { WriteBook } from "../../src/home/film/pack/book";
-import type { V } from "../../src/home/film/pack/land";
-import { replace } from "./bay";
 
 /**
  * How far a piece of the boat may shift, and how far it is lifted off what it lies on, both in millimetres; the first name that fits counts.
@@ -41,8 +41,15 @@ const CARE: [name: RegExp, shift: number, lift?: number][] = [
 ];
 const careOf = (name: string) =>
   CARE.find(([known]) => known.test(name)) ?? ([/./, 2.6] as const);
-/** For the simple copy: small pieces go, the stripes stay. */
-const FAR = { smallest: 0.5, shift: 14, stripes: 4, lift: 12 };
+/** For the simple copy, which is only seen from afar and in the lake: small pieces go, the stripes stay. `small` is how far whatever sits on the hull may shift. */
+const FAR = {
+  smallest: 1,
+  shift: 26,
+  small: 70,
+  stripes: 9,
+  lift: 18,
+  facing: 0.003,
+};
 /** Pieces smaller than this many metres are left out, because they would never fill two pixels. */
 const TINY = 0.016;
 /** Small print on the stern drive, which is under water. */
@@ -109,7 +116,13 @@ function part(which: PartName): BoatSource["parts"][PartName] {
         /seam|piping|cord|insert/i.test(name))
     )
       continue;
-    const shift = far ? (stripe ? FAR.stripes : FAR.shift) : care,
+    const shift = far
+        ? stripe
+          ? FAR.stripes
+          : /Dash|frame|sill|rail|recess|platform|Canopy/.test(name)
+            ? FAR.small
+            : FAR.shift
+        : care,
       lift = (far && stripe ? FAR.lift : up) / 1000,
       [kept] = MeshoptSimplifier.simplifyWithAttributes(
         index,
@@ -117,11 +130,13 @@ function part(which: PartName): BoatSource["parts"][PartName] {
         3,
         facing,
         3,
-        Array<number>(3).fill(far ? 0.006 : 0.012),
+        Array<number>(3).fill(far ? FAR.facing : 0.012),
         null,
         0,
         shift / 1000,
-        ["ErrorAbsolute", "Prune"],
+        far
+          ? ["ErrorAbsolute", "Prune", "Permissive"]
+          : ["ErrorAbsolute", "Prune"],
       );
     // The way off the surface at each spot. The big outer triangles decide, not the thin rim, or the lift would push the outline sideways.
     const spotOf = (v: number) =>
@@ -213,7 +228,10 @@ const source: BoatSource = {
   screw: around(parts.propeller),
   hub: around(parts.wheel, hub),
 };
-await replace({ lite: written("From afar", (book) => lite(book, source)) });
+await Bun.write(
+  new URL("../../src/home/film/files/lite.bin", import.meta.url),
+  written("From afar", (book) => lite(book, source)),
+);
 await Bun.write(
   new URL("../../src/home/film/files/baja.bin", import.meta.url),
   written("Up close", (book) => boat(book, source)),

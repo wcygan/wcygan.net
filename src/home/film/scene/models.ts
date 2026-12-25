@@ -10,10 +10,10 @@ import * as boats from "./boats";
 import { mailBoat } from "./mailboat";
 import type { Model as Drawn, Seat } from "./hull";
 import type { Model } from "./copies";
+import { dogShape } from "./furniture";
 import { DETAIL, DETAILS, Shape, order, type Mesh, type V3 } from "./kit";
 import { figure } from "./figure";
 import { shadeNooks } from "./nooks";
-import { dogShape } from "./shore";
 import * as sail from "./sail";
 import { fishShape, gullShape } from "./wild";
 

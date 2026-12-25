@@ -7,12 +7,14 @@
  * files, so none may use anything from outside of itself.
  */
 import { film, page, worker } from "virtual:home-film";
+import { LAKE, STILLS } from "virtual:home-film-files";
 import { kindle, link, openCard, tryOut, workshop } from "./draw/kindle";
 import { SHADERS } from "./draw/shaders";
+import TOPS from "./blur.json";
 import { early } from "./load/early";
-import { FIRST } from "./load/index";
-import { STILLS, TOOLS, calm, choose, place } from "./still";
-import SKETCHES from "./stills/sketches.json";
+import { OTHERS } from "./load/index";
+import { BEGINNINGS, OPENINGS, SKY, startOf } from "./openings";
+import { calm, choose, place } from "./still";
 
 declare global {
   interface Window {
@@ -33,7 +35,7 @@ function admit() {
   window.addEventListener("unhandledrejection", ({ reason }) => {
     const words = document.querySelector(".bay-loading span");
     if (words && /import|module/i.test(String(reason)))
-      words.textContent = "The bay didn’t load. Reload to try again.";
+      words.textContent = "The lake didn’t load. Reload to try again.";
   });
 }
 
@@ -80,22 +82,33 @@ function run(
   setTimeout(rest, 15_000, true);
 }
 
+/** Asks for the file that a visit begins with. It is long, so whatever makes use of it goes first. Safari shares the connection between all it has asked for, so there it waits until the still has come. */
+function begin() {
+  const go = () => window.bayEarly?.begin();
+  if (/Apple/.test(navigator.vendor)) void window.bayStill!.picture.then(go);
+  else go();
+}
+
 /** Data that can stand in a script without ending it. */
 const data = (value: unknown) =>
   JSON.stringify(value).replaceAll("<", "\\u003c");
 
 /** Goes before everything else in the page. Whoever only gets the still for now is spared the rest. */
 export const firstScript = () =>
-  `(${admit})();if(!(${moved})()){window.bayStill=(${choose})(${data(STILLS)},${data(SKETCHES)});const waits=(${calm})();if(!waits)window.bayEarly=(${early})(${[worker, ...FIRST].map(data).join()});(${run})(file=>import(file),${data(film)},${data(page)},waits)}`;
+  `(${admit})();if(!(${moved})()){window.bayStill=(${choose})(${data(STILLS)},${BEGINNINGS});const waits=(${calm})();if(!waits)window.bayEarly=(${early})(${data(worker)},${data(LAKE)}+(${startOf})(bayStill.n%${OPENINGS.length},bayStill.tall),${data(OTHERS)});(${run})(file=>import(file),${data(film)},${data(page)},waits);(${begin})()}`;
 
-/** Goes right behind the picture. */
+/** Goes into the box for the stills, before them, so that they are never seen anywhere else. */
 export const stillScript = () =>
-  `if(window.bayStill)(${place})(document.currentScript.previousElementSibling,window.bayStill,{waves:${TOOLS.waves},draw:${TOOLS.draw}})`;
+  `if(window.bayStill)(${place})(document.currentScript.parentElement,window.bayStill,${SKY},${data(TOPS)})`;
+
+/** What visitors without JavaScript see: one of the stills, and nothing that only a script can finish. */
+export const lonelyStyle = () =>
+  `.bay-loading, .bay-blur { display: none } .bay-still { inset: 0; background: url(${STILLS}00-wide.avif) center / cover }`;
 
 /** Goes after everything that is to be seen, because it is long. Each shader has a script of its own, so work on the first ones begins while the others are still arriving. */
 export const shaderScripts = () =>
   [
-    `if(window.bayEarly)window.bayKindled=(${kindle})((${openCard})(document.createElement("canvas")),{openCard:${openCard},link:${link},tryOut:${tryOut},workshop:${workshop}})`,
+    `if(window.bayEarly)window.bayKindled=(${kindle})({openCard:${openCard},link:${link},tryOut:${tryOut},workshop:${workshop}})`,
     "window.bayShaders=[];function shader(recipe){bayShaders.push(recipe);window.bayKindled?.add(recipe)}",
     ...SHADERS.map((recipe) => `shader(${data(recipe)})`),
   ]

@@ -54,6 +54,7 @@
     "preview": "bun --bun run vite preview",
     "preview-static": "bun scripts/preview-static.ts",
     "bench:film": "bun scripts/bench-film.ts",
+    "bench:start": "bun scripts/bench-start.ts",
     "benchmark:3d": "bun scripts/benchmark-3d-demos.ts",
     "render:diagrams": "bun scripts/render-diagrams.mjs",
     "deploy": "bun run build && bun --bun run wrangler deploy",

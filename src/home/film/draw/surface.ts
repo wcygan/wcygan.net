@@ -3,8 +3,9 @@
  * and what boats stir up. It draws small pictures of all that, at half size, from which the shader of the lake learns how its waves lean and how much foam
  * there is. So wakes mirror the evening just as the rest of the lake does.
  */
-import { KIND } from "./codes";
-import { AIR, GUST, HEAD, SHADE, SHADOW } from "./light";
+import { BLOCK } from "../pack/lake";
+import { KIND, TILES } from "./codes";
+import { AIR, CLIP, GUST, HEAD, SHADE, SHADOW, WORLD } from "./light";
 import { WIND } from "./sun";
 
 export const RUFFLED = 3;
@@ -13,30 +14,30 @@ export const vertex = /* glsl */ `${HEAD}
   // Wakes: the middle of the wake and the side this corner is on; the way across and the time of birth; strength, half width, spread, and seconds of life with the whiteness as a fraction.
   // Foam: the place; metres across the hull, metres back from where it starts and half the hull's width; the length of the run, metres outward for each metre back, and strength.
   layout(location = 0) in vec3 aA; layout(location = 1) in vec3 aB; layout(location = 2) in vec4 aC;
-  uniform int uKind; uniform vec4 uClip[4], uSunward[3], uFarBox; uniform float uEdge, uTime; out vec3 vMore; out vec4 vA, vB;
+  ${CLIP} ${WORLD} uniform int uKind; uniform vec4 uSunward[3]; uniform float uEdge, uTime; out vec3 vMore; out vec4 vA, vB;
   void main() {
     vec4 at = vec4(aA.x, 0.0, aA.z, 1.0); vA = vec4(aB, aC.x); vB = vec4(aC.yz, 0.0, 0.0); vMore = vec3(0.0);
     if (uKind == ${KIND.breeze}) {
-      at.xz = uFarBox.xy + vec2(gl_VertexID & 1, gl_VertexID >> 1) * uFarBox.zw; vMore = at.xyz; vec4 s = at + vec4(0.0, uEdge, 0.0, 0.0); vA.xyz = vec3(dot(uSunward[0], s), dot(uSunward[1], s), dot(uSunward[2], s)); // the place, and where it is in the picture of shadows
+      at.xz = WORLD.xy + vec2(gl_VertexID & 1, gl_VertexID >> 1) * WORLD.zw; vMore = at.xyz; vec4 s = at + vec4(0.0, uEdge, 0.0, 0.0); vA.xyz = vec3(dot(uSunward[0], s), dot(uSunward[1], s), dot(uSunward[2], s)); // the place, and where it is in the picture of shadows
     } else if (uKind == ${KIND.wake}) {
       float age = max(uTime - aB.z, 0.0), wide = aC.y + aC.z * age; at.xz += aB.xy * aA.y * wide;
       // The last number of vMore is a place along the way the boat went, so the foam stays where it was made.
       vA = vec4(aA.y * wide, wide, age / floor(aC.w), aC.x); vB = vec4(aC.y, fract(aC.w) * 1.02, age, 0.0); vMore = vec3(aB.xy, aB.z * 9.0);
     }
-    gl_Position = vec4(dot(uClip[0], at), dot(uClip[1], at), dot(uClip[2], at), dot(uClip[3], at));
+    gl_Position = clip(at.xyz - uEye);
   }`;
 
 export const fragment = /* glsl */ `${HEAD}
-  ${AIR} ${SHADE} ${SHADOW} ${GUST}
+  ${AIR} ${SHADE} ${SHADOW} ${GUST} ${WORLD}
   const vec2 WIND = vec2(${WIND.map((n) => n.toFixed(5)).join(", ")}), ACROSS = vec2(-WIND.y, WIND.x);
-  uniform sampler2D uNear, uFar; uniform vec4 uNearBox, uFarBox; uniform int uKind; in vec3 vMore; in vec4 vA, vB; layout(location = 0) out vec4 trail; layout(location = 1) out vec4 breeze;
+  uniform sampler2D uNear, uFar; uniform int uKind; in vec3 vMore; in vec4 vA, vB; layout(location = 0) out vec4 trail; layout(location = 1) out vec4 breeze;
   /** Distance to the shore as it is stored: fine up to 16 metres, coarse beyond. */
   float metres(float v) { v = v * 255.0 - 128.0; return abs(v) < 64.0 ? v * .25 : sign(v) * (abs(v) * 2.0 - 112.0); }
   void blown() {
-    float t = uTime; vec2 p = vMore.xz, q = vec2(dot(p, WIND), dot(p, ACROSS)), nuv = (p - uNearBox.xy) / uNearBox.zw, fuv = (p - uFarBox.xy) / uFarBox.zw;
+    float t = uTime; vec2 p = vMore.xz, q = vec2(dot(p, WIND), dot(p, ACROSS)), d = abs(p - uNearBox.xy);
     // The breeze comes in patches, drawn out along the way it blows. Between them the lake is nearly smooth. Close to the shore the trees keep it away.
     float blow = min(gustAt(p).z, 1.2), wind = smoothstep(.44, .72, texture(uNoise, q * vec2(.0009, .0021) - vec2(t * .0008, 0.0)).r * .72 + texture(uNoise, q * vec2(.0052, .0113) - vec2(t * .004, 0.0)).r * .28);
-    float inside = 1.0 - smoothstep(.485, .499, max(abs(nuv.x - .5), abs(nuv.y - .5))), wide = metres(texture(uFar, fuv).r), near = metres(texture(uNear, nuv).r), shore = mix(wide, near, inside), off = max(shore, 0.0);
+    float inside = smoothstep(1.0, .96, max(d.x, d.y) / uNearBox.z) * uNearBox.w, wide = metres(texture(uFar, (p - WORLD.xy) / WORLD.zw).r), near = metres(texture(uNear, p / ${(TILES * BLOCK).toFixed(1)}).r), shore = mix(wide, near, inside), off = max(shore, 0.0);
     float ruffled = mix(.05, .85, wind) * mix(.20, 1.0, smoothstep(0.0, 420.0, shore)) + 1.5 * blow, shallow = .62 * exp(-off * .06) + .38 * exp(-off * .012);
     // Small waves lapping at the shore, and the odd whitecap in a gust.
     float grain = texture(uNoise, p * .19 + t * .015).r, reach = near - .5 - .45 * sin(t * .8 + grain * 7.0), lap = (1.0 - smoothstep(.0, 1.1, abs(reach))) * smoothstep(.46, .74, grain) * inside;

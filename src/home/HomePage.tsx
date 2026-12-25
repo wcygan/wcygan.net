@@ -5,43 +5,45 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type FocusEvent,
   type PointerEvent,
   type RefObject,
 } from "react";
 import { SITE_URL } from "~/lib/sitemap/generators";
 import { BayView } from "./film/BayView";
+import toolStyles from "./film/bay-tools.css?inline";
 import filmStyles from "./film/bay-view.css?inline";
-import { firstScript, shaderScripts } from "./film/first";
+import { firstScript, lonelyStyle, shaderScripts } from "./film/first";
+import menuStyles from "./home-menu.css?inline";
 import homeStyles from "./home.css?inline";
 import type { Icons } from "./icons/live";
 import { HOME_LINKS } from "./links";
 
 /**
  * Where the links are. `sky`: in a row above the horizon, while the camera
- * hangs high over the bay. `folding`: on their way into the menu button, as the
+ * hangs high over the lake. `folding`: on their way into the menu button, as the
  * camera dives. `menu`: behind that button.
  */
 type Place = "sky" | "folding" | "menu";
 
-/** Milliseconds until the row has folded away. home.css has the movement. */
+/** Milliseconds until the row has folded away. home-menu.css has the movement. */
 const FOLDING = 700;
 /** Milliseconds that a menu opened by hovering stays once the pointer left. */
 const LEAVING = 280;
 
-/** Part of the page's HTML, so nothing has to arrive before the first picture. */
-const styles = filmStyles + homeStyles;
-/** The stills of the icons. They come after the picture of the bay, because a new connection brings only about 14 kB at once, and that should be enough to see it. */
-const iconStyles = HOME_LINKS.map(
-  ({ icon, still }) =>
-    `[data-icon=${icon}]::before{background-image:url(${still});animation:bay-appear .3s}`,
-).join("");
+/** Parts of the page's HTML, so nothing has to arrive before the first picture. What that one doesn't need comes behind it. */
+const styles = filmStyles + homeStyles,
+  laterStyles = toolStyles + menuStyles;
 /** Only the build writes these. When React arrives, they have already run. */
 const first = createIsomorphicFn()
     .server(firstScript)
     .client(() => ""),
   shaders = createIsomorphicFn()
     .server(shaderScripts)
+    .client(() => ""),
+  lonely = createIsomorphicFn()
+    .server(lonelyStyle)
     .client(() => "");
 
 /** Hovering is for mice. Fingers send the same events just before a click. */
@@ -49,7 +51,7 @@ const byMouse = (act: () => void) => (event: PointerEvent) => {
   if (event.pointerType === "mouse") act();
 };
 
-/** An evening on Williams Bay, and on top of it the way to everything else. */
+/** An evening on Geneva Lake, and on top of it the way to everything else. */
 export function HomePage() {
   const [place, setPlace] = useState<Place>("sky");
   const [open, setOpen] = useState(false);
@@ -140,7 +142,7 @@ export function HomePage() {
       )}
       <style dangerouslySetInnerHTML={{ __html: styles }} />
       <noscript>
-        <style>{".bay-loading { display: none }"}</style>
+        <style>{lonely()}</style>
       </noscript>
       <div
         className="home"
@@ -196,7 +198,7 @@ export function HomePage() {
             <div ref={stage} className="home-live" aria-hidden="true" />
             <ul>
               {HOME_LINKS.map(({ icon, label, href, rel }, n) => (
-                <li key={icon} style={{ animationDelay: `${32 * n}ms` }}>
+                <li key={icon} style={{ "--n": n } as CSSProperties}>
                   <a href={href} rel={rel} target={rel && "_blank"}>
                     <span className="home-icon" data-icon={icon} />
                     {label}
@@ -237,7 +239,7 @@ export function HomePage() {
             <MapCredit />
           </p>
         </main>
-        <style dangerouslySetInnerHTML={{ __html: iconStyles }} />
+        <style dangerouslySetInnerHTML={{ __html: laterStyles }} />
       </div>
       {written && (
         <div

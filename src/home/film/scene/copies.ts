@@ -48,9 +48,20 @@ interface Kind {
   use: number[];
   on: number;
   picture?: WebGLTexture;
+  /** Those that come one by one, and may move. */
   copies: number[];
+  /** So many more than these may come later, and show at once. */
+  spare: number;
   /** For each picture, one for each model. They are made when they are first needed. */
   batches: (Batch | null)[];
+}
+/** Copies that stand still, all inside one ball, and come and go together. */
+export interface Group {
+  /** x, y, z and radius. */ ball: readonly [number, number, number, number];
+  lists: Map<string, number[]>;
+  /** In which of the pictures some of them may show, and in which all of them do: sums of numbers from ON. */
+  seen: number;
+  whole: number;
 }
 
 /** From half this many pixels on, a copy is drawn with each amount of detail. */
@@ -73,7 +84,7 @@ const SPAN = PLACED / 4,
   WINGS = 12,
   COLOR = 24;
 /** Where something waits that is not in the scene now. */
-export const AWAY = -99;
+const AWAY = -99;
 
 export class Copies {
   private readonly kinds = new Map<string, Kind>();
@@ -89,15 +100,22 @@ export class Copies {
   private now = 1;
   /** The largest models go to the graphics card when they are first needed, only one in each picture, so none is late because of them. */
   private busy = false;
+  /** Numbers that nobody uses any more. */
+  private readonly free: number[] = [];
+  private readonly groups = new Set<Group>();
 
   constructor(private readonly painter: Painter) {}
 
-  /** `on` tells where all copies of it show. Without any model they show nowhere until `fill`. */
+  /**
+   * `on` tells where all copies of it show. Without any model they show nowhere until `fill`. `spare` is how many more may show at once than those that are there
+   * when it is first drawn.
+   */
   shape(
     name: string,
     models: Models,
     on: number = ON.all,
     picture?: WebGLTexture,
+    spare = 0,
   ) {
     const kind: Kind = {
       models: Array.from({ length: DETAILS }, (_, i) => models[i] ?? null),
@@ -105,6 +123,7 @@ export class Copies {
       on,
       picture,
       copies: [],
+      spare,
       batches: Array.from({ length: 3 * DETAILS }, () => null),
     };
     choose(kind);
@@ -132,9 +151,44 @@ export class Copies {
 
   /** One more copy. `matrix` places it and may be left out for something that is not there yet. `color` is for its tinted parts. */
   add(name: string, matrix?: Matrix4, color = 0xffffff) {
+    const i = this.make(name, matrix, color);
+    this.kinds.get(name)!.copies.push(i);
+    return i;
+  }
+  /** Takes copies away for good. Their numbers go to others that come later. */
+  remove(gone: readonly number[]) {
+    if (!gone.length) return;
+    const all = new Set(gone);
+    for (const k of this.kinds.values())
+      if (k.copies.some((i) => all.has(i)))
+        k.copies = k.copies.filter((i) => !all.has(i));
+    this.free.push(...gone);
+  }
+  /** Copies that will never move, all of them inside one ball. */
+  gather(
+    ball: Group["ball"],
+    all: Iterable<readonly [name: string, matrix: Matrix4, color: number]>,
+  ): Group {
+    const lists: Group["lists"] = new Map();
+    for (const [name, matrix, color] of all) {
+      const i = this.make(name, matrix, color),
+        list = lists.get(name);
+      if (list) list.push(i);
+      else lists.set(name, [i]);
+    }
+    const group = { ball, lists, seen: 0, whole: 0 };
+    this.groups.add(group);
+    return group;
+  }
+  scatter(group: Group) {
+    this.groups.delete(group);
+    for (const list of group.lists.values()) this.free.push(...list);
+  }
+
+  private make(name: string, matrix: Matrix4 | undefined, color: number) {
     const kind = this.kinds.get(name);
     if (!kind) throw new Error(`No shape called ${name}`);
-    const i = this.size.length,
+    const i = this.free.pop() ?? this.size.length,
       o = SPAN * i;
     if (o + SPAN > this.data.length) {
       const more = new Uint32Array(this.data.length * 2);
@@ -142,12 +196,10 @@ export class Copies {
       this.words = more;
       this.data = new Float32Array(more.buffer);
     }
-    kind.copies.push(i);
-    const reach = kind.models.find(Boolean)?.body.reach ?? 0;
-    this.size.push(reach);
-    this.reach.push(reach);
-    this.detail.push(0);
-    this.moved.push(1);
+    this.size[i] = this.reach[i] = kind.models.find(Boolean)?.body.reach ?? 0;
+    this.detail[i] = 0;
+    this.moved[i] = this.now;
+    this.data.fill(0, o, o + SPAN);
     this.data[o + 7] = AWAY;
     if (matrix) this.move(i, matrix, true);
     this.words[o + COLOR] = ink(color);
@@ -188,14 +240,15 @@ export class Copies {
   private open(kind: Kind, nth: number, detail: number): Batch | null {
     const { painter } = this,
       { body, glass } = kind.models[detail]!,
-      { picture, copies } = kind,
+      { picture, copies, spare } = kind,
       on = 1 << nth,
+      all = copies.length + spare,
       near = detail === DETAIL.near;
     if (near) {
       if (this.busy) return null;
       this.busy = true;
     }
-    const room = near ? Math.min(NEAREST, copies.length) : copies.length,
+    const room = near ? Math.min(NEAREST, all) : all,
       // Safari and Chrome on a Mac prepare a shader again for a buffer that ends after a single copy.
       places = painter.live((room + 1) * PLACED),
       solids = [painter.add(body, on, { places, picture })];
@@ -215,9 +268,16 @@ export class Copies {
 
   /** Sends the copies that show in each of the pictures about to be drawn. */
   send(shots: readonly Shot[]) {
-    const { data, words, reach, detail, moved, now } = this;
     this.busy = false;
-    for (const k of this.kinds.values()) {
+    for (const g of this.groups) {
+      g.seen = g.whole = 0;
+      for (const { on, view } of shots)
+        if (view.sees(...g.ball)) {
+          g.seen |= on;
+          if (view.within(...g.ball)) g.whole |= on;
+        }
+    }
+    for (const [name, k] of this.kinds) {
       const { use, batches } = k;
       if (use[0] < 0) continue;
       for (const { on } of shots)
@@ -225,55 +285,14 @@ export class Copies {
           const b = batches[(on >> 1) * DETAILS + d];
           if (b) b.many = 0;
         }
-      if (k.on)
-        for (const i of k.copies) {
-          const o = SPAN * i,
-            x = data[o + 3],
-            y = data[o + 7],
-            z = data[o + 11],
-            r = reach[i];
-          if (y < -90) continue;
-          for (const { on, view, scale, flat, most } of shots) {
-            if (!(k.on & on) || !view.sees(x, y, z, r)) continue;
-            const { eye } = view,
-              size =
-                (r * scale) /
-                (flat
-                  ? 1
-                  : Math.sqrt(
-                      (x - eye[0]) ** 2 + (y - eye[1]) ** 2 + (z - eye[2]) ** 2,
-                    ) || 1);
-            if (size < LEAST) continue;
-            const nth = on >> 1;
-            let d = most;
-            while (
-              d > 0 &&
-              size * (d === DETAIL.near ? Math.min(1, REACH / r) : 1) <
-                FROM[d] * (nth === 0 && detail[i] >= d ? KEEP : 1)
-            )
-              d--;
-            // The model for that, or the next one that is ready and has room.
-            for (d = use[d]; ; d = use[d - 1]) {
-              const b = batches[nth * DETAILS + d] ?? this.open(k, nth, d);
-              if (nth === 0) detail[i] = d;
-              if (!b || b.many === b.room) {
-                if (d && use[d - 1] < d) continue;
-                break;
-              }
-              const n = b.many++;
-              if (b.has[n] !== i || moved[i] > b.since[n]) {
-                const to = b.live.words;
-                for (let j = 0, at = SPAN * n; j < SPAN; j++)
-                  to[at + j] = words[o + j];
-                b.has[n] = i;
-                b.since[n] = now;
-                b.from = Math.min(b.from, n);
-                b.to = n + 1;
-              }
-              break;
-            }
-          }
+      if (k.on) {
+        for (const i of k.copies) this.put(k, i, shots, k.on, 0);
+        for (const { lists, seen, whole } of this.groups) {
+          const list = seen & k.on ? lists.get(name) : undefined;
+          if (list)
+            for (const i of list) this.put(k, i, shots, seen & k.on, whole);
         }
+      }
       for (const { on } of shots)
         for (let d = 0; d < DETAILS; d++) {
           const b = batches[(on >> 1) * DETAILS + d];
@@ -285,6 +304,64 @@ export class Copies {
         }
     }
     this.now++;
+  }
+
+  /** Has a copy drawn in every picture that shows it. It can only be in those of `may`, and is sure to be in those of `sure`. */
+  private put(
+    k: Kind,
+    i: number,
+    shots: readonly Shot[],
+    may: number,
+    sure: number,
+  ) {
+    const { data, words, detail, now } = this,
+      { use, batches } = k,
+      o = SPAN * i,
+      x = data[o + 3],
+      y = data[o + 7],
+      z = data[o + 11],
+      r = this.reach[i];
+    if (y < -90) return;
+    for (const { on, view, scale, flat, most } of shots) {
+      if (!(may & on) || !(sure & on || view.sees(x, y, z, r))) continue;
+      const { eye } = view,
+        size =
+          (r * scale) /
+          (flat
+            ? 1
+            : Math.sqrt(
+                (x - eye[0]) ** 2 + (y - eye[1]) ** 2 + (z - eye[2]) ** 2,
+              ) || 1);
+      if (size < LEAST) continue;
+      const nth = on >> 1;
+      let d = most;
+      while (
+        d > 0 &&
+        size * (d === DETAIL.near ? Math.min(1, REACH / r) : 1) <
+          FROM[d] * (nth === 0 && detail[i] >= d ? KEEP : 1)
+      )
+        d--;
+      // The model for that, or the next one that is ready and has room.
+      for (d = use[d]; ; d = use[d - 1]) {
+        const b = batches[nth * DETAILS + d] ?? this.open(k, nth, d);
+        if (nth === 0) detail[i] = d;
+        if (!b || b.many === b.room) {
+          if (d && use[d - 1] < d) continue;
+          break;
+        }
+        const n = b.many++;
+        if (b.has[n] !== i || this.moved[i] > b.since[n]) {
+          const to = b.live.words;
+          for (let j = 0, at = SPAN * n; j < SPAN; j++)
+            to[at + j] = words[o + j];
+          b.has[n] = i;
+          b.since[n] = now;
+          b.from = Math.min(b.from, n);
+          b.to = n + 1;
+        }
+        break;
+      }
+    }
   }
 }
 

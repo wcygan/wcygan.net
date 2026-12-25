@@ -2,7 +2,9 @@
  * Puts everything on the graphics card and draws it, with a few shaders and without a scene graph: first the shadows around the boat, then what the
  * lake mirrors, then the wind and the wakes on it, then the picture, and last its finish.
  */
-import type { Mesh } from "../scene/kit";
+import { ACROSS, BLOCK, DOWN, NORTH, WEST, cornerOf } from "../pack/lake";
+import type { Woods } from "../scene/grove";
+import { clamp, type Mesh } from "../scene/kit";
 import {
   AS,
   CELL,
@@ -12,6 +14,7 @@ import {
   ON,
   SIDES,
   STRIP,
+  TILES,
   VIEW,
   type ShaderName,
 } from "./codes";
@@ -51,9 +54,22 @@ export interface Solid {
   box?: readonly number[];
   /** Only its outside is drawn. */
   oneSided?: boolean;
-  /** See Mesh. */
-  pieces?: Float32Array;
+  /** The block that all of it stands in. */
+  block?: number;
+  /** For something with a part in every block: its first triangle corner in each, and the end of the last one. */
+  starts?: Uint32Array;
+  /** Where the corners end that show in the shadows, and those that show in the lake's mirror, if not all of them do. */
+  ends?: readonly [shadow: number, mirror: number];
+  /** What goes along when it is taken away. */
+  own?: WebGLBuffer[];
 }
+
+/** How many blocks there are, and a ball around everything in one: the height of its middle, and its radius. */
+const BLOCKS = ACROSS * DOWN,
+  MIDDLE = 30,
+  RADIUS = 295,
+  /** Dots from side to side of a block in the maps of the shore and its shade. */
+  DOTS = 192;
 
 export interface Moment {
   time: number;
@@ -79,6 +95,8 @@ export interface Moment {
   shadows: boolean;
   /** Whether to find the soft glow around bright things again. It changes too slowly to do that every time. */
   glow: boolean;
+  /** Metres to where trees stop being drawn. */
+  reach: number;
   /** Where the glow of the sun is on the screen, how strong it is, and how many times as bright as in the open everything is shown. */
   glare: readonly number[];
   /** x, z, radius and strength of the pointer's gusts, and their directions. */
@@ -150,19 +168,19 @@ export class Shader {
 /** The settings of each shader. */
 const SETTINGS: Record<ShaderName, string> = {
   solid:
-    "uClip uEye uTime uPass uNoise uSunward uEdge uTexel uShaded uShade uShadow uBox uPicture uSky",
-  leaf: "uClip uEye uTime uPass uNoise uGust uGustWay uAs uFrom uLeaves uPicture",
-  lake: "uClip uEye uTime uPass uNoise uScreen uFarBox uMirrored uFollow uMirrorOn uMirror uWaves uSky uTrail uBreeze uStirred uAhead uSide uUp uTurn uClouds",
+    "uClip uEye uTime uPass uNoise uSunward uEdge uTexel uShaded uShade uNearBox uShadow uBox uPicture uSky",
+  leaf: "uClip uEye uTime uPass uNoise uGust uGustWay uAs uFrom uShow uLeaves uPicture",
+  lake: "uClip uEye uTime uPass uNoise uScreen uMirrored uFollow uMirrorOn uMirror uWaves uSky uTrail uBreeze uStirred uAhead uSide uUp uTurn uClouds",
   surface:
-    "uClip uTime uKind uNoise uSunward uEdge uTexel uShaded uShade uShadow uGust uGustWay uFarBox uNearBox uNear uFar",
+    "uClip uEye uTime uKind uNoise uSunward uEdge uTexel uShaded uShade uNearBox uShadow uGust uGustWay uNear uFar",
   finish: "uTime uDot uGrade uGlare uGlowing uSeen uGlow",
-  shadow: "uClip",
-  glass: "uClip uEye uNoise uShade uSky",
-  spray: "uClip uEye uTime uScreen uNoise uShade",
+  shadow: "uClip uEye",
+  glass: "uClip uEye uNoise uShade uNearBox uSky",
+  spray: "uClip uEye uTime uScreen uNoise uShade uNearBox",
   glow: "uDot uStep uSeen",
 };
 
-/** Colors, one byte each for red, green, blue and opacity, or for only the first one or two of them. The lowest row comes first, because graphics cards count rows from the bottom. */
+/** Colors, one byte each for red, green, blue and opacity, or for only the first one or two of them. */
 export interface Pixels {
   width: number;
   height: number;
@@ -245,11 +263,28 @@ export class Painter {
   private readonly rows = new Float32Array(12);
   /** How the camera below the lake saw the world when it took its last picture. */
   private readonly below = new Float32Array(16);
+  private clouds: WebGLTexture | null = null;
   private forest: WebGLTexture | null = null;
   private clothes: WebGLTexture | null = null;
-  private near: readonly number[] = [0, 0, 1, 1];
-  private far: readonly number[] = [0, 0, 1, 1];
   private turn = 0;
+  /** Blocks that may be in the picture that is being drawn: each as a 1, and then the numbers of the first `many` as a list. */
+  private readonly inView = new Uint8Array(BLOCKS);
+  private readonly seen = new Uint16Array(BLOCKS);
+  private many = 0;
+  private readonly squares = new Uint8Array(ACROSS / 4);
+  /** Blocks that are there up close, so nothing solid of them shows as from far away: each as a 1. */
+  readonly close = new Uint8Array(BLOCKS);
+  /** How much shows of the trees that stand in each block as seen from far away, from 0 to 1. */
+  readonly groves = new Float32Array(BLOCKS).fill(1);
+  /** Those trees, and for some blocks where theirs begin. */
+  private woods: {
+    places: WebGLBuffer;
+    starts: Uint32Array;
+    vaos: Map<number, WebGLVertexArrayObject>;
+  } | null = null;
+  private readonly maps: { uShade: WebGLTexture; uNear: WebGLTexture };
+  /** The part of these maps that counts now: x and z of its middle, half its width, and how much it counts. */
+  private around: readonly number[] = [0, 0, 1, 0];
 
   /** What is still to be sent. Browsers stop the page when a lot goes to a graphics card that is busy with shaders, so all of it waits until `send`. */
   private later: (() => void)[] | null = [];
@@ -271,6 +306,12 @@ export class Painter {
     // Until the real ones arrive, every unit holds a single black dot.
     for (const unit of Object.values(UNIT))
       if (unit !== UNIT.uShadow) this.bind(unit, this.texture(gl.RGBA8, 1, 1));
+
+    const map = () =>
+      this.texture(gl.R8, TILES * DOTS, TILES * DOTS, null, { repeat: 3 });
+    this.maps = { uShade: map(), uNear: map() };
+    this.bind(UNIT.uShade, this.maps.uShade);
+    this.bind(UNIT.uNear, this.maps.uNear);
 
     const shadow = gl.createTexture();
     this.bind(UNIT.uShadow, shadow);
@@ -345,9 +386,7 @@ export class Painter {
   private settle(s: Shader) {
     const { gl } = this;
     s.use();
-    if (s.has("uNearBox"))
-      gl.uniform4fv(s.at("uNearBox"), this.near as number[]);
-    if (s.has("uFarBox")) gl.uniform4fv(s.at("uFarBox"), this.far as number[]);
+    if (s.has("uShow")) gl.uniform1f(s.at("uShow"), 1);
     if (s.has("uTurn")) gl.uniform1f(s.at("uTurn"), this.turn);
   }
   /** Sends what was kept, and from then on everything at once. */
@@ -437,17 +476,22 @@ export class Painter {
     index: Uint16Array | Uint32Array;
   }) {
     let k = this.known.get(corners);
-    if (!k)
-      this.known.set(
-        corners,
-        (k = {
-          corners: this.buffer(corners),
-          index: this.buffer(index, this.gl.ELEMENT_ARRAY_BUFFER),
-          count: index.length,
-          type: index.BYTES_PER_ELEMENT === 2 ? BY2 : BY4,
-        }),
-      );
+    if (!k) this.known.set(corners, (k = this.shape({ corners, index })));
     return k;
+  }
+  private shape({
+    corners,
+    index,
+  }: {
+    corners: ArrayBuffer;
+    index: Uint16Array | Uint32Array;
+  }) {
+    return {
+      corners: this.buffer(corners),
+      index: this.buffer(index, this.gl.ELEMENT_ARRAY_BUFFER),
+      count: index.length,
+      type: index.BYTES_PER_ELEMENT === 2 ? BY2 : BY4,
+    };
   }
 
   /** Sends shapes to the graphics card ahead of time. */
@@ -459,6 +503,7 @@ export class Painter {
 
   /**
    * Something solid that shows in some places (ON). `places` holds PLACED bytes for each copy, of which `first` is the first one of this thing; without them it just stands where it is.
+   * With `once`, nothing else has its shape, and it can be taken away again.
    */
   add(
     mesh: Mesh,
@@ -467,19 +512,24 @@ export class Painter {
       places,
       first = 0,
       glass,
+      once,
       copies = places ? 0 : 1,
       ...more
     }: {
       places?: Live;
       first?: number;
       glass?: boolean;
-      copies?: number;
-      picture?: WebGLTexture;
-      box?: readonly number[];
-      oneSided?: boolean;
-    } = {},
+      once?: boolean;
+    } & Partial<
+      Pick<
+        Solid,
+        "copies" | "picture" | "box" | "oneSided" | "block" | "starts" | "ends"
+      >
+    > = {},
   ): Solid {
-    const { corners, index, count, type } = this.loaded(mesh),
+    const { corners, index, count, type } = once
+        ? this.shape(mesh)
+        : this.loaded(mesh),
       s: Solid = {
         vao: this.solidCorners(
           index,
@@ -491,11 +541,19 @@ export class Painter {
         type,
         copies,
         on,
-        pieces: mesh.pieces,
+        own: once ? [corners, index] : undefined,
         ...more,
       };
     (glass ? this.glass : this.solids).push(s);
     return s;
+  }
+  /** Takes away something that was added with `once`, together with its picture. */
+  remove(s: Solid) {
+    const { gl, solids } = this;
+    solids.splice(solids.indexOf(s), 1);
+    gl.deleteVertexArray(s.vao);
+    for (const b of s.own ?? []) gl.deleteBuffer(b);
+    if (s.picture) gl.deleteTexture(s.picture);
   }
 
   /** Something solid that changes its shape all the time, with corners as in a Mesh. */
@@ -516,18 +574,17 @@ export class Painter {
     return s;
   }
 
+  /** The upright rectangle on which the picture of a tree is drawn. */
+  private readonly card = (() => {
+    const at = new Float32Array(24);
+    [-1, 0, 1, 0, 1, 1, -1, 1].forEach((v, i) => {
+      at[6 * (i >> 1) + (i & 1)] = v;
+    });
+    return { corners: at.buffer, index: new Uint16Array([0, 1, 2, 0, 2, 3]) };
+  })();
   /** Trees of one kind, drawn whole, or without a crown any trees on cards. */
   addTrees(places: Live, first: number, crown?: Crown): Solid {
-    const card = new Float32Array(24);
-    [-1, 0, 1, 0, 1, 1, -1, 1].forEach((v, i) => {
-      card[6 * (i >> 1) + (i & 1)] = v;
-    });
-    const { corners, index, count, type } = this.loaded(
-        crown ?? {
-          corners: card.buffer,
-          index: new Uint16Array([0, 1, 2, 0, 2, 3]),
-        },
-      ),
+    const { corners, index, count, type } = this.loaded(crown ?? this.card),
       s = {
         vao: this.treeCorners(index, corners, places.buffer, first),
         count,
@@ -538,6 +595,16 @@ export class Painter {
       };
     this.trees.push(s);
     return s;
+  }
+
+  /** All trees as they are seen from far away. Nobody sorts them. Those that were there before go. */
+  setWoods({ all, starts }: Woods) {
+    const { gl, woods } = this;
+    if (woods) {
+      gl.deleteBuffer(woods.places);
+      for (const vao of woods.vaos.values()) gl.deleteVertexArray(vao);
+    }
+    this.woods = { places: this.buffer(all), starts, vaos: new Map() };
   }
 
   /** Something on the lake, with AFLOAT_BYTES for each corner, or spray if it has no `kind`, with DROP_BYTES for each drop. */
@@ -645,39 +712,57 @@ export class Painter {
       }),
     );
   }
-  /** The heights below which the shore hides the sun. */
-  setShade({ width, height, data }: Pixels) {
-    this.bind(UNIT.uShade, this.texture(this.gl.R8, width, height, data));
+  /**
+   * One block in the maps of the shore around the boat: the heights below which it hides the sun, or coded distances to it. A place always lies at the same spot in them,
+   * so a block takes the place of the one TILES farther on.
+   */
+  map(which: "uShade" | "uNear", n: number, data: Uint8Array) {
+    const [x, z] = cornerOf(n),
+      slot = (at: number) => {
+        const k = Math.round(at / BLOCK) % TILES;
+        return DOTS * (k < 0 ? k + TILES : k);
+      };
+    this.soon(() => {
+      const { gl } = this;
+      this.bind(UNIT[which], this.maps[which]);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        slot(x),
+        slot(z),
+        DOTS,
+        DOTS,
+        gl.RED,
+        gl.UNSIGNED_BYTE,
+        data,
+      );
+    });
+  }
+  /** Which part of these maps counts: up to so many metres from a place, and how much, from 0 to 1. */
+  look(x: number, z: number, half: number, strength: number) {
+    this.around = [x, z, half, strength];
   }
   /** `turn` slides the clouds around the horizon, in radians. Their light is painted on, so it only suits a turn of about 1 or less. */
   setClouds({ width, height, data }: Pixels, turn: number) {
-    this.bind(
-      UNIT.uClouds,
-      this.texture(this.gl.RGBA8, width, height, data, {
-        mips: true,
-        slant: 8,
-        repeat: 1,
-      }),
-    );
+    const before = this.clouds;
+    this.clouds = this.texture(this.gl.RGBA8, width, height, data, {
+      mips: true,
+      slant: 8,
+      repeat: 1,
+    });
+    this.bind(UNIT.uClouds, this.clouds);
+    if (before) this.gl.deleteTexture(before);
     this.turn = turn;
     this.stale = true;
     if (this.shaders.lake) this.settle(this.shaders.lake);
   }
-  /** Distances to the shore, around the bay and farther out. */
-  setShore(near: Shoreline, far: Shoreline) {
-    const { gl } = this;
-    this.near = near.area;
-    this.far = far.area;
-    for (const [unit, { columns, data }] of [
-      [UNIT.uNear, near],
-      [UNIT.uFar, far],
-    ] as const)
-      this.bind(
-        unit,
-        this.texture(gl.R8, columns, data.length / columns, data),
-      );
-    for (const s of [this.shaders.lake, this.shaders.surface])
-      if (s) this.settle(s);
+  /** Coded distances to the shore on a grid that covers the whole lake. */
+  setShore(columns: number, data: Uint8Array) {
+    this.bind(
+      UNIT.uFar,
+      this.texture(this.gl.R8, columns, data.length / columns, data),
+    );
   }
   /** What is painted on all cloth. */
   setCloth(picture: Pixels) {
@@ -849,32 +934,112 @@ export class Painter {
     else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     gl.depthMask(!blend);
   }
-  private draw({ vao, count, type, copies }: Solid) {
+  private draw({ vao, count, type, copies }: Solid, many = count) {
     const { gl } = this;
+    if (!many) return;
     gl.bindVertexArray(vao);
-    gl.drawElementsInstanced(gl.TRIANGLES, count, type, 0, copies);
+    gl.drawElementsInstanced(gl.TRIANGLES, many, type, 0, copies);
     this.calls++;
-    this.triangles += (count / 3) * copies;
+    this.triangles += (many / 3) * copies;
   }
-  /** Draws only the pieces of a large thing that may be in the picture. Those that follow each other go together. */
-  private drawSeen({ vao, type, count }: Solid, p: Float32Array, view: View) {
-    const { gl } = this,
-      bytes = type === BY2 ? 2 : 4;
-    let from = -1;
-    gl.bindVertexArray(vao);
-    for (let i = 0; i <= p.length; i += 6) {
-      const seen =
-        i < p.length && view.sees(p[i], p[i + 1], p[i + 2], p[i + 3]);
-      if (seen) {
-        if (from < 0) from = p[i + 4];
-      } else if (from >= 0) {
-        const many = (i < p.length ? p[i + 4] : count) - from;
-        gl.drawElementsInstanced(gl.TRIANGLES, many, type, from * bytes, 1);
-        this.calls++;
-        this.triangles += many / 3;
-        from = -1;
+  /** Finds the blocks that a view may see. */
+  private survey(view: View) {
+    const { inView, seen, squares } = this,
+      x0 = cornerOf(0)[0] + BLOCK / 2,
+      z0 = cornerOf(0)[1] + BLOCK / 2;
+    inView.fill(0);
+    this.many = 0;
+    for (let j = 0; j < DOWN; j++)
+      for (let i = 0; i < ACROSS; i++) {
+        // Most of the lake is out of sight, so ask about squares of four by four first.
+        if (i % 4 === 0) {
+          const k = i / 4;
+          if (j % 4 === 0)
+            squares[k] = +view.sees(
+              x0 + (i + 1.5) * BLOCK,
+              MIDDLE,
+              z0 + (j + 1.5) * BLOCK,
+              RADIUS + 1.5 * Math.SQRT2 * BLOCK,
+            );
+          if (!squares[k]) {
+            i += 3;
+            continue;
+          }
+        }
+        if (!view.sees(x0 + i * BLOCK, MIDDLE, z0 + j * BLOCK, RADIUS))
+          continue;
+        const n = j * ACROSS + i;
+        inView[n] = 1;
+        seen[this.many++] = n;
       }
+  }
+  /** Draws the parts of a large thing whose blocks are in view and not there up close. Those that follow each other go together. */
+  private drawFar({ vao, type }: Solid, starts: Uint32Array) {
+    const { gl, seen, close } = this,
+      bytes = type === BY2 ? 2 : 4;
+    let from = 0,
+      to = 0;
+    const draw = () => {
+      if (to === from) return;
+      gl.drawElementsInstanced(gl.TRIANGLES, to - from, type, from * bytes, 1);
+      this.calls++;
+      this.triangles += (to - from) / 3;
+    };
+    gl.bindVertexArray(vao);
+    for (let k = 0; k < this.many; k++) {
+      const n = seen[k];
+      if (close[n] || starts[n] === starts[n + 1]) continue;
+      if (starts[n] !== to) {
+        draw();
+        from = starts[n];
+      }
+      to = starts[n + 1];
     }
+    draw();
+  }
+  /** The same for trees. */
+  private drawWoods(leaf: Shader, { eye }: View, reach: number) {
+    if (!this.woods) return;
+    const { gl, seen, groves } = this,
+      { places, starts, vaos } = this.woods,
+      { corners, index, count, type } = this.loaded(this.card),
+      far = (reach + RADIUS) ** 2,
+      [x0, z0] = cornerOf(0);
+    let from = 0,
+      to = 0,
+      shows = 0;
+    const draw = () => {
+      const many = starts[to] - starts[from];
+      if (!many) return;
+      let vao = vaos.get(from);
+      if (!vao)
+        vaos.set(
+          from,
+          (vao = this.treeCorners(index, corners, places, starts[from])),
+        );
+      if (shows < 1) gl.uniform1f(leaf.at("uShow"), shows);
+      gl.bindVertexArray(vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, count, type, 0, many);
+      if (shows < 1) gl.uniform1f(leaf.at("uShow"), 1);
+      this.calls++;
+      this.triangles += (many * count) / 3;
+    };
+    gl.uniform1i(leaf.at("uAs"), AS.card);
+    for (let k = 0; k < this.many; k++) {
+      const n = seen[k],
+        show = groves[n];
+      if (!show || starts[n] === starts[n + 1]) continue;
+      const x = x0 + ((n % ACROSS) + 0.5) * BLOCK - eye[0],
+        z = z0 + (((n / ACROSS) | 0) + 0.5) * BLOCK - eye[2];
+      if (x * x + z * z >= far) continue;
+      if (starts[n] !== starts[to] || show !== shows) {
+        draw();
+        from = n;
+        shows = show;
+      }
+      to = n + 1;
+    }
+    draw();
   }
   /** A rectangle whose corners the shader makes up. */
   private whole(vao = this.bare) {
@@ -885,53 +1050,24 @@ export class Painter {
     this.triangles += 2;
   }
   /** `pass` is 1 for what the lake mirrors, or one of VIEW for the lake itself. */
-  private look(s: Shader, { rows, eye }: View, pass = 0) {
+  private from(s: Shader, { here, eye }: View, pass = 0) {
     const { gl } = this;
     s.use();
-    if (s.has("uClip")) gl.uniform4fv(s.at("uClip"), rows);
+    if (s.has("uClip")) gl.uniform4fv(s.at("uClip"), here);
     if (s.has("uEye")) gl.uniform3fv(s.at("uEye"), eye);
     if (s.has("uPass")) gl.uniform1f(s.at("uPass"), pass);
   }
 
-  /** How much of the picture, from below, the lake and its shores are sure to cover, from 0 to 1. The sky would cost a lot there, and nobody would see it. */
-  private covered({ view: { eye }, ahead, side, up }: Moment) {
-    const [x, z, wide, deep] = this.far,
-      // The nearest place where the lake may end.
-      off = Math.min(
-        eye[0] - x,
-        x + wide - eye[0],
-        eye[2] - z,
-        z + deep - eye[2],
-      );
-    if (off <= 0 || eye[1] <= 0) return 0;
-    // In every row of the picture, the outermost ray reaches farthest.
-    const steep = eye[1] / off,
-      ends = (row: number) => {
-        const [a, b, c] = [0, 1, 2].map(
-          (i) => ahead[i] + side[i] + up[i] * row,
-        );
-        return -b > steep * Math.hypot(a, c);
-      };
-    if (!ends(-1)) return 0;
-    let low = -1,
-      high = 1;
-    for (let i = 0; i < 12; i++) {
-      const middle = (low + high) / 2;
-      if (ends(middle)) low = middle;
-      else high = middle;
-    }
-    return low / 2 + 0.5;
-  }
-
   private drawSolids(s: Shader, list: Solid[], view: View, on: number) {
-    const { gl } = this,
+    const { gl, inView } = this,
       painted = s.has("uPicture"),
       boxed = s.has("uBox");
     let bound: WebGLTexture | null = null,
       one = false;
-    this.look(s, view, +(on === ON.mirror));
+    this.from(s, view, +(on === ON.mirror));
     for (const x of list) {
       if (!(x.on & on) || !x.copies) continue;
+      if (x.block !== undefined && !inView[x.block]) continue;
       const picture = x.picture ?? this.clothes,
         { oneSided = false } = x;
       if (painted && picture && picture !== bound)
@@ -942,25 +1078,47 @@ export class Painter {
         if (one) gl.enable(gl.CULL_FACE);
         else gl.disable(gl.CULL_FACE);
       }
-      if (x.pieces) this.drawSeen(x, x.pieces, view);
-      else this.draw(x);
+      if (x.starts) this.drawFar(x, x.starts);
+      else
+        this.draw(
+          x,
+          on === ON.screen ? undefined : x.ends?.[+(on === ON.mirror)],
+        );
     }
     if (one) gl.disable(gl.CULL_FACE);
   }
-  private drawTrees(view: View, on: number) {
+  private drawTrees(view: View, on: number, reach: number) {
     const { gl } = this,
       own = on === ON.mirror ? this.mirrorer : null,
       leaf = own ?? this.shaders.leaf!;
-    if (!this.trees.some((t) => t.on & on && t.copies)) return;
     this.state(false, !own);
-    this.look(leaf, view, +(on === ON.mirror));
+    this.from(leaf, view, +(on === ON.mirror));
     if (this.forest) this.bind(UNIT.uPicture, this.forest);
     for (const t of this.trees)
       if (t.on & on && t.copies) {
         gl.uniform1i(leaf.at("uAs"), t.as);
         this.draw(t);
       }
+    this.drawWoods(leaf, view, reach);
     this.state(false);
+  }
+
+  /** How many rows of dots at the bottom of the picture show no sky, because the lake reaches farther than they look. */
+  private skyless({ view, ahead, side, up }: Moment, high: number) {
+    const [x, y, z] = view.eye,
+      far = Math.min(
+        x - WEST,
+        WEST + ACROSS * BLOCK - x,
+        z - NORTH,
+        NORTH + DOWN * BLOCK - z,
+      ),
+      // The lowest way to look past the nearest end of the world, in the corner of the picture that is the farthest from its middle.
+      lowest =
+        (-Math.max(y, 0) / Math.max(far, 1)) *
+        Math.hypot(1, Math.hypot(...side), Math.hypot(...up));
+    if (up[1] < 0.01) return 0;
+    const at = (lowest - ahead[1] - Math.abs(side[1])) / up[1];
+    return clamp(Math.floor(((at + 1) / 2) * high) - 2, 0, high);
   }
 
   paint(m: Moment) {
@@ -979,6 +1137,7 @@ export class Painter {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow);
       gl.viewport(0, 0, this.shadowSize, this.shadowSize / 2);
       gl.clear(gl.DEPTH_BUFFER_BIT);
+      this.survey(sun);
       this.drawSolids(shaders.shadow, this.solids, sun, ON.shadow);
       this.darkened = Math.min(1, this.darkened + m.passed / DARKENS);
     }
@@ -1001,6 +1160,8 @@ export class Painter {
         gl.uniform1f(s.at("uTexel"), 1 / this.shadowSize);
         gl.uniform1f(s.at("uShaded"), this.darkened);
       }
+      if (s.has("uNearBox"))
+        gl.uniform4fv(s.at("uNearBox"), this.around as number[]);
       if (s.has("uGust")) {
         gl.uniform4fv(s.at("uGust"), m.gusts);
         gl.uniform2fv(s.at("uGustWay"), m.ways);
@@ -1015,8 +1176,9 @@ export class Painter {
       gl.bindFramebuffer(gl.FRAMEBUFFER, mirror.frame);
       gl.viewport(0, 0, mirror.width, mirror.height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      this.survey(mirrored);
       this.drawSolids(this.simple, this.solids, mirrored, ON.mirror);
-      this.drawTrees(mirrored, ON.mirror);
+      this.drawTrees(mirrored, ON.mirror, m.reach);
       mirror.flatten(this.mirrored.frame);
       this.bind(UNIT.uMirror, this.mirrored.texture!);
       gl.generateMipmap(gl.TEXTURE_2D);
@@ -1026,7 +1188,7 @@ export class Painter {
       gl.viewport(0, 0, trail.width, trail.height);
       gl.clear(gl.COLOR_BUFFER_BIT);
       this.state(true);
-      this.look(shaders.surface, view);
+      this.from(shaders.surface, view);
       for (const s of this.afloat)
         if (s.copies) {
           gl.uniform1i(shaders.surface.at("uKind"), s.kind);
@@ -1038,19 +1200,22 @@ export class Painter {
     gl.viewport(0, 0, width, height);
     this.state(false);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    this.survey(view);
     this.drawSolids(solid, this.solids, view, ON.screen);
-    this.drawTrees(view, ON.screen);
+    this.drawTrees(view, ON.screen, m.reach);
     // The sky fills what is left, and the lake lies over the ground it covers.
     this.state(true);
-    this.look(lake, view, VIEW.sky);
+    this.from(lake, view, VIEW.sky);
     gl.uniform3fv(lake.at("uAhead"), m.ahead as number[]);
     gl.uniform3fv(lake.at("uSide"), m.side as number[]);
     gl.uniform3fv(lake.at("uUp"), m.up as number[]);
-    const low = Math.floor(this.covered(m) * height);
-    gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(0, low, width, height - low);
-    this.whole();
-    gl.disable(gl.SCISSOR_TEST);
+    const low = this.skyless(m, height);
+    if (low < height) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, low, width, height - low);
+      this.whole();
+      gl.disable(gl.SCISSOR_TEST);
+    }
     gl.uniform1f(lake.at("uPass"), VIEW.lake);
     gl.uniform1f(lake.at("uMirrorOn"), mirrored ? 1 : 0);
     gl.uniform1f(lake.at("uStirred"), this.stirred);
@@ -1071,16 +1236,9 @@ export class Painter {
       gl.disable(gl.CULL_FACE);
     }
     if (shaders.spray && this.sprays.some((s) => s.copies)) {
-      this.look(shaders.spray, view);
+      this.from(shaders.spray, view);
       for (const s of this.sprays) if (s.copies) this.draw(s);
     }
     picture.finish(finish, m.passed, m.glow ? shaders.glow : undefined);
   }
-}
-
-/** Coded distances to the shore, on a grid. */
-interface Shoreline {
-  area: readonly number[];
-  columns: number;
-  data: Uint8Array;
 }

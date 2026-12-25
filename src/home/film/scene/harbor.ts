@@ -1,26 +1,18 @@
 /** Boats in their slips and on lifts, where the aerial photo shows them and in the colors it shows. */
-import type { LandInfo } from "../pack/land";
-import type { Copies } from "./copies";
-import { clamp, gloss, mulberry, type Shape, type V3 } from "./kit";
-import { Matrix4, Quaternion, Vector3 } from "./math";
+import type { Cast } from "./cast";
+import { clamp, gloss, type Shape, type V3 } from "./kit";
 
 /** How far a lift raises its boat out of the water. */
 const RAISED = 1.0;
 const BRIGHT = [0x1f3c66, 0x7a2a30, 0x2f6fb3, 0x2f5f55, 0xc0392b, 0x5b8a92];
 
-/** `lengths` are those of the three shapes called harbor-0 to harbor-2, and `things` takes the lifts' frames and canopies. */
+/** `slips` and `covers` are lists as in `Fine`. `things` takes the lifts' frames and canopies. */
 export function harbor(
-  { slips, covers }: LandInfo,
-  copies: Pick<Copies, "add">,
-  lengths: number[],
+  { slips, covers }: { slips: number[]; covers: number[] },
+  random: () => number,
   things: Shape,
+  cast: Cast,
 ) {
-  const random = mulberry(23),
-    up = new Vector3(0, 1, 0),
-    m = new Matrix4(),
-    q = new Quaternion(),
-    at = new Vector3(),
-    scale = new Vector3();
   const put = (
     x: number,
     y: number,
@@ -30,20 +22,14 @@ export function harbor(
     color: number,
   ) => {
     const pick = random(),
-      kind = length > 6.4 && pick < 0.2 ? 2 : pick < 0.74 ? 0 : 1,
-      size = length / lengths[kind];
-    q.setFromAxisAngle(
-      up,
+      kind = length > 6.4 && pick < 0.2 ? 2 : pick < 0.74 ? 0 : 1;
+    cast.boats.push(
+      kind,
+      x,
+      y - 0.03 * random(),
+      z,
       yaw + (random() < 0.5 ? Math.PI : 0) + (random() - 0.5) * 0.03,
-    );
-    m.compose(
-      at.set(x, y - 0.03 * random(), z),
-      q,
-      scale.set(size, 0.4 + 0.6 * size, size),
-    );
-    copies.add(
-      `harbor-${kind}`,
-      m,
+      length,
       random() < 0.24 ? BRIGHT[Math.floor(random() * BRIGHT.length)] : color,
     );
   };
@@ -62,31 +48,43 @@ export function harbor(
       slips[i + 3],
       seen(slips[i + 4], slips[i + 5], slips[i + 6]),
     );
-  for (let i = 0; i < covers.length; i += 7) {
-    const [x, z, long, wide, r, g, b] = covers.slice(i, i + 7),
+  for (let i = 0; i < covers.length; i += 8) {
+    const [x, z, yaw, long, wide, r, g, b] = covers.slice(i, i + 8),
       color = (r << 16) | (g << 8) | b,
       striped = random() < 0.14,
       n = Math.max(1, Math.round(wide / 5.5));
-    canopy(things, x, z, 0, long, wide, 3.9, color, striped ? 0xf4f1e8 : color);
+    canopy(
+      things,
+      x,
+      z,
+      yaw,
+      long,
+      wide,
+      3.9,
+      color,
+      striped ? 0xf4f1e8 : color,
+    );
     for (let k = 0; k < n; k++) {
-      const v = z + ((k + 0.5) / n - 0.5) * wide;
-      for (const s of [-1, 1])
-        things
-          .box(
-            [x, RAISED - 0.36, v + s * 0.72],
-            [long * 0.62, 0.1, 0.2],
-            0x4b5a66,
-          )
-          .box(
-            [x, 0.22, v + s * (wide / n / 2 - 0.3)],
-            [long * 0.8, 0.12, 0.12],
-            gloss(0xaab2b6, 0.6),
-          );
+      const v = ((k + 0.5) / n - 0.5) * wide;
+      things.at({ x, z, yaw }, () => {
+        for (const s of [-1, 1])
+          things
+            .box(
+              [0, RAISED - 0.36, v + s * 0.72],
+              [long * 0.62, 0.1, 0.2],
+              0x4b5a66,
+            )
+            .box(
+              [0, 0.22, v + s * (wide / n / 2 - 0.3)],
+              [long * 0.8, 0.12, 0.12],
+              gloss(0xaab2b6, 0.6),
+            );
+      });
       put(
-        x,
+        x + v * Math.sin(yaw),
         RAISED,
-        v,
-        Math.PI / 2,
+        z + v * Math.cos(yaw),
+        yaw + Math.PI / 2,
         Math.min(7.4, long * 0.66),
         seen(214, 214, 210),
       );

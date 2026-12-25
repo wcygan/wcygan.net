@@ -15,13 +15,29 @@ import {
   type CdpConnection,
 } from "./benchmark-browser";
 
-const VIEWPORT = { width: 1440, height: 900, deviceScaleFactor: 2 };
+/**
+ * What the film is drawn for. A phone's graphics card is ten or twenty times slower than a computer's, so there it's the number of dots that takes the time. To feel
+ * the same here, the phone's picture gets `more` times as many dots in each direction.
+ */
+const SHAPES = {
+  desk: {
+    screen: { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false },
+    more: 1,
+  },
+  phone: {
+    screen: { width: 390, height: 844, deviceScaleFactor: 3, mobile: true },
+    more: 3,
+  },
+};
+type Shape = (typeof SHAPES)[keyof typeof SHAPES];
 /** Pictures drawn between two measurements, each a 60th of a second of film. */
 const STRETCH = 60;
-const USAGE = `Usage: bun run bench:film [--against=HEAD] [--rounds=3] [--seconds=15]
+const USAGE = `Usage: bun run bench:film [--against=HEAD] [--shape=desk] [--visit=7] [--rounds=3] [--seconds=15]
 
 Compares how long the working copy and a commit take to draw the film.
   --against  the commit, branch or tag to compare with
+  --shape    desk (1440 × 900, 2x) or phone (390 × 844, with so many dots that they take most of the time, as on a phone)
+  --visit    which visit to draw, as with ?seed=7 in the address
   --rounds   how often both are loaded afresh; more rounds find smaller changes
   --seconds  how much of the film is drawn in every round`;
 
@@ -76,22 +92,34 @@ interface Cost {
 }
 
 function options(args: string[]) {
-  const chosen = { against: "HEAD", rounds: 3, seconds: 15 };
+  const chosen = {
+    against: "HEAD",
+    shape: "desk" as keyof typeof SHAPES,
+    visit: 7,
+    rounds: 3,
+    seconds: 15,
+  };
   for (const arg of args) {
     if (arg === "--help" || arg === "-h") {
       console.log(USAGE);
       process.exit(0);
     }
-    const [, name, value] = /^--(against|rounds|seconds)=(.+)$/.exec(arg) ?? [];
+    const [, name, value] =
+      /^--(against|shape|visit|rounds|seconds)=(.+)$/.exec(arg) ?? [];
     if (name === "against") chosen.against = value;
-    else if (name && Number.isInteger(+value) && +value > 0)
-      chosen[name as "rounds" | "seconds"] = +value;
+    else if (name === "shape" && value in SHAPES)
+      chosen.shape = value as keyof typeof SHAPES;
+    else if (name && Number.isInteger(+value) && +value >= +(name !== "visit"))
+      chosen[name as "visit" | "rounds" | "seconds"] = +value;
     else throw new Error(`Unknown option: ${arg}\n\n${USAGE}`);
   }
   return chosen;
 }
 
-async function output(command: string[], cwd = process.cwd()): Promise<string> {
+export async function output(
+  command: string[],
+  cwd = process.cwd(),
+): Promise<string> {
   const run = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" }),
     [text, problem] = await Promise.all([
       new Response(run.stdout).text(),
@@ -103,7 +131,7 @@ async function output(command: string[], cwd = process.cwd()): Promise<string> {
 }
 
 /** Writes the commit's files and its packages into a folder. Vite doesn't serve packages through a link, but Bun has copies at hand. */
-async function unpack(commit: string, folder: string) {
+export async function unpack(commit: string, folder: string) {
   await mkdir(folder);
   const archive = `${folder}.tar`;
   await output(["git", "archive", `--output=${archive}`, commit]);
@@ -115,20 +143,22 @@ async function unpack(commit: string, folder: string) {
   );
 }
 
-async function prepare(page: CdpConnection) {
+async function prepare(page: CdpConnection, { screen }: Shape) {
   await page.call("Page.enable");
   await page.call("Runtime.enable");
-  await page.call("Emulation.setDeviceMetricsOverride", {
-    ...VIEWPORT,
-    mobile: false,
-  });
+  await page.call("Emulation.setDeviceMetricsOverride", screen);
   await page.call("Page.addScriptToEvaluateOnNewDocument", {
     source: TAKE_THE_CLOCK,
   });
 }
 
-async function load(page: CdpConnection, url: string) {
-  await navigate(page, `${url}?seed=7`);
+async function load(
+  page: CdpConnection,
+  url: string,
+  visit: number,
+  { more }: Shape,
+) {
+  await navigate(page, `${url}?seed=${visit}`);
   return page.evaluate<string>(`(async () => {
     // Shaders and details still come after the first picture. Not every version has the same ones, so wait until nothing new has arrived for a while.
     for (let end = performance.now() + 20000, many = 0, since = 0; ; await new Promise((r) => setTimeout(r, 20))) {
@@ -140,6 +170,10 @@ async function load(page: CdpConnection, url: string) {
     window.bay.inspect.hold(0);
     // Every picture is followed by a little of the work on what has arrived.
     await window.benchFilm(100);
+    if (${more} > 1) {
+      const { painter } = window.bay.inspect, { picture, mirror, sharpen } = painter;
+      painter.resize(...[picture, mirror].map((s) => [${more} * s.width, ${more} * s.height]), sharpen);
+    }
     const gl = document.querySelector("canvas[role=img]").getContext("webgl2"),
       info = gl.getExtension("WEBGL_debug_renderer_info");
     return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : "unknown";
@@ -147,7 +181,10 @@ async function load(page: CdpConnection, url: string) {
 }
 
 async function main() {
-  const { against, rounds, seconds } = options(process.argv.slice(2)),
+  const { against, visit, rounds, seconds, ...rest } = options(
+      process.argv.slice(2),
+    ),
+    shape = SHAPES[rest.shape],
     started = performance.now(),
     commit = await output([
       "git",
@@ -181,7 +218,7 @@ async function main() {
         join(folder, `chrome-${name}`),
       );
       programs.push(browser);
-      await prepare(connection);
+      await prepare(connection, shape);
       return connection;
     };
     const [before, after, ...pages] = await Promise.all([
@@ -193,7 +230,7 @@ async function main() {
       urls = [before, after];
     // The first visit prepares the code and the shaders. It doesn't count.
     const [graphics] = await Promise.all(
-      pages.map((page, i) => load(page, urls[i])),
+      pages.map((page, i) => load(page, urls[i], visit, shape)),
     );
     if (/swiftshader|llvmpipe|software/i.test(graphics))
       throw new Error(
@@ -203,7 +240,9 @@ async function main() {
     const all: Pair[][] = [],
       script: Pair[][] = [];
     for (let round = 0; round < rounds; round++) {
-      await Promise.all(pages.map((page, i) => load(page, urls[i])));
+      await Promise.all(
+        pages.map((page, i) => load(page, urls[i], visit, shape)),
+      );
       all.push([]);
       script.push([]);
       for (let s = 0; s < seconds; s++) {
@@ -238,7 +277,7 @@ ${"per picture".padEnd(14)}${commit.padStart(9)}${"working copy".padStart(14)}${
 ${row("all", all, NOTICEABLE.all)}
 ${row("script only", script, NOTICEABLE.script)}
 
-${rounds} × ${seconds} seconds of film at ${VIEWPORT.width} × ${VIEWPORT.height}, ${VIEWPORT.deviceScaleFactor}x, in ${took} s
+${rounds} × ${seconds} seconds of film at ${shape.screen.width} × ${shape.screen.height}${shape.more > 1 ? `, ${shape.more} × ${shape.more} times the dots` : `, ${shape.screen.deviceScaleFactor}x`}, in ${took} s
 ${graphics}`);
   } finally {
     if (stopped) console.error("Stopped.");

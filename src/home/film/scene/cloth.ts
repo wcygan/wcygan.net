@@ -35,21 +35,13 @@ export class Cloth {
     see = 1,
     turned = false,
   ): Patch {
-    const { floats, shorts, bytes } = this.live,
+    const { shorts, bytes } = this.live,
       first = this.used;
     this.used += rows * cols;
     if (this.used > MAX) throw new Error("Too much cloth");
-    const u0 = (cell % 8) / 8,
-      v0 = 1 - (Math.floor(cell / 8) + 1) / 4,
-      pad = 0.012;
     for (let r = 0; r < rows; r++)
       for (let c = 0; c < cols; c++) {
-        const i = first + r * cols + c,
-          a = c / (cols - 1),
-          b = r / (rows - 1),
-          [u, v] = turned ? [1 - b, 1 - a] : [a, b];
-        floats[8 * i + 6] = u0 + (pad + u * (1 - 2 * pad)) / 8;
-        floats[8 * i + 7] = v0 + (pad + v * (1 - 2 * pad)) / 4;
+        const i = first + r * cols + c;
         shorts[16 * i + 9] = MADE.cloth * 258;
         bytes.set(
           [(color >> 16) & 255, (color >> 8) & 255, color & 255, see * 255],
@@ -60,7 +52,26 @@ export class Cloth {
       }
     const patch = { first, rows, cols, dirty: true, shown: true };
     this.patches.push(patch);
+    this.paint(patch, cell, turned);
     return patch;
+  }
+  /** Gives a sheet another picture. */
+  paint(p: Patch, cell: number, turned = false) {
+    const { floats } = this.live,
+      { first, rows, cols } = p,
+      u0 = (cell % 8) / 8,
+      v0 = 1 - (Math.floor(cell / 8) + 1) / 4,
+      pad = 0.012;
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++) {
+        const i = first + r * cols + c,
+          a = c / (cols - 1),
+          b = r / (rows - 1),
+          [u, v] = turned ? [1 - b, 1 - a] : [a, b];
+        floats[8 * i + 6] = u0 + (pad + u * (1 - 2 * pad)) / 8;
+        floats[8 * i + 7] = v0 + (pad + v * (1 - 2 * pad)) / 4;
+      }
+    p.dirty = true;
   }
 
   set(p: Patch, row: number, col: number, x: number, y: number, z: number) {

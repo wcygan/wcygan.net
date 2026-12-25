@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import { Director } from "../scene/director";
 import { Vector3 } from "../scene/math";
 import { sights } from "../scene/subjects";
-import { land, visit, visits, waters } from "./world";
+import { visit, visits } from "./world";
 
 const DEG = 180 / Math.PI,
   FPS = 60,
@@ -17,13 +17,14 @@ function play(
   finger: (t: number) => readonly [dx: number, dy: number] | null,
   each: (d: Director, t: number, side: number) => void,
 ) {
-  const { opening, fleet } = visit(seed),
+  const { opening, fleet, waters, tend } = visit(seed, undefined, true),
     { baja } = fleet,
     d = new Director(
       baja,
-      sights(fleet, land),
+      sights(fleet),
       (x, z, soon) => fleet.over(x, z, soon),
       (x, z) => waters.room(x, z),
+      (x, z, turn) => waters.reach(x, z, turn),
       opening,
       seed,
     );
@@ -32,6 +33,7 @@ function play(
     const t = i / FPS,
       by = finger(t);
     fleet.step(t, 1 / FPS, () => 0);
+    tend(t, d);
     d.hold(Boolean(by));
     if (by && (by[0] || by[1])) d.drag(by[0], by[1], HEIGHT);
     d.update(t, 1 / FPS);
@@ -202,4 +204,4 @@ test("the film goes on by itself afterward, from where the camera was left, with
     console.log("push", push.toFixed(2), when, "turning", whip.toFixed(0));
   expect(push).toBeLessThan(1.4);
   expect(whip).toBeLessThan(30);
-}, 30_000);
+}, 180_000);

@@ -6,9 +6,9 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import blurred from "./blur.avif?inline";
 import { stillScript } from "./first";
 import type { Film, State } from "./play";
-import { DOTS } from "./sketch";
 
 export interface BayViewProps {
   /** While true, the camera stays high above the shore, where the film begins. */
@@ -21,9 +21,12 @@ export interface BayViewProps {
 }
 
 const TITLE =
-    "Williams Bay on a July evening, following a Baja 236 across the water",
+    "Geneva Lake on a July evening, following a Baja 236 across the water",
   STILL =
-    "The Baja 236 out on Williams Bay in evening light, seen from high above the shore";
+    "The Baja 236 out on Geneva Lake in evening light, seen from high above the shore",
+  /** For people who can't see it. It also makes Safari show the page at once: with less than 200 letters to read, it would wait for a picture. */
+  STORY =
+    "A film of a July evening on Geneva Lake in Wisconsin that is drawn live and never the same twice. It begins high above the shore. Then the camera follows a small speedboat past sailboats, piers, old houses and people who swim.";
 /** Milliseconds until the buttons fade away and leave only the picture. */
 const QUIET = 3500;
 /** What React may think is in the film's place. It has to be the same object every time, or React clears the place. */
@@ -51,12 +54,15 @@ async function fetchFilm(pauses = [400, 1_500, 4_000]) {
     }
   return import("./play");
 }
-/** Only the build writes it. When React arrives, it has already run. */
+/** Only the build writes these two. When React arrives, the script has already run. */
 const script = createIsomorphicFn()
-  .server(stillScript)
-  .client(() => "");
+    .server(stillScript)
+    .client(() => ""),
+  blur = createIsomorphicFn()
+    .server((): string | undefined => blurred)
+    .client(() => undefined);
 
-/** A film of an evening on the bay that is never the same twice. Look around, move closer, and visit other things. */
+/** A film of an evening on Geneva Lake that is never the same twice. Look around, move closer, and visit other things. */
 export function BayView({
   waits = false,
   onAbove,
@@ -69,7 +75,7 @@ export function BayView({
     /** The film's code didn't come. */
     [lost, setLost] = useState(false),
     [quiet, setQuiet] = useState(false),
-    still = useRef<HTMLImageElement>(null),
+    stills = useRef<HTMLDivElement>(null),
     timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const hear = useCallback(
     (changed: () => void) => {
@@ -110,9 +116,9 @@ export function BayView({
     if (window.bayFilm || window.bayEarly) begin(false);
     else setResting(true);
     // React writes the page anew if something else has changed it. The still is gone then.
-    const picture = still.current!;
-    if (!picture.src)
-      void import("./still").then(({ placeHere }) => placeHere(picture));
+    const box = stills.current!;
+    if (!box.style.height)
+      void import("./still-again").then(({ again }) => again(box));
     return () => clearTimeout(timer.current);
   }, []);
   useEffect(() => film?.wait(waits), [film, waits]);
@@ -147,27 +153,29 @@ export function BayView({
           e.stopPropagation();
       }}
     >
+      <p className="bay-story">{STORY}</p>
       <div className="bay-film">
-        <canvas
-          className="bay-sketch"
-          {...DOTS}
-          aria-hidden="true"
-          suppressHydrationWarning
-        />
-        <img
-          ref={still}
-          className="bay-still"
-          alt={STILL}
-          fetchPriority="high"
-          draggable={false}
-          suppressHydrationWarning
-        />
-        {written && (
-          <script
-            dangerouslySetInnerHTML={{ __html: script() }}
+        <div ref={stills} className="bay-still" suppressHydrationWarning>
+          {written && (
+            <script
+              dangerouslySetInnerHTML={{ __html: script() }}
+              suppressHydrationWarning
+            />
+          )}
+          <img
+            className="bay-blur"
+            src={blur()}
+            alt=""
+            draggable={false}
             suppressHydrationWarning
           />
-        )}
+          <img
+            className="bay-sharp"
+            alt={STILL}
+            draggable={false}
+            suppressHydrationWarning
+          />
+        </div>
         {/* The film puts its canvas in here, perhaps before React has come. */}
         <div
           className="bay-film bay-room"
@@ -187,12 +195,12 @@ export function BayView({
         <button type="button" className="bay-play" onClick={() => begin(true)}>
           <Icon d={PLAY} />
           <span>Play</span>
-          <small>0.5 MB</small>
+          <small>0.6 MB</small>
         </button>
       )}
       {status === "loading" && (
         <div className="bay-loading" role="status">
-          <span>Loading the bay</span>
+          <span>Loading the lake</span>
           <i
             style={{ transform: `scaleX(${share})` }}
             suppressHydrationWarning
@@ -206,7 +214,7 @@ export function BayView({
       )}
       {status === "failed" && (
         <p className="bay-failed" role="alert">
-          The bay didn’t load.{" "}
+          The lake didn’t load.{" "}
           <button type="button" onClick={() => location.reload()}>
             Try again
           </button>

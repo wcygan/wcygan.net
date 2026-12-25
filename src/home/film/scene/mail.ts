@@ -12,8 +12,8 @@ import {
   type Crowd,
   type Person,
 } from "./people";
-import { CABIN, DECK, MAIL_STOPS, type MailStop } from "./places";
-import type { Lapper } from "./traffic";
+import { CABIN, DECK, type MailStop } from "./places";
+import type { Fleet, Lapper } from "./traffic";
 
 /** Places on the boat: the height of the step and how far to starboard it is, then the front door and the stern (z, ahead is negative). */
 const STEP = 1.41,
@@ -36,10 +36,9 @@ export class MailJumper {
   private readonly q = new Quaternion();
   private readonly letters: number;
 
-  /** `stops` says where along its route the boat is beside each pier. */
   constructor(
     private readonly boat: Lapper,
-    private readonly stops: number[],
+    private readonly stops: Fleet["stops"],
     private readonly node: Carrier,
     crowd: Crowd,
     private readonly copies: Copies,
@@ -67,21 +66,23 @@ export class MailJumper {
     const { boat, node, a, b } = this;
     p.hidden = false;
     p.pitch = p.roll = 0;
+    // The boat has turned up elsewhere on the lake.
+    if (Math.abs(boat.s - this.left) > 4 * TRIP) this.stop = null;
     if (!this.stop) {
       // Metres until the front door is beside the next pier that gets mail.
       const n = boat.route.length;
-      let next = -1,
+      let next: MailStop | null = null,
         away = Infinity;
-      this.stops.forEach((s, i) => {
-        const d = ((((s + DOOR - boat.s + 0.6) % n) + n) % n) - 0.6;
+      for (const stop of this.stops) {
+        const d = ((((stop.s + DOOR - boat.s + 0.6) % n) + n) % n) - 0.6;
         if (d < away) {
           away = d;
-          next = i;
+          next = stop;
         }
-      });
+      }
       this.copies.hide(this.letters);
       if (away < 0.15 && boat.speed < 4.4) {
-        this.stop = MAIL_STOPS[next];
+        this.stop = next;
         this.left = boat.s;
       } else {
         // Out through the door on the way to the next pier.
