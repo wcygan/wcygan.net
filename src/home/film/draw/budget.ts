@@ -34,11 +34,12 @@ export class FrameBudget {
     const fence = (this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0));
     if (!fence) return false;
     gl.flush();
-    // Leave time for WebKit to deliver the timer. A late check proves nothing.
-    const left = started + ms * 0.75 - performance.now();
+    // WebKit can deliver a timer several milliseconds late, even at 120 Hz.
+    // Reserve at least 4 ms for it and allow for whole-millisecond timestamps.
+    const left = started + Math.min(ms * 0.75, ms - 4) - performance.now();
     this.timer = window.setTimeout(() => {
       this.answer =
-        performance.now() - started <= ms &&
+        performance.now() - started <= Math.ceil(ms) &&
         gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED;
       gl.deleteSync(fence);
       this.fence = null;

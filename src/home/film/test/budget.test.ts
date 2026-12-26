@@ -63,3 +63,15 @@ test("resizing or going to sleep discards a pending check", () => {
   expect(budget.fits(16)).toBeUndefined();
   budget.reset();
 });
+
+test("the check leaves time for WebKit to deliver a timer at 120 Hz", () => {
+  const { gl, budget } = sample();
+  const turn = 1000 / 120;
+  budget.begin();
+  vi.advanceTimersByTime(1);
+  budget.fits(turn);
+  vi.advanceTimersByTime(4);
+  expect(gl.getSyncParameter).toHaveBeenCalledOnce();
+  budget.begin();
+  expect(budget.fits(turn)).toBe(true);
+});

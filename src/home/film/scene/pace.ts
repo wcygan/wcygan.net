@@ -52,8 +52,12 @@ export class Screen {
     }
     // Safari may round timestamps to whole milliseconds. Average the offers near the
     // usual interval so 8, 8, 9 ms is recognised as 120 Hz.
-    const regular = this.gaps.filter((gap) => Math.abs(gap - usual) < 1.5),
-      total = regular.reduce((sum, gap) => sum + gap, 0),
+    const regular = this.gaps.filter((gap) => Math.abs(gap - usual) < 1.5);
+    this.gaps.length = 0;
+    // Long frames can be followed by a burst of short ones during startup.
+    // Require two thirds of the offers to agree before raising the target.
+    if (regular.length < 16) return false;
+    const total = regular.reduce((sum, gap) => sum + gap, 0),
       mean = total / regular.length,
       standard = 1000 / 60 / Math.round(1000 / 60 / mean);
     // A partial run of rounded timestamps can be one millisecond short in all.
@@ -62,7 +66,6 @@ export class Screen {
       Math.abs(standard * regular.length - total) < 1
         ? standard
         : mean;
-    this.gaps.length = 0;
     return true;
   }
 }

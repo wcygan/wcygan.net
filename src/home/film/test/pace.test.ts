@@ -291,3 +291,18 @@ test("a change to rounded 120 Hz timestamps partway through a sample still measu
     expect(screen.turn).toBeCloseTo(1000 / 120);
   }
 });
+
+test("a busy WebKit startup does not invent a faster refresh rate", () => {
+  // Intervals recorded while three WebKit windows started drawing at 60 Hz.
+  const gaps = [
+    8, 9, 18, 21, 12, 20, 14, 17, 16, 48, 5, 13, 25, 8, 16, 23, 10, 18, 15, 85,
+    11, 27, 13, 15,
+  ];
+  const screen = new Screen();
+  let now = 1000;
+  screen.offer(now);
+  for (const gap of gaps) screen.offer((now += gap));
+  expect(screen.turn).toBeCloseTo(1000 / 60);
+  for (let i = 0; i < 48; i++) screen.offer((now += 1000 / 120));
+  expect(screen.turn).toBeCloseTo(1000 / 120);
+});
