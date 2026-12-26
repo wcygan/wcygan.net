@@ -52,8 +52,8 @@ const TAKE_THE_CLOCK = `(() => {
   };
   window.requestAnimationFrame = (f) => taken ? (waiting.set(++id, f), id) : request(f);
   window.cancelAnimationFrame = (n) => { if (!waiting.delete(n)) cancel(n); };
-  const frame = () => {
-    now += 1000 / 60;
+  const frame = (rate = 60) => {
+    now += 1000 / rate;
     for (const [n, f] of [...waiting]) {
       // The moving icons ask for pictures too. Only the film counts here.
       if (tick && f !== tick) continue;
@@ -64,6 +64,18 @@ const TAKE_THE_CLOCK = `(() => {
       if (drew) { tick = f; return; }
     }
     throw new Error("The film stopped drawing.");
+  };
+  window.checkPacing = () => {
+    // Loading scenery can wake the film during a frame. Extra loops would hide
+    // here because the benchmark advances just one callback at a time.
+    const pending = [...waiting.values()].filter(f => f === tick).length;
+    if (pending !== 1) throw new Error("The film queued " + pending + " frames instead of one.");
+    // A phone offered 120 refreshes should draw on all of them. This checks
+    // scheduling only, outside the timed run, at the ordinary picture size.
+    window.bay.inspect.hold(null);
+    for (let i = 0; i < 120; i++) frame(120);
+    const rate = Math.round(1000 / window.bay.inspect.stats().goal);
+    if (rate !== 120) throw new Error("The film aimed for " + rate + " fps at 120 Hz.");
   };
   window.benchFilm = async (pictures) => {
     const gl = document.querySelector("canvas[role=img]").getContext("webgl2"), pixel = new Uint8Array(4),
@@ -147,6 +159,8 @@ async function prepare(page: CdpConnection, { screen }: Shape) {
   await page.call("Page.enable");
   await page.call("Runtime.enable");
   await page.call("Emulation.setDeviceMetricsOverride", screen);
+  if (screen.mobile)
+    await page.call("Emulation.setTouchEmulationEnabled", { enabled: true });
   await page.call("Page.addScriptToEvaluateOnNewDocument", {
     source: TAKE_THE_CLOCK,
   });
@@ -254,6 +268,8 @@ async function main() {
         script[round].push({ before: costs[0].script, after: costs[1].script });
       }
     }
+
+    await pages[1].evaluate("checkPacing()");
 
     const signed = (n: number) =>
         `${n < 0 ? "−" : "+"}${Math.abs(n).toFixed(1)}%`,

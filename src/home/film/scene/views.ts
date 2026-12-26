@@ -30,9 +30,12 @@ export class Mirror {
   private x = 0;
   private z = 0;
   private again = 0;
+  private age = 0;
+  private fov = 0;
 
   /**
-   * Whether to take a new picture now. If not, the last one serves once more: the lake knows how the camera and the boat that it follows have moved since then.
+   * The lake accounts for the motion of the camera and the boat it follows. Reuse a reflection
+   * for up to `frames` pictures, unless the camera or something else has moved too far since.
    * `seconds` of the film went by since the last call, and a metre takes `scale` pixels one metre away.
    */
   renew(
@@ -41,27 +44,31 @@ export class Mirror {
     all: readonly Mover[],
     seconds: number,
     scale: number,
+    frames: number,
     force: boolean,
   ) {
     const { from, way, follow } = this,
       { position: at, ahead } = camera;
+    this.age += seconds;
     follow[0] = lead.x;
     follow[1] = lead.z;
     if (
       force ||
-      this.again ||
+      this.again + 1 >= frames ||
       lead !== this.lead ||
       lead.length > 14 || // the lake only knows about the middle of it
+      Math.abs(camera.fov - this.fov) > this.fov * 0.01 ||
       ahead.dot(way) < TURNED ||
       from.distanceTo(at) > Math.max(1, 0.04 * at.y) || // seen from high above, all that the lake mirrors is far away
-      this.stirs(at, lead, all, seconds * scale)
+      this.stirs(at, lead, all, this.age * scale)
     ) {
       from.copy(at);
       way.copy(ahead);
+      this.fov = camera.fov;
       this.lead = lead;
       this.x = lead.x;
       this.z = lead.z;
-      this.again = follow[2] = follow[3] = 0;
+      this.age = this.again = follow[2] = follow[3] = 0;
       return true;
     }
     this.again++;

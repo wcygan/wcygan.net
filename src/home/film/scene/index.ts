@@ -2,6 +2,7 @@
  * Geneva Lake on a July evening, following a boat across it. No React in here: `BayView.tsx` gives it a canvas
  * and passes on what people do. Nothing touches `window` until `start` runs, so pages can be rendered on a server.
  */
+import { FrameBudget } from "../draw/budget";
 import { FIRST, ON } from "../draw/codes";
 import { UpperEdge } from "../draw/edge";
 import type { Kindled, Recipe } from "../draw/kindle";
@@ -393,7 +394,8 @@ async function build(
   await pause();
 
   const pace = new Pace(),
-    beat = new Beat();
+    beat = new Beat(),
+    budget = new FrameBudget(gl);
   let ladder: Rung[] = [];
   let width = 1,
     height = 1,
@@ -411,7 +413,7 @@ async function build(
   let playing = o.playing ?? true,
     visible = true,
     awake = !document.hidden,
-    raf = 0,
+    raf: number | null = null,
     last = 0,
     dirty = true;
   let gathered = 0,
@@ -426,7 +428,7 @@ async function build(
   /** How many pixels high the picture is, and the one of what the lake mirrors. The painter makes room for them only when it paints, which is later. */
   const pixels = { picture: 1, mirror: 1 };
 
-  const size = () => {
+  const size = (faster = false) => {
     width = Math.max(1, o.room.clientWidth);
     height = Math.max(1, o.room.clientHeight);
     covered =
@@ -436,20 +438,24 @@ async function build(
       coarse ? DOTS.phone : DOTS.computer,
       Math.sqrt(8.4e6 / (width * height)),
     );
-    // Phones and tablets keep to 60 pictures a second. With more they soon get hot, and then they slow down.
+    const previous = ladder.length;
     ladder = rungs(
       dots > 1.3 ? dots * FINE : dots,
       coarse ? 1 : 0,
       LEVELS.length,
       turnsFor60(screen.turn),
-      coarse,
     );
+    // If already struggling at 60, keep the same detail when faster offers arrive.
+    if (faster && pace.step) pace.step += Math.max(0, ladder.length - previous);
     applySize();
   };
   const applySize = () => {
+    budget.reset();
+    const oldStay = stay;
     [ratio, level, stay] =
       ladder[(pace.step = Math.min(pace.step, ladder.length - 1))];
     if (held !== null) [ratio, level] = [ladder[0][0], held];
+    if (stay !== oldStay) beat.reset();
     pace.aim(stay * screen.turn, stay < turnsFor60(screen.turn));
     const [wide, high] = [width, height].map((length) =>
         Math.max(1, Math.floor(length * ratio)),
@@ -571,7 +577,6 @@ async function build(
       dirty,
       director.standing,
     );
-    aimSun();
     glare.update(
       camera,
       at.y - blocks.shadeTop(at.x, at.z),
@@ -579,7 +584,8 @@ async function build(
       dt || 1,
     );
     // What only changes slowly takes turns, so no picture has to wait for all of it.
-    const mirrored = l.mirror ? mirror.look(camera) : null,
+    const interval = turnsFor60(pace.goal),
+      mirrored = l.mirror ? mirror.look(camera) : null,
       reflect =
         !!mirrored &&
         mirror.renew(
@@ -588,10 +594,17 @@ async function build(
           fleet.all,
           dt,
           (pixels.mirror * lens) / 2,
+          2 * interval,
           dirty,
         ),
-      shadows = dirty || frame % l.shadow === 0,
-      glow = dirty || frame - glowed >= (reflect ? 3 : 2);
+      // At 120 Hz the camera and waves still move every frame. Refresh shadows
+      // at 60, or 30 when a metre at the boat covers fewer than three CSS pixels.
+      distant = scale() < 3 * director.distance && pace.goal < 18,
+      shadows =
+        dirty || frame % (interval * Math.max(l.shadow, distant ? 2 : 1)) === 0,
+      glow = dirty || frame - glowed >= 2 * interval + (reflect ? 1 : 0);
+    // Keep the light's projection paired with the shadow map it produced.
+    if (shadows) aimSun();
     if (glow) glowed = frame;
     copies.send([
       {
@@ -642,7 +655,10 @@ async function build(
       }),
     );
     dirty = false;
-    const sky = covered && o.onSky ? edge.look(8 * ratio) : null;
+    const sky =
+      covered && o.onSky && frame % interval === 0
+        ? edge.look(8 * ratio)
+        : null;
     if (sky) o.onSky!(`rgb(${sky})`);
   };
 
@@ -728,7 +744,7 @@ async function build(
     return { x: (e.clientX - b.left) * scale, y: (e.clientY - b.top) * scale };
   }; // it is a little larger during the first seconds
   const touches = new Map<number, { x: number; y: number }>();
-  let grabbed: { far: number } | null = null,
+  let grabbed: { x: number; y: number; dragging: boolean } | null = null,
     spread = 0,
     blown = 0;
   const lastWater = new Vector3(1e9, 0, 0);
@@ -781,11 +797,11 @@ async function build(
     canvas.setPointerCapture(e.pointerId);
     touches.set(e.pointerId, p);
     director.catch();
-    grabbed = { far: 0 };
+    grabbed = { ...p, dragging: touches.size > 1 };
     if (touches.size === 2) {
       const [a, b] = [...touches.values()];
       spread = Math.hypot(a.x - b.x, a.y - b.y);
-      grabbed.far = 99;
+      director.hold(true);
     }
     point(p.x, p.y, e.pointerType !== "mouse");
     wake();
@@ -795,19 +811,25 @@ async function build(
       before = touches.get(e.pointerId);
     if (before && grabbed) {
       touches.set(e.pointerId, p);
-      const dx = p.x - before.x,
-        dy = p.y - before.y;
-      grabbed.far += Math.hypot(dx, dy);
       if (touches.size >= 2) {
-        director.hold(true);
         const [a, b] = [...touches.values()],
           now = Math.hypot(a.x - b.x, a.y - b.y);
         if (spread > 0 && now > 0) director.zoom(spread / now);
         spread = now;
-      } else if (grabbed.far > (e.pointerType === "mouse" ? 4 : 9)) {
-        director.hold(true);
-        director.drag(dx, dy, height);
-        canvas.style.cursor = "grabbing";
+      } else {
+        // Count the whole stroke once it is clearly a drag, even with many tiny touch events.
+        const from = grabbed.dragging ? before : grabbed,
+          dx = p.x - from.x,
+          dy = p.y - from.y;
+        if (
+          !grabbed.dragging &&
+          Math.hypot(dx, dy) > (e.pointerType === "mouse" ? 4 : 6)
+        ) {
+          grabbed.dragging = true;
+          director.hold(true);
+          canvas.style.cursor = "grabbing";
+        }
+        if (grabbed.dragging) director.drag(dx, dy, height);
       }
     }
     if (touches.size < 2) point(p.x, p.y, e.pointerType !== "mouse");
@@ -834,7 +856,7 @@ async function build(
   const release = (e: PointerEvent) => {
     const tapped =
       grabbed &&
-      grabbed.far <= (e.pointerType === "mouse" ? 4 : 9) &&
+      !grabbed.dragging &&
       touches.size === 1 &&
       e.type === "pointerup";
     touches.delete(e.pointerId);
@@ -919,29 +941,19 @@ async function build(
   let begun = 0;
   /** Until the camera leaves the place where the film begins. */
   let above = true;
-  /** Draws a picture, waits until the graphics card is done, and says how many ms that took. */
-  const pixel = new Uint8Array(4),
-    cost = () => {
-      const a = performance.now();
-      draw(0);
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-      return performance.now() - a;
-    };
   const tick = (now: number) => {
-    raf = 0;
+    // Keep ownership of this frame through the chores. A chore can queue another
+    // chore and call nudge(), which must not start a second animation loop.
     if (screen.offer(now)) {
-      const rows = ladder.length;
-      size();
-      if (pace.step) {
-        pace.step += Math.max(0, ladder.length - rows);
-        applySize();
-      }
+      beat.reset();
+      size(true);
     }
     const ms = last ? now - last : stay * screen.turn;
-    if (last && ms < (stay - 0.5) * screen.turn) {
+    if (ms <= 0 || (last && stay > 1 && ms < (stay - 0.5) * screen.turn)) {
       raf = requestAnimationFrame(tick);
       return;
     }
+    budget.begin();
     last = now;
     const dt = Math.min(0.05, beat.step(ms, screen.turn) / 1000);
     settling -= dt;
@@ -993,7 +1005,7 @@ async function build(
             z: baja.z + baja.fz * baja.speed * SOON,
           },
     );
-    if (blocks.busy) settling = 1.5;
+    if (!playing && blocks.fading) settling = 1.5;
     // Boats and gulls that were left behind turn up again somewhere near, but not while the camera may still be turning away from them.
     if (t > gathered + 1 && director.arrived(t) && !director.choosing) {
       gathered = t;
@@ -1013,16 +1025,20 @@ async function build(
     do chores.shift()?.();
     while (chores.length && performance.now() - started < 0.8);
     inspect.watch?.(now, dt, ms);
-    if (playing && held === null && pace.next(ms, ladder.length - 1, cost))
+    if (
+      playing &&
+      held === null &&
+      pace.next(ms, ladder.length - 1, budget.fits)
+    )
       applySize();
     if (playing || settling > 0 || chores.length)
       raf = requestAnimationFrame(tick);
-    else last = 0;
+    else rest();
   };
   /** Keeps a film that stands still going for a moment. */
   function nudge() {
     settling = 1.5;
-    if (running && !raf && visible && awake) {
+    if (running && raf === null && visible && awake) {
       last = 0;
       raf = requestAnimationFrame(tick);
     }
@@ -1032,10 +1048,12 @@ async function build(
     nudge();
   };
   const rest = () => {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
+    if (raf !== null) cancelAnimationFrame(raf);
+    raf = null;
     last = 0;
     pace.fresh();
+    budget.reset();
+    beat.reset();
   };
   const play = (now: boolean) => {
     if (now) fixed = null;
@@ -1065,7 +1083,10 @@ async function build(
   };
   document.addEventListener("visibilitychange", hidden);
   undo.push(
-    rest,
+    () => {
+      running = false;
+      rest();
+    },
     () => seen.disconnect(),
     () => sized.disconnect(),
     () => document.removeEventListener("visibilitychange", hidden),
@@ -1184,24 +1205,6 @@ async function build(
     new Promise((done) => setTimeout(done, 100)),
   ]);
   await pause(); // it is on its way to the screen
-  // Time a few pictures, and start with as much detail as this device can keep up.
-  {
-    for (; ; pace.step++, applySize(), await pause()) {
-      const enough = stay * screen.turn * 0.9;
-      let least = Infinity;
-      // The first one after a change of size can be slow on any device, so there are always two before it counts.
-      for (
-        let i = 0, spent = 0;
-        i < 4 && (i < 2 || spent < 60) && least > enough;
-        i++
-      ) {
-        const ms = cost();
-        spent += ms;
-        least = Math.min(least, ms);
-      }
-      if (least < enough || pace.step >= ladder.length - 1) break;
-    }
-  }
   note("ready");
   running = true;
   // The other shaders. Without them there are no wakes, no shadows near the boat, no glass, no spray and no glow.

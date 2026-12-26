@@ -5,7 +5,7 @@ import type { Inspect, Scene } from "./scene/index";
 const box = document.body.appendChild(document.createElement("pre")),
   seconds = (ms: number) => `${(ms / 1000).toFixed(2).padStart(5)} s  `;
 box.style.cssText =
-  "position: fixed; z-index: 9; left: 10px; bottom: calc(48px + env(safe-area-inset-bottom)); margin: 0; padding: 10px 14px; border-radius: 9px; background: rgb(20 26 34 / .8); color: #fff; font: 13px/1.6 ui-monospace, monospace;";
+  "position: fixed; pointer-events: none; z-index: 9; left: 10px; bottom: calc(48px + env(safe-area-inset-bottom)); margin: 0; padding: 10px 14px; border-radius: 9px; background: rgb(20 26 34 / .8); color: #fff; font: 13px/1.6 ui-monospace, monospace;";
 
 /** When each step of the start was done. */
 const start = () => {

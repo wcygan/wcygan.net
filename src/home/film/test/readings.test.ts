@@ -19,6 +19,7 @@ test("says how long pictures take and how many are late", () => {
   expect(readings.lines(detail)).toEqual([
     "frame time   16.7 ms, slowest 50.0",
     "late frames  1 of 100, 1 in all",
+    "frame rate   59 fps, target 60",
     "quality      1 of 9, scenery 2 of 4",
     "resolution   780 × 1688, 2.00x",
   ]);
@@ -41,4 +42,11 @@ test("a slower pace that was chosen is not late", () => {
 
 test("has something to say before the first picture", () => {
   expect(new Readings().lines(detail)[0]).toBe("frame time   none yet");
+});
+
+test("frame rate counts draws over elapsed time, including missed refreshes", () => {
+  const readings = new Readings();
+  for (let i = 0; i < 100; i++)
+    readings.add(i % 5 ? 1000 / 120 : 2000 / 120, 1000 / 120);
+  expect(readings.lines(detail)[2]).toBe("frame rate   100 fps, target 120");
 });

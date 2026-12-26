@@ -265,12 +265,25 @@ bar at the top from the page.
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | frame time  | The median and the longest time from one picture to the next, over the last 5 seconds. It is not the time that drawing takes, so it is never below what the screen allows |
 | late frames | Pictures that took more than one and a half times as long as wanted, over the last 5 seconds and since the film started                                                   |
+| frame rate  | The number of pictures drawn per second over the last 5 seconds and the current target rate                                                                               |
 | quality     | The place on the ladder in `scene/pace.ts`, and the row of `LEVELS` in `scene/index.ts`. 1 is the most detail. Phones begin with scenery 2                                |
 | resolution  | The size of the picture in pixels, and pixels per CSS pixel. At most 2.25 on phones, 2 elsewhere                                                                          |
 
-When pictures come late, the film first times one drawing. If that is quick, then
-something else sets the pace, and the detail stays. In Low Power Mode, Safari
-showed 24 pictures a second on an iPhone, whatever was drawn.
+The film tries every refresh the browser offers, including 120 Hz on a phone.
+At 120 Hz the camera and water move every frame, shadows near the boat update
+at 60 Hz and the soft glow at about 30 Hz. The lake can reuse a reflection for
+up to four frames, accounting for how the boat and camera moved. A sharp turn,
+a zoom or another boat moving nearby brings the next reflection forward.
+
+If the film keeps missing refreshes, it first
+tries a slightly smaller picture, then full resolution at every other refresh.
+After a smooth stretch it tries to go faster again.
+
+A browser can also set a slower pace. In Low Power Mode, Safari showed 24
+pictures a second on an iPhone, whatever was drawn. When the timing suggests a
+cap, `draw/budget.ts` puts a fence after a normal frame and checks it later.
+If the graphics card finished in time, the film keeps its detail. Drawing never
+waits for this check.
 
 `readings.ts` does the sums and `time.ts` shows them.
 
@@ -280,6 +293,8 @@ showed 24 pictures a second on an iPhone, whatever was drawn.
 seconds. Two development servers and two copies of Chrome draw the same visit in
 turn, much faster than it would play. The command moves the film's clock itself,
 so the screen's 60 pictures a second don't hide what a picture costs.
+After timing, it checks that the working copy has one film callback queued
+and that it draws on every turn of a simulated 120 Hz clock.
 
 | Option           | Use                                                                                           |
 | ---------------- | --------------------------------------------------------------------------------------------- |

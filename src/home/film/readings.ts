@@ -20,10 +20,12 @@ const SPAN = 5_000;
 export class Readings {
   private readonly pictures: { ms: number; late: boolean }[] = [];
   private time = 0;
+  private goal = 0;
   private lateInAll = 0;
 
   /** Takes the time since the picture before, and the time that was wanted, in ms. Late means half as long again, as in Pace. */
   add(ms: number, goal: number) {
+    this.goal = goal;
     const late = ms > goal * 1.5;
     this.pictures.push({ ms, late });
     this.time += ms;
@@ -41,6 +43,9 @@ export class Readings {
         ? `frame time   ${times[times.length >> 1].toFixed(1)} ms, slowest ${times.at(-1)!.toFixed(1)}`
         : "frame time   none yet",
       `late frames  ${late} of ${times.length}, ${this.lateInAll} in all`,
+      this.time > 0
+        ? `frame rate   ${Math.round((1000 * times.length) / this.time)} fps, target ${Math.round(1000 / this.goal)}`
+        : "frame rate   none yet",
       `quality      ${step + 1} of ${steps}, scenery ${level + 1} of ${levels}`,
       `resolution   ${wide} × ${high}, ${ratio.toFixed(2)}x`,
     ];

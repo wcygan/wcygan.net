@@ -80,16 +80,16 @@ test("a battery saver, or a screen that is slower than 60 Hz, costs no detail", 
 });
 
 test("an iPhone that saves its battery keeps all the detail", () => {
-  const ladder = rungs(2.25, 1, 4, 1, true),
+  const ladder = rungs(2.25, 1, 4),
     /** Pictures come every `each` ms however quickly they are drawn. Returns the lowest step, and how often one was timed. */
     play = (each: number, cost: number) => {
       const p = new Pace();
       let lowest = 0,
         timed = 0;
       for (let t = 0, i = 0; t < 60_000; t += each, i++) {
-        p.next(each + ((i % 3) - 1) * 0.4, ladder.length - 1, () => {
+        p.next(each + ((i % 3) - 1) * 0.4, ladder.length - 1, (budget) => {
           timed++;
-          return cost;
+          return cost <= budget;
         });
         lowest = Math.max(lowest, p.step);
       }
@@ -104,12 +104,12 @@ test("a drawing that is just too slow for the screen still loses detail", () => 
   const p = new Pace(),
     ms = () => 19 * 0.8 ** p.step;
   for (let t = 0; t < 3_000; t += 16.7)
-    p.next(Math.ceil(ms() / 16.7) * 16.7, LAST, ms);
+    p.next(Math.ceil(ms() / 16.7) * 16.7, LAST, (budget) => ms() <= budget);
   expect(p.step).toBe(1);
 });
 
 test("even the least detail is not a blur on a phone", () => {
-  expect(rungs(2.25, 1, 4, 1, true).at(-1)![0]).toBeGreaterThan(0.95);
+  expect(rungs(2.25, 1, 4).at(-1)![0]).toBeGreaterThan(0.95);
 });
 
 test("a fast screen gets every one of its turns, if none are missed", () => {
@@ -118,27 +118,47 @@ test("a fast screen gets every one of its turns, if none are missed", () => {
       turnsFor60(1000 / rate),
     ),
   ).toEqual([1, 1, 1, 1, 2, 2, 2, 4]);
-  const ladder = rungs(2, 0, 4, 2),
+  const ladder = rungs(2.25, 1, 4, 2),
     play = (cost: (step: number, i: number) => number) => {
       const p = new Pace(),
         aim = () => p.aim(ladder[p.step][2] * 8.33, ladder[p.step][2] < 2);
       aim();
-      let up = 0;
+      let fast = 0;
       for (let t = 0, i = 0; t < 600_000; i++) {
         const ms = cost(p.step, i);
         t += ms;
-        if (p.step === 0) up += ms;
+        if (ladder[p.step][2] === 1) fast += ms;
         if (p.next(ms, ladder.length - 1)) aim();
       }
-      return [p.step, up / 600_000];
+      return [p.step, fast / 600_000];
     };
-  expect(ladder[0]).toEqual([2, 0, 1]);
-  expect(ladder[1]).toEqual([2, 0, 2]);
-  expect(rungs(2, 1, 4, 2, true)[0]).toEqual([2, 1, 2]); // phones stay cool expect(play(() => 8.33)[0]).toBe(0); expect(play(() => 8.33)[1]).toBeGreaterThan(0.99);
+  expect(ladder[0]).toEqual([2.25, 1, 1]);
+  expect(ladder[1]).toEqual([2.25 * 0.85, 1, 1]);
+  expect(ladder[2]).toEqual([2.25, 1, 2]);
+  expect(play(() => 8.33)[0]).toBe(0);
+  expect(play(() => 8.33)[1]).toBeGreaterThan(0.99);
+  expect(play((s) => (s === 0 ? 16.67 : 8.33))[0]).toBe(1);
   // Missing one turn in eight looks worse than an even 60 pictures a second.
-  const [step, up] = play((s, i) => (s ? 16.7 : i % 8 ? 8.33 : 16.7));
-  expect(step).toBe(1);
-  expect(up).toBeLessThan(0.05);
+  const [step, fast] = play((s, i) => (s >= 2 ? 16.66 : i % 8 ? 8.33 : 16.66));
+  expect(step).toBe(2);
+  expect(fast).toBeLessThan(0.05);
+});
+
+test("occasional misses are tolerated but persistent stutter at 60 Hz loses detail", () => {
+  const p = new Pace();
+  expect(run(p, 60, (_, i) => (i % 40 ? 16.67 : 33.33))).toBe(0);
+  run(p, 10, (step, i) => (step || i % 8 ? 16.67 : 33.33));
+  expect(p.step).toBe(1);
+});
+
+test("a slow browser leaves time to check the GPU on a later frame", () => {
+  const p = new Pace();
+  let calls = 0;
+  for (let i = 0; i < 200; i++)
+    p.next(1000 / 24, LAST, () => (++calls === 1 ? undefined : true));
+  expect(p.step).toBe(0);
+  expect(calls).toBe(2);
+  expect(p.goal).toBeCloseTo(1000 / 24);
 });
 
 test("a computer too slow for full detail is not mistaken for a slow screen", () => {
@@ -207,5 +227,67 @@ test("motion is even although the clock wobbles, and keeps the right time", () =
     const [uneven, off] = play(rate, turn, turns);
     expect(uneven).toBeLessThan(0.02);
     expect(off).toBeLessThan(40);
+  }
+});
+
+test("coming out of Low Power Mode neither speeds up the camera nor lowers detail", () => {
+  const p = new Pace(),
+    beat = new Beat();
+  for (let i = 0; i < 120; i++) {
+    p.next(1000 / 24, LAST, () => true);
+    beat.step(1000 / 24, 1000 / 60);
+  }
+  expect(p.goal).toBeCloseTo(1000 / 24);
+  for (let i = 0; i < 240; i++) {
+    expect(p.next(1000 / 60, LAST, () => true)).toBe(false);
+    expect(beat.step(1000 / 60, 1000 / 60)).toBeCloseTo(1000 / 60);
+  }
+  expect(p.goal).toBeCloseTo(1000 / 60);
+});
+
+test("a rounded 120 Hz clock still gives an even 120 frames per second", () => {
+  const screen = new Screen();
+  for (let i = 0; i < 80; i++) screen.offer(Math.round((i * 1000) / 120));
+  expect(screen.turn).toBeCloseTo(1000 / 120);
+});
+
+test("a GPU consistently missing the deadline is not mistaken for a 30 Hz cap", () => {
+  const p = new Pace();
+  for (let i = 0; i < 120; i++) p.next(1000 / 30, LAST, () => false);
+  expect(p.goal).toBeCloseTo(1000 / 60);
+  expect(p.step).toBeGreaterThan(3);
+});
+
+test("a phone that switches from 120 to 60 Hz and back keeps the first fast refresh", () => {
+  const p = new Pace();
+  p.aim(1000 / 120, true);
+  for (const rate of [120, 60, 120]) {
+    for (let i = 0; i < 120; i++) {
+      const ms =
+        Math.round(((i + 1) * 1000) / rate) - Math.round((i * 1000) / rate);
+      expect(p.next(ms, LAST, (budget) => 5 <= budget)).toBe(false);
+    }
+    expect(Math.round(1000 / p.goal)).toBe(rate);
+    expect(p.step).toBe(0);
+  }
+});
+
+test("motion starts evenly on a rounded 24 Hz clock", () => {
+  const b = new Beat();
+  for (let i = 0; i < 180; i++) {
+    const ms = Math.round(((i + 1) * 1000) / 24) - Math.round((i * 1000) / 24);
+    expect(Math.abs(b.step(ms, 1000 / 60) - 1000 / 24)).toBeLessThan(1);
+  }
+});
+
+test("a change to rounded 120 Hz timestamps partway through a sample still measures 120 Hz", () => {
+  for (let split = 1; split < 24; split++) {
+    const screen = new Screen();
+    let clock = 1000;
+    for (let i = 0; i < 90; i++) {
+      clock += 1000 / (i < split ? 60 : 120);
+      screen.offer(Math.round(clock));
+    }
+    expect(screen.turn).toBeCloseTo(1000 / 120);
   }
 });

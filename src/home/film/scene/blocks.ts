@@ -323,7 +323,7 @@ export class Blocks {
   private fade(dt: number) {
     const { painter, trees } = this.d,
       step = dt / FADE;
-    for (const c of [...this.close.values()]) {
+    for (const c of this.close.values()) {
       if (!c.ready || (!c.leaving && !c.plain)) continue;
       const here = !!painter.close[c.n];
       if (!c.leaving) {
@@ -469,6 +469,13 @@ export class Blocks {
   get here() {
     return this.close.size;
   }
+  /** Only changes already visible need another frame while paused. Incoming data wakes the film itself. */
+  get fading() {
+    for (const c of this.close.values())
+      if (c.ready && (c.leaving || c.plain)) return true;
+    return false;
+  }
+
   get busy() {
     return (
       this.coming.size +

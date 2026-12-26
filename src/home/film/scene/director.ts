@@ -386,6 +386,9 @@ export class Director {
     if (on === h.held) return;
     h.held = on;
     if (on) {
+      // Take over where the camera is, even midway through a button or keyboard move.
+      Object.assign(h.want, h.now);
+      h.wantZoom = h.zoom;
       h.direct = true;
       Object.assign(h.moved, none());
       Object.assign(h.speed, none());
@@ -1213,7 +1216,7 @@ export class Director {
 
     // The person's own moves: under the finger, then gliding on, and in the end slipping away.
     const { now, want, moved, speed } = h,
-      quick = still ? 1 : 1 - Math.exp(-dt * (h.direct ? 32 : 7)),
+      quick = still || h.direct ? 1 : 1 - Math.exp(-dt * 7),
       slow = still ? 1 : 1 - Math.exp(-dt * 2.2);
     if (h.fade >= 0) h.fade += dt;
     const left =

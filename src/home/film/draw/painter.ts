@@ -230,6 +230,8 @@ export class Painter {
   private readonly sprays: Solid[] = [];
   /** Those that are ready. */
   private readonly shaders: Partial<Record<ShaderName, Shader>> = {};
+  /** Only these programs have lighting or time settings that change each frame. */
+  private readonly changing: Shader[] = [];
   /** The simpler one that solid things had in the first picture. The lake goes on mirroring them with it: between waves, nobody misses the rest. */
   private simple!: Shader;
   /** The one for trees that the lake mirrors. Until it is there, the usual one also does that. */
@@ -377,6 +379,7 @@ export class Painter {
     if (name === "leaf" && this.shaders.leaf) this.mirrorer = s;
     else this.shaders[name] = s;
     if (name === "solid") this.simple ??= s;
+    if (name !== "shadow" && name !== "glow") this.changing.push(s);
     s.use();
     for (const [setting, unit] of Object.entries(UNIT))
       if (s.has(setting)) gl.uniform1i(s.at(setting), unit);
@@ -1139,17 +1142,18 @@ export class Painter {
       gl.clear(gl.DEPTH_BUFFER_BIT);
       this.survey(sun);
       this.drawSolids(shaders.shadow, this.solids, sun, ON.shadow);
-      this.darkened = Math.min(1, this.darkened + m.passed / DARKENS);
     }
+    if (shaders.shadow && (m.shadows || this.darkened > 0))
+      this.darkened = Math.min(1, this.darkened + m.passed / DARKENS);
     // The sun's picture runs from -1 to 1, and the texture of it from 0 to 1.
     for (let i = 0; i < 12; i++)
       rows[i] = sun.rows[i] / 2 + (i % 4 === 3 ? 0.5 : 0);
-    for (const s of new Set([
-      ...Object.values(shaders),
-      this.simple,
-      this.mirrorer,
-    ])) {
-      if (!s) continue;
+    for (const s of this.changing) {
+      if (
+        !m.reflect &&
+        (s === this.mirrorer || (s === this.simple && s !== solid))
+      )
+        continue;
       s.use();
       if (s.has("uTime")) gl.uniform1f(s.at("uTime"), m.time);
       if (s.has("uScreen"))

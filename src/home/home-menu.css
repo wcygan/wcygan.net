@@ -184,6 +184,20 @@
     visibility 0s 0.6s;
 }
 
+/* In landscape the film controls share the top edge with the 48px menu button. */
+@container (max-height: 560px) {
+  .home .bay-tools {
+    top: var(--top);
+    right: calc(var(--right) + 56px);
+  }
+}
+@container (max-height: 560px) and (max-width: 340px) {
+  .home .bay-tools {
+    top: calc(var(--top) + 52px);
+    right: var(--right);
+  }
+}
+
 /* A phone on its side is too low for a list, so the menu is a row as well. */
 @media (max-height: 520px) {
   .home[data-place="menu"] .home-links {

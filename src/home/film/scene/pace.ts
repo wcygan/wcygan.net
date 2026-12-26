@@ -8,19 +8,22 @@ export const turnsFor60 = (turn: number) =>
   Math.max(1, Math.floor(17.2 / turn));
 
 /**
- * All choices from the most to the least. Screens faster than 60 Hz first get more than 60 pictures a second, unless `cool` is set.
- * After that comes a softer picture, then less scenery, then a blurry one.
+ * Try every refresh first, including on phones. Give up a little resolution before dropping to an even
+ * multiple of the refresh interval. At that slower pace there is room to try full detail again.
  */
 export function rungs(
   most: number,
   first: number,
   rows: number,
   turns = 1,
-  cool = false,
 ): Rung[] {
   const least = Math.min(most, Math.max(0.75, most * 0.62)),
     list: Rung[] = [];
-  if (turns > 1 && !cool) list.push([most, first, Math.ceil(turns / 2)]);
+  if (turns > 1) {
+    list.push([most, first, 1]);
+    if (most * 0.85 > least) list.push([most * 0.85, first, 1]);
+    if (turns >= 4) list.push([most, first, 2]);
+  }
   for (let s = most; s > least * 1.04; s *= 0.85) list.push([s, first, turns]);
   for (let row = first; row < rows; row++) list.push([least, row, turns]);
   for (let s = least * 0.85; s > Math.max(0.55, most * 0.4); s *= 0.85)
@@ -43,9 +46,23 @@ export class Screen {
     this.gaps.push(gap);
     if (this.gaps.length < 24) return false;
     const usual = this.gaps.sort((a, b) => a - b)[8];
+    if (usual > this.turn * 0.85) {
+      this.gaps.length = 0;
+      return false;
+    }
+    // Safari may round timestamps to whole milliseconds. Average the offers near the
+    // usual interval so 8, 8, 9 ms is recognised as 120 Hz.
+    const regular = this.gaps.filter((gap) => Math.abs(gap - usual) < 1.5),
+      total = regular.reduce((sum, gap) => sum + gap, 0),
+      mean = total / regular.length,
+      standard = 1000 / 60 / Math.round(1000 / 60 / mean);
+    // A partial run of rounded timestamps can be one millisecond short in all.
+    this.turn =
+      regular.every(Number.isInteger) &&
+      Math.abs(standard * regular.length - total) < 1
+        ? standard
+        : mean;
     this.gaps.length = 0;
-    if (usual > this.turn * 0.85) return false;
-    this.turn = usual;
     return true;
   }
 }
@@ -59,8 +76,16 @@ export class Beat {
   private own = 0;
   private readonly gaps: number[] = [];
 
+  reset() {
+    this.own = this.owed = this.gaps.length = 0;
+  }
+
   /** How far to move on, in ms, when the clock says `ms` went by since the last picture and a turn of the screen takes `turn` ms. */
   step(ms: number, turn: number) {
+    // A slow clock can speed up as soon as the user touches the screen. Never
+    // advance by its old interval and then spend the next second paying it back.
+    if (this.own && ms < this.own * 0.75) this.reset();
+    if (ms < turn * 0.75 && turn - ms > 4) return ms;
     // Screens slower than 60 Hz never prove their speed. If the pictures keep a beat of their own that fits better, follow that.
     this.gaps.push(ms);
     if (this.gaps.length === 30) {
@@ -76,6 +101,9 @@ export class Beat {
     }
     const beat = this.own || turn,
       whole = Math.max(1, Math.round(ms / beat)) * beat;
+    // Until a 24 Hz clock is known, rounding 41 and 42 ms to turns of a
+    // 60 Hz screen would alternate between 33 and 50 ms of motion.
+    if (Math.abs(ms - whole) > 5) return ms;
     this.owed += ms - whole;
     const more = this.owed * 0.02;
     this.owed -= more;
@@ -121,6 +149,7 @@ export class Pace {
   /** Say how long each picture should stay up at the present step. `strict` steps are only worth it when no picture comes late. */
   aim(ms: number, strict = false) {
     if (ms === this.want && strict === this.strict) return;
+    if (ms < this.want) this.limit = 0;
     this.want = ms;
     this.strict = strict;
     this.fresh();
@@ -128,9 +157,13 @@ export class Pace {
 
   /**
    * Takes the time since the last picture, in ms, and the number of the lowest step. Returns true when the step changed.
-   * `cost` draws one picture and says how many ms that took. It is only asked before detail would be taken away.
+   * When a slower browser clock is likely, ask if this picture finished within budget. An answer may come a frame later.
    */
-  next(ms: number, lowest: number, cost?: () => number): boolean {
+  next(
+    ms: number,
+    lowest: number,
+    fits?: (budget: number) => boolean | undefined,
+  ): boolean {
     // One picture a second is a browser resting a covered page, not a slow computer.
     if (ms > 900) {
       this.fresh();
@@ -140,7 +173,9 @@ export class Pace {
     this.sinceUp += ms;
     this.average += (ms - this.average) * 0.06;
     this.late +=
-      ((ms > this.goal * 1.5 ? 1 : 0) - this.late) * Math.min(1, ms / 2_500);
+      (((ms > this.goal * 1.5 ? 1 : 0) - this.late) *
+        Math.min(ms, 2 * this.goal)) /
+      2_000;
     if (this.average > this.goal * 1.17) {
       this.slow += ms;
       this.pictures++;
@@ -151,12 +186,37 @@ export class Pace {
     } else this.calm();
     this.last = ms;
     this.smooth = this.average < this.goal * 1.06 ? this.smooth + ms : 0;
-    if (this.slow > 800 && !this.strict && cost && this.capped(cost()))
-      return false;
-    if (this.slow > 800 || (this.strict && this.late > 0.08))
+    if (this.slow > 400) {
+      // A capped browser can offer e.g. 24 frames/s even when drawing takes only 12 ms.
+      // Check the last whole refresh deadline comfortably before the next offer.
+      const each = this.slow / this.pictures,
+        turns = Math.floor((each * 0.85) / this.want);
+      if (
+        fits &&
+        turns &&
+        (this.steady > this.pictures * 0.65 ||
+          (!this.strict && each > this.goal * 1.8))
+      ) {
+        const quick = fits(turns * this.want);
+        if (quick === undefined) return false;
+        if (quick) {
+          this.limit = each;
+          this.same = this.before = 0;
+          this.fresh();
+          return false;
+        }
+      }
+      return this.down(lowest, !fits);
+    }
+    // Regularly missing one refresh in eight looks jerky even if the average looks fine.
+    if (!this.slow && this.late > (this.strict ? 0.08 : 0.12))
       return this.down(lowest);
-    if (this.limit && this.average < this.goal * 0.86 && this.smooth > 2_000)
-      this.limit = 0; // the screen or the battery saver lets go again
+    if (this.limit && this.average < this.goal * 0.86 && this.smooth > 100) {
+      // A touch can bring back the faster clock. We already draw on every
+      // offer, so resume budgeting for it after a few quick pictures.
+      this.limit = 0;
+      this.fresh();
+    }
     if (
       this.step > 0 &&
       this.smooth > (this.wait.get(this.step) ?? FIRST_WAIT)
@@ -180,25 +240,15 @@ export class Pace {
     this.slow = this.pictures = this.steady = this.steadyTime = 0;
   }
 
-  /**
-   * Whether pictures take more turns of the screen than drawing one needs. Then something else holds them back, like the
-   * battery saver of an iPhone, which can allow as few as 24 a second. Less detail would change nothing, so that pace is accepted.
-   */
-  private capped(cost: number) {
-    const each = this.slow / this.pictures,
-      needs = Math.max(1, Math.ceil((cost * 1.1) / this.want)) * this.want;
-    if (needs > each * 0.85) return false;
-    this.limit = each;
-    this.same = this.before = 0;
-    this.fresh();
-    return true;
-  }
-
-  private down(lowest: number) {
+  private down(lowest: number, inferLimit = false) {
     // Battery savers allow 30 pictures a second, and some screens show 48 or 50. Then every picture takes
     // equally long and less detail changes nothing, so accept that pace and put the detail back.
     const each = this.steadyTime / this.steady,
-      held = this.steady / this.pictures > 0.85 && each < 36;
+      held =
+        inferLimit &&
+        !this.strict &&
+        this.steady / this.pictures >= 0.8 &&
+        each < 36;
     this.same = held && Math.abs(this.before - each) < 1.2 ? this.same + 1 : 0;
     this.before = each;
     if (this.same === 2) {

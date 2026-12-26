@@ -205,3 +205,28 @@ test("the film goes on by itself afterward, from where the camera was left, with
   expect(push).toBeLessThan(1.4);
   expect(whip).toBeLessThan(30);
 }, 180_000);
+
+test("a drag and a pinch reach their requested positions on the very next picture", () => {
+  for (const fps of [60, 120]) {
+    const { opening, fleet, waters } = visit(1, undefined, true);
+    const d = new Director(
+      fleet.baja,
+      sights(fleet),
+      (x, z, soon) => fleet.over(x, z, soon),
+      (x, z) => waters.room(x, z),
+      (x, z, turn) => waters.reach(x, z, turn),
+      opening,
+      1,
+    );
+    d.resize(WIDTH, HEIGHT);
+    d.update(0, 1 / fps, true);
+    const { yaw, fov } = d.camera;
+    d.hold(true);
+    d.drag(30, 0, HEIGHT);
+    d.update(0, 1 / fps);
+    expect(wrap(d.camera.yaw - yaw) * DEG).toBeCloseTo((fov * 30) / HEIGHT, 3);
+    d.zoom(0.8);
+    d.update(0, 1 / fps);
+    expect(d.camera.fov).toBeCloseTo(fov * 0.8, 3);
+  }
+});
