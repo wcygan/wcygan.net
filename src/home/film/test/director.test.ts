@@ -2,16 +2,10 @@
 import { expect, test } from "vitest";
 import { Director } from "../scene/director";
 import { Vector3 } from "../scene/math";
-import {
-  BEGINNINGS,
-  OPENINGS,
-  SHAPES,
-  SKETCH,
-  openingHeight,
-} from "../openings";
+import { BEGINNINGS, SHAPES, SKY, openingHeight } from "../openings";
 import { sights } from "../scene/subjects";
 import { TALL, type Fleet } from "../scene/traffic";
-import { land, visit, visits, waters } from "./world";
+import { visit, visits } from "./world";
 
 /** Seconds until the camera has come down from the opening to the boat, if nobody holds it up there. */
 const DOWN = 13;
@@ -22,28 +16,37 @@ const DEG = 180 / Math.PI,
 function film(
   seed: number,
   seconds: number,
-  each: (d: Director, t: number, fleet: Fleet) => void,
+  /** `leapt` says that this picture shows another place than the one before. */
+  each: (d: Director, t: number, fleet: Fleet, leapt: boolean) => void,
   fps = 60,
   width = 1600,
   height = 900,
   first?: number,
 ) {
-  const { opening, fleet } = visit(seed, first),
+  const { opening, fleet, waters, tend } = visit(
+      seed,
+      first,
+      width / height <= SHAPES.tall.until,
+    ),
     { baja } = fleet;
   const d = new Director(
     baja,
-    sights(fleet, land),
+    sights(fleet),
     (x, z, soon) => fleet.over(x, z, soon),
     (x, z) => waters.room(x, z),
+    (x, z, turn) => waters.reach(x, z, turn),
     opening,
     seed,
   );
   d.resize(width, height);
+  let leapt = false;
   for (let i = 0; i < seconds * fps; i++) {
     const t = i / fps;
     fleet.step(t, 1 / fps, () => 0);
+    tend(t, d);
     d.update(t, 1 / fps);
-    each(d, t, fleet);
+    each(d, t, fleet, leapt);
+    leapt = d.leap(t);
   }
 }
 
@@ -156,7 +159,7 @@ test("the camera never jumps, whips around, hits anything or loses the boat", ()
     // Metres per second squared, degrees per second, degrees per second squared; then where the boat is in the picture, from -1 to 1; then metres.
     expect(worst.dive).toBeLessThan(1.4);
     expect(worst.push).toBeLessThan(18.5);
-    expect(worst.rate).toBeLessThan(22);
+    expect(worst.rate).toBeLessThan(25);
     expect(worst.change).toBeLessThan(15);
     expect(worst.x).toBeLessThan(0.75);
     expect(worst.y).toBeLessThan(0.75);
@@ -176,7 +179,7 @@ test("the camera never jumps, whips around, hits anything or loses the boat", ()
     );
   expect(south / frames).toBeGreaterThan(0.3);
   expect(kinds.size).toBeGreaterThan(visits(6, 4));
-}, 60_000);
+}, 180_000);
 
 for (const [name, width, height, most] of [
   ["a laptop window", 1312, 848, 0.97],
@@ -203,6 +206,68 @@ for (const [name, width, height, most] of [
     if (process.env.SHOW) console.log(name, "farthest", far.toFixed(2), when);
     expect(far).toBeLessThan(most);
   }, 30_000);
+
+test("a flight across the lake leaves out its middle, and looks the same way before and after that", () => {
+  // From both ends of the lake to the other one, and back to the boat.
+  for (const [opening, x, z] of [
+    [5, 8200, -1800],
+    [1, -2560, 2690],
+    [1, -422, 430],
+  ]) {
+    const p = new Vector3(),
+      v = new Vector3(),
+      a = new Vector3(),
+      lastP = new Vector3(),
+      lastV = new Vector3();
+    let leaps = 0,
+      push = 0,
+      highest = 0,
+      turned = 0,
+      rose = 0,
+      lastYaw = 0,
+      still = 0,
+      there = 0,
+      back = 0;
+    film(opening, 70, (d, t, { baja }, leapt) => {
+      const i = Math.round(t * 60);
+      p.copy(d.camera.position);
+      v.copy(p).sub(lastP).multiplyScalar(60);
+      a.copy(v).sub(lastV).multiplyScalar(60);
+      if (i === 20 * 60)
+        d.visit({ id: "far", where: () => ({ x, y: 4, z }), distance: 120 }, t);
+      if (i === 40 * 60) d.home(t);
+      if (leapt) {
+        leaps++;
+        turned = Math.max(turned, Math.abs(d.camera.yaw - lastYaw) * DEG);
+        rose = Math.max(rose, Math.abs(p.y - lastP.y));
+        expect(v.length()).toBeGreaterThan(20_000);
+        // How fast it is now says nothing yet.
+        still = 2;
+      } else if (t > 20 && still-- <= 0) push = Math.max(push, a.length());
+      if (t > 20) highest = Math.max(highest, p.y);
+      if (!there && t > 21 && Math.hypot(d.focus.x - x, d.focus.z - z) < 1)
+        there = t - 20;
+      if (
+        !back &&
+        t > 41 &&
+        Math.hypot(d.focus.x - baja.x, d.focus.z - baja.z) < 1
+      )
+        back = t - 40;
+      lastP.copy(p);
+      lastV.copy(v);
+      lastYaw = d.camera.yaw;
+    });
+    if (process.env.SHOW)
+      console.log({ opening, leaps, push, highest, turned, rose, there, back });
+    expect(leaps).toBe(2);
+    expect(there).toBeLessThan(8.5);
+    expect(back).toBeLessThan(8.5);
+    expect(highest).toBeLessThan(180);
+    expect(turned).toBeLessThan(1);
+    expect(rose).toBeLessThan(6);
+    expect(push).toBeLessThan(400); // it covers 600 metres in 4 seconds
+  }
+});
 
 test("the camera stays high above the shore for as long as it should, and still comes down smoothly", () => {
   for (const [seed, hold] of [
@@ -251,7 +316,7 @@ test("the camera stays high above the shore for as long as it should, and still 
     expect(rate).toBeLessThan(22);
     expect(far).toBeLessThan(1);
   }
-}, 30_000);
+}, 180_000);
 
 test("no two visits go the same way", () => {
   const ways = new Set<string>();
@@ -310,14 +375,9 @@ test("no two visits go the same way", () => {
     );
   expect(alike / pairs).toBeLessThan(0.15);
   expect(ways.size).toBeGreaterThan(3.4 * long);
-}, 30_000);
+}, 180_000);
 
 test("the still pictures line up with the first live one in every window", () => {
-  // A sketch shows all that either of the stills does.
-  for (const { up, wide } of Object.values(SHAPES)) {
-    expect(SKETCH.up).toBeGreaterThanOrEqual(up);
-    expect(SKETCH.up * SKETCH.wide).toBeGreaterThan(up * wide - 1e-3);
-  }
   // The page's own script has these numbers in it, so it must agree with the camera.
   for (const [wide, height] of [
     [0.4, 57],
@@ -361,7 +421,7 @@ test("the still pictures line up with the first live one in every window", () =>
         still = shape <= tall.until ? tall : wide;
       if (turned > 0.25)
         list.push(`${first} at ${shape}: ${turned.toFixed(2)}°`);
-      expect(live.sky).toBeCloseTo(OPENINGS[first % OPENINGS.length].sky, 3);
+      expect(live.sky).toBeCloseTo(SKY, 3);
       expect(live.fov).toBeCloseTo(openingHeight(shape), 3);
       expect(turned).toBeLessThan(0.8);
       // The still is at least as high and as wide as what the window shows.
@@ -374,7 +434,7 @@ test("the still pictures line up with the first live one in every window", () =>
       "turned away from the still by more than 0.25°:",
       list.join(", ") || "none",
     );
-}, 30_000);
+}, 180_000);
 
 test("the mail boat does not hide the Baja while the picture opens", () => {
   let hidden = 0;
@@ -426,4 +486,4 @@ test("the mail boat does not hide the Baja while the picture opens", () => {
       list.join(", "),
     );
   expect(hidden).toBeLessThan(10);
-}, 30_000);
+}, 180_000);

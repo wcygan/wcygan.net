@@ -3,10 +3,10 @@ import type { Crown, Pixels } from "../draw/painter";
 import { close } from "../pack/around";
 import { boat, lite } from "../pack/boat";
 import { ReadBook } from "../pack/book";
-import { land, woods, type Bay } from "../pack/land";
+import { unbind } from "../pack/bundle";
+import { BLOCK, cornerOf, fine, land } from "../pack/lake";
+import { DOTS, makeBlock, type Block } from "../scene/block";
 import { makeCrowns, makeLeaves } from "../scene/crowns";
-import { HeightMap, type Heights } from "../scene/heights";
-import { Lake } from "../scene/lake";
 import {
   makeBaja,
   makeDetails,
@@ -18,28 +18,24 @@ import {
   type Models,
 } from "../scene/models";
 import { makeNoise } from "../scene/noise";
-import { survey } from "../scene/places";
+import { Outline } from "../scene/outline";
 import { blank, drawBoard, drawCloth } from "../scene/prints";
-import { makeScenery, type Scenery } from "../scene/scenery";
 import { makeWaves } from "../scene/waves";
-import { plant, type Woods } from "../scene/woods";
-import { heightsOf } from "./heights";
+import { makeWorld, type World } from "../scene/world";
 
+/** Some come more than once. Number 0 of the land, its photo and the clouds holds what a visit begins with, and number 1 all there is. */
 export interface Parts {
-  land: {
-    bay: Bay;
-    heights: Heights;
-    woods: Woods;
-    /** How much room there is on the water. */ spare: Float32Array;
-  };
-  scenery: Scenery;
-  lite: Lite;
-  baja: Baja;
-  details: Details;
-  near: Pixels;
+  /** The lake as it is seen from far away. */
+  land: World;
+  /** The aerial photo of all of it. */
   far: Pixels;
   clouds: Pixels;
-  shade: Pixels;
+  /** The block with that number, up close. */
+  block: Block;
+  /** Coded distances to the shore in that block. The land with number 1 has to come first. */
+  shore: Uint8Array;
+  lite: Lite;
+  baja: Baja;
   trees: { crowns: Crown[]; leaves: Pixels };
   shapes: Models & {
     noise: Pixels;
@@ -47,57 +43,49 @@ export interface Parts {
     cloth: Pixels;
     board: Pixels;
   };
+  /** Boats and people as they look from close by. Nobody is there for some seconds. */
+  details: Details;
 }
-export type PartName = keyof Parts;
-/** One piece of work makes one part, but the land gives the scenery too, a little later. */
-export type JobName = Exclude<PartName, "scenery">;
-/** Hands over a finished part. With `keep`, whoever made it still needs it. */
-export type Give = <N extends PartName>(
-  name: N,
-  part: Parts[N],
-  keep?: boolean,
-) => void;
+export type JobName = keyof Parts;
+
+/** The outline of the lake, once it is here. */
+let outline: Outline | null = null;
 
 const MAKERS: {
   [N in JobName]: (
-    bytes: ArrayBuffer,
-    give: Give,
-  ) => Parts[N] | Promise<Parts[N]> | void;
+    bytes: Uint8Array<ArrayBuffer>,
+    n: number,
+  ) => Parts[N] | Promise<Parts[N]>;
 } = {
-  land(bytes, give) {
-    const book = new ReadBook(new Uint8Array(bytes)),
-      all = land(book),
-      heights = heightsOf(all.near, 2),
-      { near, far, ...rest } = all;
-    give(
-      "land",
-      {
-        bay: { ...rest, near: { area: near.area }, far: { area: far.area } },
-        heights,
-        woods: plant(all, woods(book), {
-          near: new HeightMap(heights),
-          far: new HeightMap(heightsOf(all.far, 12)),
-        }),
-        spare: survey(new Lake(all.shoreNear, all.shoreFar), all),
-      },
-      true,
-    );
-    give("scenery", makeScenery(all, heights));
+  land(bytes) {
+    const all = land(new ReadBook(bytes));
+    if (all.outline.length) outline = new Outline(all.outline);
+    return makeWorld(all, outline);
   },
-  lite: (bytes) => makeLite(lite(new ReadBook(new Uint8Array(bytes)))),
-  baja: (bytes) => makeBaja(boat(new ReadBook(new Uint8Array(bytes)))),
-  details: () => makeDetails(),
-  near: open,
-  far: open,
+  far: (bytes) => open(bytes),
   async clouds(bytes) {
-    const sky = await open(bytes);
+    const sky = await open(bytes, true);
     close(sky.data, sky.width, 4);
     return sky;
   },
-  async shade(bytes) {
-    const { width, height, data } = await open(bytes);
-    return { width, height, data: data.filter((_, i) => i % 4 === 0) };
+  async block(bytes, n) {
+    const { shapes, photo, shade } = Object.fromEntries(
+        unbind(bytes).map((part) => [part.kind, part.bytes]),
+      ),
+      [seen, dark] = await Promise.all([open(photo), open(shade)]);
+    return makeBlock(
+      n,
+      fine(new ReadBook(shapes), n),
+      seen,
+      dark.data.filter((_, i) => i % 4 === 0),
+    );
   },
+  shore(_, n) {
+    if (!outline) throw new Error("Nobody knows yet where the shore is");
+    return outline.chart(...cornerOf(n), BLOCK / DOTS, DOTS, DOTS);
+  },
+  lite: (bytes) => makeLite(lite(new ReadBook(bytes))),
+  baja: (bytes) => makeBaja(boat(new ReadBook(bytes))),
   trees: () => ({ crowns: makeCrowns(), leaves: makeLeaves(blank) }),
   shapes: () => ({
     ...makeModels(),
@@ -106,15 +94,14 @@ const MAKERS: {
     cloth: pixels(drawCloth(blank)),
     board: pixels(drawBoard(blank)),
   }),
+  details: () => makeDetails(),
 };
-export async function make<N extends JobName>(
+/** `n` tells which one, for parts that come more than once. */
+export const make = async <N extends JobName>(
   name: N,
+  n: number,
   bytes: ArrayBuffer,
-  give: Give,
-) {
-  const part = await MAKERS[name](bytes, give);
-  if (part) give(name, part as Parts[N]);
-}
+): Promise<Parts[N]> => MAKERS[name](new Uint8Array(bytes), n);
 
 const pixels = ({
   canvas: { width, height },
@@ -125,12 +112,15 @@ const pixels = ({
   data: new Uint8Array(c.getImageData(0, 0, width, height).data.buffer),
 });
 
-/** Opens a picture and turns it over, because graphics cards count rows from the bottom. */
-async function open(bytes: ArrayBuffer): Promise<Pixels> {
+/** Opens a picture. Graphics cards count its rows from the bottom, so one that is not a map has to be turned over. */
+async function open(
+  bytes: Uint8Array<ArrayBuffer>,
+  over = false,
+): Promise<Pixels> {
   const picture = await createImageBitmap(
       new Blob([bytes], { type: "image/avif" }),
       {
-        imageOrientation: "flipY",
+        ...(over && { imageOrientation: "flipY" }),
         premultiplyAlpha: "none",
         colorSpaceConversion: "none",
       },

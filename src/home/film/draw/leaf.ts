@@ -3,7 +3,7 @@
  * covers only some of the samples of a pixel. The lake mirrors only cards, and a moment after the start it gets a smaller shader for them, where MIRRORED is defined.
  */
 import { AS, CELL, FRAME, KINDS, SIDES, STRIP } from "./codes";
-import { AIR, AROUND, DISTANT, GUST, HEAD, KEPT } from "./light";
+import { AIR, AROUND, CLIP, DISTANT, GUST, HEAD, KEPT } from "./light";
 
 const { half: HALF, low: LOW, tall: TALL, tilt: TILT } = FRAME,
   WHAT = /* glsl */ `
@@ -18,7 +18,7 @@ export const vertex = /* glsl */ `${HEAD}
   layout(location = 0) in vec3 aAt; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aLight;
   // A tree: x, height of the ground, z, height; width, kind, tint, how much of it shows (2 and more: drawn whole); and the height at which the sun clears what stands sunward.
   layout(location = 3) in vec4 iPlace; layout(location = 4) in vec4 iShape; layout(location = 5) in float iClear;
-  uniform vec4 uClip[4]; uniform vec3 uEye, uFrom; uniform float uTime; ${WHAT}
+  ${CLIP} uniform vec3 uFrom; uniform float uTime, uShow; ${WHAT}
   ${GUST} ${AROUND}
   out vec3 vWorld, vSides, vTint, vSky; out vec2 vUv; out vec4 vLight;
   void main() {
@@ -34,7 +34,7 @@ export const vertex = /* glsl */ `${HEAD}
       vSides = vec3(mod(one, ${SIDES}.0), mod(one + sign(off), ${SIDES}.0), uPass > .5 ? 0.0 : smoothstep(.34, .66, abs(off))); // the lake mirrors only the nearer one
     } else k += aLight.a * (.03 + .12 * min(g.z, 1.0)) * sin(vec3(5.1, 4.3, 4.7) * uTime * .8 + floor(aAt.yzx * 14.0) * 2.4 + iPlace.xzx);
     up = max(up, 0.0); k.xz += (vec2(.10, -.04) * (.6 + .5 * sin(beat)) + g.xy * (.8 + .3 * sin(beat * 2.7))) * up * up;
-    vWorld = iPlace.xyz + k; vSky = around(normalize(vec3(uEye.x - iPlace.x, 0.0, uEye.z - iPlace.z)) * .9 + vec3(0.0, .43, 0.0)); vTint = vec3(iShape.z, mod(iShape.w, 2.0), iClear); vec4 w = vec4(vWorld, 1.0); gl_Position = vec4(dot(uClip[0], w), dot(uClip[1], w), dot(uClip[2], w), dot(uClip[3], w));
+    k += iPlace.xyz - uEye; vWorld = k + uEye; vSky = around(normalize(vec3(uEye.x - iPlace.x, 0.0, uEye.z - iPlace.z)) * .9 + vec3(0.0, .43, 0.0)); vTint = vec3(iShape.z, mod(iShape.w, 2.0) * uShow, iClear); gl_Position = clip(k);
     if (uAs == ${AS.card} && uPass < .5 && iShape.w > 1.99) gl_Position = vec4(0.0, 0.0, -9.0, 1.0); // drawn whole instead
   }`;
 

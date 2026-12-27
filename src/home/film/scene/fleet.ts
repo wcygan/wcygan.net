@@ -173,8 +173,7 @@ export class FleetView {
             : null,
         owed: 0,
       });
-      if (!craft.id.startsWith("mooring-"))
-        this.crew(craft, node, crowd, random);
+      this.crew(craft, node, crowd, random);
     }
     this.baja = {
       hull: copies.add("baja"),

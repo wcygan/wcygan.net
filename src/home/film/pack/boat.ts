@@ -3,7 +3,8 @@ import type { Book } from "./book";
 import { picks, rows } from "./lists";
 import { mesh, type Mesh } from "./mesh";
 import { skin } from "./skin";
-import type { V } from "./land";
+
+export type V = [x: number, y: number, z: number];
 
 /** `lite` is a much simpler copy of the whole boat, for afar and for reflections. */
 const DETAILED = ["body", "glass", "propeller", "wheel"] as const;

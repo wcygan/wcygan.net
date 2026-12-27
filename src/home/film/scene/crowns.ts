@@ -155,7 +155,7 @@ export const FIR = HABITS.length,
   YOUNG = FIR + FIRS,
   STANDS = YOUNG + 1;
 /** How many times as wide as high a stand is. */
-const BROAD = 2.7;
+export const BROAD = 2.7;
 
 /** One crown as it grows. x and z run from -0.5 to 0.5 of its width, y from 0 to 1 of its height; light is worked out for each corner. */
 class Grown {

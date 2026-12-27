@@ -458,7 +458,7 @@ interface Batch {
 }
 
 export class Crowd {
-  readonly people: Person[] = [];
+  people: Person[] = [];
   /** Counts the pictures, to tell who moves in this one: far away not everybody has to. Everyone moves in the first. */
   private turn = -1;
   private readonly batches: Batch[];
@@ -503,6 +503,11 @@ export class Crowd {
   add(...people: Person[]) {
     this.people.push(...people);
     return people[0];
+  }
+
+  remove(gone: readonly Person[]) {
+    const all = new Set(gone);
+    this.people = this.people.filter((p) => !all.has(p));
   }
 
   /** The place for one more person of this size, or null if there is no room for anyone else. */

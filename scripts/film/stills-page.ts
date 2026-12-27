@@ -2,15 +2,10 @@
 import { kindleHere, type Kindled } from "../../src/home/film/draw/kindle";
 import { SHADERS } from "../../src/home/film/draw/shaders";
 import { load } from "../../src/home/film/load/index";
-import {
-  BEGINNINGS,
-  OPENINGS,
-  SHAPES,
-  SKETCH,
-} from "../../src/home/film/openings";
+import { BEGINNINGS, SHAPES, SKY } from "../../src/home/film/openings";
 import { start } from "../../src/home/film/scene/index";
 
-export type Shape = keyof typeof SHAPES | "sketch";
+export type Shape = keyof typeof SHAPES;
 /** One moment of the film: how it begins, the route, and the seconds since then. */
 export type Instant = readonly [
   beginning: number,
@@ -32,18 +27,24 @@ async function resize(width: number, height: number) {
   for (let i = 0; i < 3; i++) await next();
 }
 
-/** Opens the film at its first moment, where it stays. With `all`, it also gets what arrives after the first live picture. */
+/** Opens the film at its first moment, where it stays, with the file for one shape of the picture. With `all`, it also gets what arrives after the first live picture. */
 async function open(
   beginning: number,
   seed: number,
+  shape: Shape,
   width: number,
   height: number,
   all: boolean,
 ) {
   await resize(width, height);
-  const lit = kindleHere(SHADERS)!,
-    canvas = lit.gl.canvas as HTMLCanvasElement,
-    parts = load(new AbortController().signal, () => {});
+  const lit = kindleHere(SHADERS),
+    gl = lit.open()!,
+    canvas = gl.canvas as HTMLCanvasElement,
+    parts = load(
+      { n: beginning, tall: shape === "tall" },
+      new AbortController().signal,
+      () => {},
+    );
   let asked = false;
   const first: Kindled = {
     ...lit,
@@ -57,13 +58,14 @@ async function open(
   canvas.style.cssText = "display: block; width: 100%; height: 100%";
   performance.clearMarks();
   const scene = await start({
+    gl,
     kindled: all ? lit : first,
     shaders: SHADERS,
     shown: Promise.resolve(),
     canvas,
     room,
     label,
-    parts: all ? parts : { ...parts, baja: never, details: never },
+    parts: all ? parts : { ...parts, later: () => never },
     beginning,
     seed,
     playing: false,
@@ -89,27 +91,27 @@ async function open(
   };
 }
 
-/** The first live picture of a beginning in both shapes, and in that of the sketches, with some room to spare around what a window shows of it. */
+/** The first live picture of a beginning in both shapes, with some room to spare around what a window shows of it. */
 async function still(beginning: number, high: number) {
-  const { inspect, picture, close } = await open(
-      beginning,
-      1,
-      high,
-      high,
-      false,
-    ),
-    { director } = inspect,
-    pictures = {} as Record<Shape, string>;
-  for (const [shape, { wide, up }] of Object.entries({
-    ...SHAPES,
-    sketch: SKETCH,
-  })) {
-    await resize(Math.round(high * wide), high);
+  const pictures = {} as Record<Shape, string>;
+  for (const [shape, { wide, up }] of Object.entries(SHAPES) as [
+    Shape,
+    { wide: number; up: number },
+  ][]) {
+    const { inspect, picture, close } = await open(
+        beginning,
+        1,
+        shape,
+        Math.round(high * wide),
+        high,
+        false,
+      ),
+      { director } = inspect;
     director.cut(0);
     const { camera, distance } = director,
       { x, y, z } = camera.position,
       { yaw } = camera,
-      down = OPENINGS[beginning % OPENINGS.length].sky * up;
+      down = SKY * up;
     inspect.from(
       [x, y, z],
       [
@@ -119,9 +121,9 @@ async function still(beginning: number, high: number) {
       ],
       (Math.atan(up) * 360) / Math.PI,
     );
-    pictures[shape as Shape] = picture();
+    pictures[shape] = picture();
+    close();
   }
-  close();
   return pictures;
 }
 
@@ -134,6 +136,7 @@ async function moment(
   const { inspect, picture, close } = await open(
     beginning,
     seed,
+    "wide",
     width,
     height,
     true,

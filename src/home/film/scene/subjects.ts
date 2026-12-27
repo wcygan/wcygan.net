@@ -1,8 +1,10 @@
 /** Things with names: what the pointer can find, what each one is, and how the camera looks at it. */
 import type { Sight, Visit } from "./director";
+import { LANDMARKS, SANDY } from "./landmarks";
 import { Vector3, type Camera } from "./math";
-import type { LandInfo } from "../pack/land";
 import type { Person } from "./people";
+import { DRIFTERS } from "./places";
+import type { Shore } from "./shore";
 import type { Craft, Fleet, Racer } from "./traffic";
 
 export interface Subject extends Visit {
@@ -16,6 +18,8 @@ export interface Subject extends Visit {
   button?: string;
   /** Easier or harder to pick when several are close together. */
   weight?: number;
+  /** Metres from which the pointer still finds it, if not the usual ones. Things that are only a button have 0. */
+  reach?: number;
   /** Called when someone asks to see it, for things that are in many places. */
   choose?: () => void;
 }
@@ -79,6 +83,12 @@ const OWN: typeof FACTS = {
     "It keeps the time and counts the scows around the marks.",
     22,
   ],
+  ...Object.fromEntries(
+    DRIFTERS.filter(({ kind }) => kind !== "fishing").map(({ id }) => [
+      id,
+      ["Adrift", "Engine off, and nowhere to be before dark.", 22],
+    ]),
+  ),
 };
 const BUTTONS: Record<string, string> = {
   baja: "Baja 236",
@@ -98,11 +108,35 @@ const TALL: Partial<Record<string, number>> = {
   tube3: 2,
 };
 
-export function subjects(
-  land: LandInfo,
-  fleet: Fleet,
-  strollers: readonly Person[],
-): Subject[] {
+/** A boat as something with a name. */
+function sail(c: Craft, kind: string = c.kind): Subject {
+  const [name, fact, distance] = OWN[c.id] ?? FACTS[kind],
+    tall = TALL[kind] ?? 0.7,
+    at = { x: 0, y: 0, z: 0 };
+  return {
+    id: c.id,
+    name,
+    fact,
+    distance,
+    craft: c,
+    size: Math.max(c.length / 2, tall),
+    where: () => {
+      at.x = c.x;
+      at.y = c.y + tall * 0.75;
+      at.z = c.z;
+      return at;
+    },
+    button: BUTTONS[c.id],
+    weight:
+      kind === "sloop"
+        ? 0.6
+        : ["baja", "mail", "skier", "tube2", "tube3"].includes(c.kind)
+          ? 1.35
+          : 1,
+  };
+}
+
+export function subjects(fleet: Fleet, shore: Shore): Subject[] {
   const list: Subject[] = [],
     still = (
       id: string,
@@ -124,37 +158,8 @@ export function subjects(
         distance,
         ...more,
       });
-  for (const c of fleet.all) {
-    const [name, fact, distance] =
-        OWN[c.id] ?? FACTS[c.id.startsWith("mooring-") ? "sloop" : c.kind],
-      tall = TALL[c.kind] ?? 0.7,
-      at = { x: 0, y: 0, z: 0 };
-    if ((fleet.rafted as Craft[]).includes(c)) continue;
-    list.push({
-      id: c.id,
-      name,
-      fact,
-      distance,
-      craft: c,
-      size: Math.max(c.length / 2, tall),
-      where: () => {
-        at.x = c.x;
-        at.y = c.y + tall * 0.75;
-        at.z = c.z;
-        return at;
-      },
-      button: BUTTONS[c.id],
-      weight:
-        c.kind === "baja" ||
-        c.kind === "mail" ||
-        c.kind === "skier" ||
-        c.kind.startsWith("tube")
-          ? 1.35
-          : c.id.startsWith("mooring-")
-            ? 0.6
-            : 1,
-    });
-  }
+  for (const c of fleet.all)
+    if (!(fleet.rafted as Craft[]).includes(c)) list.push(sail(c));
   for (const s of fleet.parties) {
     const { id, boats } = s.party;
     still(
@@ -176,23 +181,11 @@ export function subjects(
       },
     );
   }
-  still(
-    "beach",
-    "Williams Bay beach",
-    "Sand, shade and two swim piers, at the head of the bay.",
-    205,
-    1,
-    -540,
-    34,
-    44,
-    { turn: 0.45, button: "Beach" },
-  );
   {
-    // Whoever is walking past the beach just now.
-    let who = strollers[0];
+    // Whoever is walking nearest to the Baja just now.
+    let who: Person | undefined;
     const at = { x: 0, y: 0, z: 0 },
-      far = (p: Person) =>
-        Math.hypot(p.x - 214, p.z + 566) + (p.hidden ? 1e4 : 0);
+      far = (p: Person) => Math.hypot(p.x - fleet.baja.x, p.z - fleet.baja.z);
     still(
       "path",
       "Shore Path",
@@ -206,9 +199,13 @@ export function subjects(
         turn: 0.85,
         button: "Shore Path",
         choose: () => {
-          who = strollers.reduce((a, b) => (far(b) < far(a) ? b : a));
+          who = undefined;
+          for (const p of shore.strollers())
+            if (!who || far(p) < far(who)) who = p;
         },
         where: () => {
+          if (!who) for (const p of shore.strollers()) who ??= p;
+          if (!who) return at;
           at.x = who.x;
           at.y = who.y + 1.1;
           at.z = who.z;
@@ -217,28 +214,29 @@ export function subjects(
       },
     );
   }
-  still(
-    "village",
-    "Village pier",
-    "The public pier at the head of the bay. Bring a fishing rod.",
-    78,
-    1.5,
-    -500,
-    14,
-    60,
-    { turn: 0.5 },
-  );
-  const [x, y, z] = land.yerkes;
-  still(
-    "yerkes",
-    "Yerkes Observatory",
-    "Its 40-inch refractor, opened in 1897, is the largest lens telescope ever used for astronomical research.",
-    x,
-    y + 10,
-    z,
-    38,
-    230,
-    { turn: 2.5, button: "Observatory" },
+  const places = LANDMARKS.flatMap(({ id, at: [x, z], sign, far, ...by }) => {
+    if (!sign) return [];
+    const { name, fact, high, size, from, turn } = sign;
+    still(id, name, fact, x, high, z, size, from, {
+      turn: turn ?? Math.atan2(by.x - x, by.z - z),
+      button: id === "yerkes" ? "Observatory" : undefined,
+      reach: Math.max(900, far * 1.4),
+    });
+    return list.slice(-1);
+  });
+  list.push(
+    nearest(
+      "sand",
+      "Beach",
+      places.filter((p) => SANDY.includes(p.id)),
+      fleet.baja,
+    ),
+    nearest(
+      "landmark",
+      "Landmark",
+      places.filter((p) => !SANDY.includes(p.id) && p.id !== "yerkes"),
+      fleet.baja,
+    ),
   );
   // Along the bottom in this order.
   const order = [
@@ -247,19 +245,66 @@ export function subjects(
       "cove",
       "tube-ski",
       "A-1",
-      "beach",
+      "sand",
       "path",
+      "landmark",
       "yerkes",
     ],
     place = (s: Subject) => (order.indexOf(s.id) + 99) % 99;
   return list.sort((a, b) => place(a) - place(b));
 }
 
+/** Whichever of several places is nearest to a boat. Asked again, it is the nearest of those that nobody has seen lately. */
+function nearest(
+  id: string,
+  button: string,
+  places: Subject[],
+  to: { x: number; z: number },
+): Subject {
+  const far = (s: Subject) => {
+    const { x, z } = s.where();
+    return Math.hypot(x - to.x, z - to.z);
+  };
+  const seen: Subject[] = [];
+  let now = places[0];
+  return {
+    id,
+    button,
+    reach: 0,
+    get name() {
+      return now.name;
+    },
+    get fact() {
+      return now.fact;
+    },
+    get size() {
+      return now.size;
+    },
+    get distance() {
+      return now.distance;
+    },
+    get turn() {
+      return now.turn;
+    },
+    where: () => now.where(),
+    choose() {
+      const left = places.filter((p) => !seen.includes(p));
+      now = left.reduce((a, b) => (far(b) < far(a) ? b : a));
+      seen.push(now);
+      // One is always left to go to.
+      if (seen.length > Math.min(5, places.length - 1)) seen.shift();
+    },
+  };
+}
+
 /** What the camera likes to have behind the Baja. */
-export function sights(
-  { mail, racers, courses, laps, parties }: Fleet,
-  land: LandInfo,
-): Sight[] {
+export function sights({
+  mail,
+  racers,
+  courses,
+  laps,
+  parties,
+}: Fleet): Sight[] {
   const at = { x: 0, z: 0 },
     middle = (of: Racer[]) => () =>
       [
@@ -274,7 +319,7 @@ export function sights(
         far: 380,
         wide,
         at: (soon) => {
-          b.route.at(b.s + b.speed * soon, at);
+          b.place(b.s + b.speed * soon, at);
           return [at.x, at.z];
         },
       };
@@ -291,7 +336,7 @@ export function sights(
       ...moving("mail", 1.1, 14),
       far: 420,
       at: (soon) => {
-        mail.route.at(mail.s + mail.speed * soon, at);
+        mail.place(mail.s + mail.speed * soon, at);
         return [at.x, at.z];
       },
     },
@@ -304,22 +349,33 @@ export function sights(
       wide: 40,
       at: middle(racers.filter((r) => r.course === c)),
     })),
-    { id: "beach", worth: 0.7, far: 420, at: () => [205, -545] },
-    { id: "marina", worth: 0.4, far: 380, at: () => [450, -455] },
-    { id: "village", worth: 0.5, far: 380, at: () => [78, -500] },
-    {
-      id: "yerkes",
-      worth: 0.5,
-      far: 2600,
-      at: () => [land.yerkes[0], land.yerkes[2]],
-    },
+    ...LANDMARKS.map(({ id, at, far, worth }) => ({
+      id,
+      worth,
+      far,
+      at: () => at,
+    })),
   ];
 }
 
 /** Finds the subject nearest the pointer, in pixels, favoring small and near things over big and far ones. */
 export class Finder {
   private readonly v = new Vector3();
-  constructor(readonly all: Subject[]) {}
+  /** Boats on moorings that somebody has pointed at. */
+  private readonly boats = new WeakMap<Craft, Subject>();
+  constructor(
+    readonly all: Subject[],
+    private readonly shore: Shore,
+  ) {}
+  /** All that can be pointed at now. */
+  private *now() {
+    yield* this.all;
+    for (const c of this.shore.moored()) {
+      let s = this.boats.get(c);
+      if (!s) this.boats.set(c, (s = sail(c, "sloop")));
+      yield s;
+    }
+  }
 
   find(
     px: number,
@@ -334,11 +390,11 @@ export class Finder {
       one = (height * camera.lens) / 2;
     let best: Subject | null = null,
       score = 1;
-    for (const s of this.all) {
+    for (const s of this.now()) {
       const w = s.where();
       v.set(w.x, w.y, w.z);
       const distance = v.distanceTo(camera.position);
-      if (distance > 700 && s.id !== "yerkes") continue;
+      if (distance > (s.reach ?? 700)) continue;
       camera.see(v);
       if (v.z > 1 || Math.abs(v.x) > 1.1 || Math.abs(v.y) > 1.1) continue;
       const x = (v.x * 0.5 + 0.5) * width,

@@ -1,7 +1,8 @@
 /**
- * Williams Bay on a July evening, following a boat across it. No React in here: `BayView.tsx` gives it a canvas
+ * Geneva Lake on a July evening, following a boat across it. No React in here: `BayView.tsx` gives it a canvas
  * and passes on what people do. Nothing touches `window` until `start` runs, so pages can be rendered on a server.
  */
+import { FrameBudget } from "../draw/budget";
 import { FIRST, ON } from "../draw/codes";
 import { UpperEdge } from "../draw/edge";
 import type { Kindled, Recipe } from "../draw/kindle";
@@ -9,18 +10,16 @@ import { lateRecipes } from "../draw/late";
 import { Painter, type Moment } from "../draw/painter";
 import { View } from "../draw/view";
 import type { Loading } from "../load/index";
-import type { PartName, Parts } from "../load/make";
-import { beginning } from "../openings";
+import type { JobName, Parts } from "../load/make";
+import { OPENINGS, beginning, cloudsAt } from "../openings";
 import { Anchored } from "./anchored";
+import { Blocks } from "./blocks";
+import { HARBOR } from "./cast";
 import { Cloth } from "./cloth";
 import { Copies } from "./copies";
 import { Director } from "./director";
 import { FleetView } from "./fleet";
-import { harbor } from "./harbor";
-import { HeightMap } from "./heights";
-import { DETAIL, mulberry, nothing } from "./kit";
-import { Lake } from "./lake";
-import { Relief } from "./land";
+import { DETAIL, mulberry } from "./kit";
 import { MailJumper } from "./mail";
 import { Vector3 } from "./math";
 import type { Detail } from "../readings";
@@ -50,7 +49,8 @@ export interface Listing {
 export interface Options {
   /** Resolves once the still is on the screen. Nothing may stop the page before that. */
   shown: Promise<void>;
-  /** A canvas that nothing has drawn in yet, with its shaders on the way. Closing the scene uses it up. */
+  /** A canvas that nothing has drawn in yet, and its shaders, which may still be on the way. Closing the scene uses both up. */
+  gl: WebGL2RenderingContext;
   kindled: Kindled;
   /** Those shaders. */
   shaders: readonly Recipe[];
@@ -119,11 +119,11 @@ export interface Inspect {
   watch: ((now: number, dt: number, ms: number) => void) | null;
 }
 
-/** From everything on to the least a slow device can manage. `mirror` is the size of the reflection picture. */
+/** From everything on to the least a slow device can manage. `mirror` is the size of the reflection picture. The waves throw it about so much that a larger one looks the same. */
 const LEVELS: { mirror: number; shadow: number; trees: TreeDetail }[] = [
-  { mirror: 0.5, shadow: 1, trees: { near: 62, reach: 4200 } },
-  { mirror: 0.45, shadow: 1, trees: { near: 45, reach: 4200 } },
-  { mirror: 0.33, shadow: 2, trees: { near: 28, reach: 2700 } },
+  { mirror: 0.36, shadow: 1, trees: { near: 62, reach: 4200 } },
+  { mirror: 0.33, shadow: 1, trees: { near: 45, reach: 4200 } },
+  { mirror: 0.27, shadow: 2, trees: { near: 28, reach: 2700 } },
   { mirror: 0, shadow: 3, trees: { near: 0, reach: 2200 } },
 ];
 /** On screens with fine dots, this many picture dots per dot of the screen in each direction. With four samples in each of them and a sharper finish, nobody can tell. */
@@ -134,6 +134,20 @@ const FINE = 0.75,
 const DOTS = { phone: 3, computer: 2 };
 /** Metres to each side that the shadow picture may cover. */
 const SHADOWS = [64, 100, 160, 260];
+/** How many more copies of each shape than at the start may show at once, for all that comes with the shore. */
+const SPARE: Record<string, number> = {
+  "harbor-0": 700,
+  "harbor-1": 320,
+  "harbor-2": 160,
+  sloop: 180,
+  bowrider: 60,
+  dog: 40,
+  raft: 30,
+  nowake: 24,
+  mooring: 40,
+};
+/** Blocks are fetched for where the boat will be after so many seconds. */
+const SOON = 14;
 /** Seconds without a touch before the camera leaves something else and returns to the Baja. */
 const PATIENCE = 22;
 /** Seconds that a resting pointer still points at things, and that a name stays up once the camera is there. */
@@ -154,10 +168,7 @@ const breathe = () =>
   });
 
 export async function start(o: Options): Promise<Scene> {
-  const {
-      canvas,
-      kindled: { gl },
-    } = o,
+  const { canvas, gl } = o,
     coarse = matchMedia("(pointer: coarse)").matches,
     lost = () => o.onLost?.();
   canvas.addEventListener("webglcontextlost", lost);
@@ -188,17 +199,13 @@ async function build(
   undo: (() => void)[],
   stop: () => void,
 ): Promise<Scene> {
-  const {
-      signal,
-      seed,
-      canvas,
-      kindled: { gl },
-    } = o,
+  const { signal, seed, canvas, gl } = o,
     pause = async () => {
       await breathe();
       signal?.throwIfAborted();
     },
-    { opening, boats: number } = beginning(o.beginning);
+    { opening, set } = beginning(o.beginning),
+    clouds = cloudsAt(o.beginning % OPENINGS.length);
   // While the files load, learn how often the screen can show a picture.
   const screen = new Screen();
   let count = requestAnimationFrame(function tick(now) {
@@ -210,21 +217,18 @@ async function build(
   note("code");
   const painter = new Painter(gl, coarse ? 1024 : 2048),
     edge = new UpperEdge(gl),
-    use = async <N extends PartName, T>(name: N, by: (part: Parts[N]) => T) => {
-      const part = await o.parts[name];
+    use = async <N extends JobName, T>(
+      name: N,
+      by: (part: Parts[N]) => T,
+      part = o.parts.first(name),
+    ) => {
+      const p = await part;
       signal?.throwIfAborted();
       note(name);
-      return by(part);
+      return by(p);
     };
   const parts = {
-    land: use("land", (p) => {
-      painter.setShore(p.bay.shoreNear, p.bay.shoreFar);
-      return p;
-    }),
-    shade: use("shade", (p) => {
-      painter.setShade(p);
-      return p;
-    }),
+    land: use("land", (p) => p),
     trees: use("trees", (p) => {
       painter.keep(...p.crowns);
       return p;
@@ -239,15 +243,8 @@ async function build(
       painter.keep(p.lite);
       return p;
     }),
-    near: use("near", (p) => painter.photo(p)),
-    far: use("far", (p) => painter.photo(p)),
-    clouds: use("clouds", (p) =>
-      painter.setClouds(p, (mulberry(o.beginning ^ 0x3c1f)() - 0.5) * 1.8),
-    ),
-    scenery: use("scenery", (p) => {
-      painter.keep(...Object.values(p));
-      return p;
-    }),
+    far: use("far", (p) => p),
+    clouds: use("clouds", (p) => painter.setClouds(p, clouds)),
   };
   const ready = o.shown.then(async () => {
     const programs = await o.kindled.ready();
@@ -258,29 +255,21 @@ async function build(
   for (const p of [ready, ...Object.values(parts)]) p.catch(() => {}); // each is awaited below
 
   // ---- The world
-  const [
-      { bay: land, heights, woods, spare },
-      shade,
-      { crowns, leaves },
-      shapes,
-      baja,
-    ] = await Promise.all([
-      parts.land,
-      parts.shade,
+  // Work on it begins while some of the files are still on their way. Only the blocks close by are left for the end.
+  const world = await parts.land,
+    waters = new Waters(world.room),
+    fleet = makeFleet(waters, world.round, world.lineups[set]),
+    { mail } = fleet;
+  note("fleet");
+  const [{ crowns, leaves }, shapes, baja, far] = await Promise.all([
       parts.trees,
       parts.shapes,
       parts.lite,
+      parts.far,
     ]),
-    { made } = shapes;
-  const [x0, z0, w0, d0] = land.near.area,
-    lake = new Lake(land.shoreNear, land.shoreFar, {
-      area: [x0, -(z0 + d0), w0, d0],
-      columns: shade.width,
-      data: shade.data,
-    }),
-    relief = new Relief(land, new HeightMap(heights)),
-    wind = new Wind(); // the shade picture's first row is the south edge
-  const trees = new Trees(painter, woods, crowns, lake),
+    { made } = shapes,
+    wind = new Wind(),
+    trees = new Trees(painter, crowns),
     copies = new Copies(painter);
   for (const [name, { models }] of Object.entries(made))
     copies.shape(
@@ -292,43 +281,47 @@ async function build(
           ? ON.screen | ON.shadow
           : ON.all,
       name === "board" ? shapes.board : undefined,
+      SPARE[name],
     );
   copies.shape("baja", [null, null, { body: baja.lite }]);
   for (const name of ["baja-propeller", "baja-wheel"])
     copies.shape(name, [], ON.screen);
   await pause();
-  note("world");
-  const waters = new Waters(spare),
-    fleet = makeFleet(land, waters, opening, number),
-    { mail } = fleet;
-  await pause();
-  note("fleet");
+  note("shapes there");
   const wakes = new Wakes(painter, 44),
     foam = new HullFoam(painter, 44),
     spray = new Spray(painter),
     cloth = new Cloth(painter),
-    crowd = new Crowd(painter, shapes.people);
-  // The triangles of all that stands still were made in a worker by going through the same steps.
-  harbor(
-    land,
-    copies,
-    [0, 1, 2].map((i) => made[`harbor-${i}`].length),
-    nothing,
-  );
-  const shore = new Shore({
-    land,
-    lake,
-    ground: relief.ground,
-    cloth,
-    copies,
-    crowd,
-    spray,
-    wind,
-    wood: nothing,
-    things: nothing,
-  });
+    crowd = new Crowd(painter, shapes.people),
+    shore = new Shore({
+      cloth,
+      copies,
+      crowd,
+      spray,
+      wind,
+      lengths: HARBOR.map((name) => made[name].length),
+    });
+  /** What can wait. Some of it is done after each picture, so that none is late because of it. */
+  const chores: (() => void)[] = [],
+    soon = (chore: () => void) => {
+      chores.push(chore);
+      nudge();
+    },
+    blocks = new Blocks(
+      {
+        painter,
+        parts: o.parts,
+        trees,
+        shore,
+        waters,
+        soon,
+        most: coarse ? 12 : 18,
+      },
+      world,
+      far,
+    );
   await pause();
-  note("shore");
+  note("world");
   const boats = new FleetView({
       baja,
       made,
@@ -359,12 +352,14 @@ async function build(
   note("boats");
 
   // ---- The view
-  const finder = new Finder(subjects(land, fleet, shore.strollers)),
+  const finder = new Finder(subjects(fleet, shore), shore),
     director = new Director(
       fleet.baja,
-      sights(fleet, land),
-      (x, z, soon) => Math.max(relief.top(x, z), fleet.over(x, z, soon)),
+      sights(fleet),
+      (x, z, soon) =>
+        Math.max(blocks.top(x, z), fleet.over(x, z, soon), shore.over(x, z)),
       (x, z) => waters.room(x, z),
+      (x, z, turn) => waters.reach(x, z, turn),
       opening,
       seed,
     ),
@@ -382,20 +377,25 @@ async function build(
       l = Math.hypot(way.x, way.z) || 1,
       x = at.x + (way.x * far - way.z * across) / l,
       z = at.z + (way.z * far + way.x * across) / l;
-    return lake.shore(x, z) > 5 &&
+    return blocks.shore(x, z) > 5 &&
       waters.room(x, z) > -44 &&
       Math.hypot(x - fleet.baja.x, z - fleet.baja.z) > 9
       ? ([x, z] as const)
       : null;
   };
-  const gulls = new Gulls(copies, mail, shore.perches),
+  const gulls = new Gulls(
+      copies,
+      mail,
+      () => shore.perches(),
+      (x, z) => blocks.shore(x, z),
+    ),
     fish = new Fish(copies, spray, ahead);
-  cloth.seal();
   note("boats and people");
   await pause();
 
   const pace = new Pace(),
-    beat = new Beat();
+    beat = new Beat(),
+    budget = new FrameBudget(gl);
   let ladder: Rung[] = [];
   let width = 1,
     height = 1,
@@ -413,12 +413,14 @@ async function build(
   let playing = o.playing ?? true,
     visible = true,
     awake = !document.hidden,
-    raf = 0,
+    raf: number | null = null,
     last = 0,
     dirty = true;
-  let hover: Subject | null = null,
+  let gathered = 0,
+    hover: Subject | null = null,
     visit: Subject | null = null,
-    shownSpot = "",
+    /** The one whose name is up. */
+    told: Subject | null = null,
     touched = 0,
     moved = 0,
     named = 0;
@@ -426,7 +428,7 @@ async function build(
   /** How many pixels high the picture is, and the one of what the lake mirrors. The painter makes room for them only when it paints, which is later. */
   const pixels = { picture: 1, mirror: 1 };
 
-  const size = () => {
+  const size = (faster = false) => {
     width = Math.max(1, o.room.clientWidth);
     height = Math.max(1, o.room.clientHeight);
     covered =
@@ -436,20 +438,24 @@ async function build(
       coarse ? DOTS.phone : DOTS.computer,
       Math.sqrt(8.4e6 / (width * height)),
     );
-    // Phones and tablets keep to 60 pictures a second. With more they soon get hot, and then they slow down.
+    const previous = ladder.length;
     ladder = rungs(
       dots > 1.3 ? dots * FINE : dots,
       coarse ? 1 : 0,
       LEVELS.length,
       turnsFor60(screen.turn),
-      coarse,
     );
+    // If already struggling at 60, keep the same detail when faster offers arrive.
+    if (faster && pace.step) pace.step += Math.max(0, ladder.length - previous);
     applySize();
   };
   const applySize = () => {
+    budget.reset();
+    const oldStay = stay;
     [ratio, level, stay] =
       ladder[(pace.step = Math.min(pace.step, ladder.length - 1))];
     if (held !== null) [ratio, level] = [ladder[0][0], held];
+    if (stay !== oldStay) beat.reset();
     pace.aim(stay * screen.turn, stay < turnsFor60(screen.turn));
     const [wide, high] = [width, height].map((length) =>
         Math.max(1, Math.floor(length * ratio)),
@@ -510,15 +516,18 @@ async function build(
       camera.position.z,
     );
   };
+  /** Set for a picture from anywhere, until the film plays on. */
+  let fixed: (() => void) | null = null;
   const look = (dt: number, still = false) => {
-    director.update(t, dt, still);
+    if (fixed) fixed();
+    else director.update(t, dt, still);
     see();
   };
   /** Put every boat, flag and float where it is now. */
   const settle = (dt: number) => {
     boats.update(t, dt, camera.position, view);
     anchored.update(t);
-    shore.update(t, view);
+    shore.update(t, camera.position, view);
   };
   const side = [0, 0, 0],
     up = [0, 0, 0],
@@ -542,6 +551,7 @@ async function build(
       glare: glare.now,
       gusts: wind.now,
       ways: wind.ways,
+      reach: 1,
     };
   /** Draws the film as it is after `dt` more seconds of it. `passed` seconds went by on the clock. */
   const draw = (dt: number, passed = 1 / 60) => {
@@ -567,15 +577,15 @@ async function build(
       dirty,
       director.standing,
     );
-    aimSun();
     glare.update(
       camera,
-      at.y - lake.shadeTop(at.x, at.z),
-      -lake.shore(at.x, at.z),
+      at.y - blocks.shadeTop(at.x, at.z),
+      -blocks.shore(at.x, at.z),
       dt || 1,
     );
     // What only changes slowly takes turns, so no picture has to wait for all of it.
-    const mirrored = l.mirror ? mirror.look(camera) : null,
+    const interval = turnsFor60(pace.goal),
+      mirrored = l.mirror ? mirror.look(camera) : null,
       reflect =
         !!mirrored &&
         mirror.renew(
@@ -584,10 +594,17 @@ async function build(
           fleet.all,
           dt,
           (pixels.mirror * lens) / 2,
+          2 * interval,
           dirty,
         ),
-      shadows = dirty || frame % l.shadow === 0,
-      glow = dirty || frame - glowed >= (reflect ? 3 : 2);
+      // At 120 Hz the camera and waves still move every frame. Refresh shadows
+      // at 60, or 30 when a metre at the boat covers fewer than three CSS pixels.
+      distant = scale() < 3 * director.distance && pace.goal < 18,
+      shadows =
+        dirty || frame % (interval * Math.max(l.shadow, distant ? 2 : 1)) === 0,
+      glow = dirty || frame - glowed >= 2 * interval + (reflect ? 1 : 0);
+    // Keep the light's projection paired with the shadow map it produced.
+    if (shadows) aimSun();
     if (glow) glowed = frame;
     copies.send([
       {
@@ -634,18 +651,21 @@ async function build(
         edge: sun.edge,
         shadows,
         glow,
+        reach: l.trees.reach,
       }),
     );
     dirty = false;
-    const sky = covered && o.onSky ? edge.look(8 * ratio) : null;
+    const sky =
+      covered && o.onSky && frame % interval === 0
+        ? edge.look(8 * ratio)
+        : null;
     if (sky) o.onSky!(`rgb(${sky})`);
   };
 
   // ---- Names
   const tell = (s: Subject | null) => {
-    const key = s?.id ?? "";
-    if (key === shownSpot) return;
-    shownSpot = key;
+    if (s === told) return;
+    told = s;
     measure = 15;
     o.onSpot?.(s && { id: s.id, name: s.name, fact: s.fact });
     canvas.style.cursor = hover ? "pointer" : "";
@@ -654,7 +674,7 @@ async function build(
     wide = 240,
     tallLabel = 70;
   const placeLabel = () => {
-    const s = finder.all.find((x) => x.id === shownSpot);
+    const s = told;
     if (!s) return;
     // React fills in the new words a moment later, so keep measuring for a few frames.
     if (measure > 0) {
@@ -724,7 +744,7 @@ async function build(
     return { x: (e.clientX - b.left) * scale, y: (e.clientY - b.top) * scale };
   }; // it is a little larger during the first seconds
   const touches = new Map<number, { x: number; y: number }>();
-  let grabbed: { far: number } | null = null,
+  let grabbed: { x: number; y: number; dragging: boolean } | null = null,
     spread = 0,
     blown = 0;
   const lastWater = new Vector3(1e9, 0, 0);
@@ -777,11 +797,11 @@ async function build(
     canvas.setPointerCapture(e.pointerId);
     touches.set(e.pointerId, p);
     director.catch();
-    grabbed = { far: 0 };
+    grabbed = { ...p, dragging: touches.size > 1 };
     if (touches.size === 2) {
       const [a, b] = [...touches.values()];
       spread = Math.hypot(a.x - b.x, a.y - b.y);
-      grabbed.far = 99;
+      director.hold(true);
     }
     point(p.x, p.y, e.pointerType !== "mouse");
     wake();
@@ -791,19 +811,25 @@ async function build(
       before = touches.get(e.pointerId);
     if (before && grabbed) {
       touches.set(e.pointerId, p);
-      const dx = p.x - before.x,
-        dy = p.y - before.y;
-      grabbed.far += Math.hypot(dx, dy);
       if (touches.size >= 2) {
-        director.hold(true);
         const [a, b] = [...touches.values()],
           now = Math.hypot(a.x - b.x, a.y - b.y);
         if (spread > 0 && now > 0) director.zoom(spread / now);
         spread = now;
-      } else if (grabbed.far > (e.pointerType === "mouse" ? 4 : 9)) {
-        director.hold(true);
-        director.drag(dx, dy, height);
-        canvas.style.cursor = "grabbing";
+      } else {
+        // Count the whole stroke once it is clearly a drag, even with many tiny touch events.
+        const from = grabbed.dragging ? before : grabbed,
+          dx = p.x - from.x,
+          dy = p.y - from.y;
+        if (
+          !grabbed.dragging &&
+          Math.hypot(dx, dy) > (e.pointerType === "mouse" ? 4 : 6)
+        ) {
+          grabbed.dragging = true;
+          director.hold(true);
+          canvas.style.cursor = "grabbing";
+        }
+        if (grabbed.dragging) director.drag(dx, dy, height);
       }
     }
     if (touches.size < 2) point(p.x, p.y, e.pointerType !== "mouse");
@@ -812,7 +838,7 @@ async function build(
   /** A click on open water makes a fish jump there, bigger when it is far away. */
   const poke = () => {
     const p = playing ? director.water(pointer.x, pointer.y) : null;
-    if (!p || lake.shore(p.x, p.z) < 3) return;
+    if (!p || blocks.shore(p.x, p.z) < 3) return;
     fish.jump(
       p.x,
       p.z,
@@ -830,7 +856,7 @@ async function build(
   const release = (e: PointerEvent) => {
     const tapped =
       grabbed &&
-      grabbed.far <= (e.pointerType === "mouse" ? 4 : 9) &&
+      !grabbed.dragging &&
       touches.size === 1 &&
       e.type === "pointerup";
     touches.delete(e.pointerId);
@@ -908,36 +934,26 @@ async function build(
   });
 
   // ---- The loop: runs while in view; a still picture is redrawn only when something changes.
-  let settling = 0;
+  let settling = 0,
+    /** Once the first picture is there. */
+    running = false;
   /** From 0 to 1 in the first moments, while the still gives way to this picture: the world starts to move from standing, so the two never differ. */
   let begun = 0;
   /** Until the camera leaves the place where the film begins. */
   let above = true;
-  /** What can wait. One of these is done after each picture, so that none is late because of them. */
-  const chores: (() => void)[] = [];
-  /** Draws a picture, waits until the graphics card is done, and says how many ms that took. */
-  const pixel = new Uint8Array(4),
-    cost = () => {
-      const a = performance.now();
-      draw(0);
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-      return performance.now() - a;
-    };
   const tick = (now: number) => {
-    raf = 0;
+    // Keep ownership of this frame through the chores. A chore can queue another
+    // chore and call nudge(), which must not start a second animation loop.
     if (screen.offer(now)) {
-      const rows = ladder.length;
-      size();
-      if (pace.step) {
-        pace.step += Math.max(0, ladder.length - rows);
-        applySize();
-      }
+      beat.reset();
+      size(true);
     }
     const ms = last ? now - last : stay * screen.turn;
-    if (last && ms < (stay - 0.5) * screen.turn) {
+    if (ms <= 0 || (last && stay > 1 && ms < (stay - 0.5) * screen.turn)) {
       raf = requestAnimationFrame(tick);
       return;
     }
+    budget.begin();
     last = now;
     const dt = Math.min(0.05, beat.step(ms, screen.turn) / 1000);
     settling -= dt;
@@ -975,30 +991,72 @@ async function build(
     if (visit && !director.arrived(t)) named = now;
     tell(hover ?? (now - named < NAMED * 1000 ? visit : null));
     draw(passed, dt);
+    // In the middle of a flight across the lake.
+    if (director.leap(t)) dissolve(canvas);
     placeLabel();
-    chores.shift()?.();
+    const { baja } = fleet;
+    blocks.update(
+      dt,
+      director.focus,
+      visit
+        ? visit.where()
+        : {
+            x: baja.x + baja.fx * baja.speed * SOON,
+            z: baja.z + baja.fz * baja.speed * SOON,
+          },
+    );
+    if (!playing && blocks.fading) settling = 1.5;
+    // Boats and gulls that were left behind turn up again somewhere near, but not while the camera may still be turning away from them.
+    if (t > gathered + 1 && director.arrived(t) && !director.choosing) {
+      gathered = t;
+      soon(() =>
+        fleet.gather(
+          director.focus,
+          (x, z, wide) =>
+            view.sees(x, 5, z, wide) || director.holds(x, z, wide),
+        ),
+      );
+      soon(() =>
+        gulls.gather(director.focus, (x, z) => view.sees(x, 10, z, 40)),
+      );
+    }
+    // At least one, and more of the small ones.
+    const started = performance.now();
+    do chores.shift()?.();
+    while (chores.length && performance.now() - started < 0.8);
     inspect.watch?.(now, dt, ms);
-    if (playing && held === null && pace.next(ms, ladder.length - 1, cost))
+    if (
+      playing &&
+      held === null &&
+      pace.next(ms, ladder.length - 1, budget.fits)
+    )
       applySize();
     if (playing || settling > 0 || chores.length)
       raf = requestAnimationFrame(tick);
-    else last = 0;
+    else rest();
   };
-  const wake = () => {
-    touched = performance.now();
+  /** Keeps a film that stands still going for a moment. */
+  function nudge() {
     settling = 1.5;
-    if (!raf && visible && awake) {
+    if (running && raf === null && visible && awake) {
       last = 0;
       raf = requestAnimationFrame(tick);
     }
+  }
+  const wake = () => {
+    touched = performance.now();
+    nudge();
   };
   const rest = () => {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
+    if (raf !== null) cancelAnimationFrame(raf);
+    raf = null;
     last = 0;
     pace.fresh();
+    budget.reset();
+    beat.reset();
   };
   const play = (now: boolean) => {
+    if (now) fixed = null;
     if (playing !== now) {
       playing = now;
       o.onPlaying?.(now);
@@ -1025,7 +1083,10 @@ async function build(
   };
   document.addEventListener("visibilitychange", hidden);
   undo.push(
-    rest,
+    () => {
+      running = false;
+      rest();
+    },
     () => seen.disconnect(),
     () => sized.disconnect(),
     () => document.removeEventListener("visibilitychange", hidden),
@@ -1045,6 +1106,8 @@ async function build(
       trees: trees.shown,
       people: crowd.shown,
       everyone: crowd.people.length,
+      blocks: blocks.here,
+      busy: blocks.busy,
       average: pace.average,
       goal: pace.goal,
       step: pace.step,
@@ -1070,15 +1133,18 @@ async function build(
     },
     from(eye, to, fov = 38) {
       playing = false;
+      fixed = null;
       look(0, true);
-      camera.position.set(...eye);
-      camera.lookAt(...to);
-      camera.fov = fov;
-      camera.near = 0.3;
-      camera.update();
-      see();
-      director.focus.set(...to);
-      director.distance = camera.position.distanceTo(director.focus);
+      fixed = () => {
+        camera.position.set(...eye);
+        camera.lookAt(...to);
+        camera.fov = fov;
+        camera.near = 0.3;
+        camera.update();
+        director.focus.set(...to);
+        director.distance = camera.position.distanceTo(director.focus);
+      };
+      look(0);
       settle(0);
       dirty = true;
       draw(0);
@@ -1091,41 +1157,40 @@ async function build(
   };
 
   // ---- First picture
+  /** Every block close by goes to the card as soon as it is here, but always in the same order. */
+  const close = (async () => {
+    for (const n of world.near) {
+      const block = await o.parts.first("block", n);
+      signal?.throwIfAborted();
+      blocks.begin(block);
+    }
+  })();
+  close.catch(() => {});
   t = -HEAD_START.reduce((sum, dt) => sum + dt);
   for (let i = 0; i < HEAD_START.length; i++) {
     advance(HEAD_START[i]);
-    if (i % 40 === 39) await pause();
+    if (i % 20 === 19) await pause();
   }
   t = 0;
+  note("eight seconds");
+  await close;
+  note("shore");
+  {
+    const [x, z] = opening.toward;
+    blocks.look(x, z);
+    gulls.gather({ x, z }, () => false);
+    cloth.seal();
+  }
   // This moment is what the still picture shows. From here on every visit goes its own way.
   size();
-  fleet.depart(t, seed);
+  fleet.depart(seed);
   look(0, true);
   settle(0);
   note("head start");
   o.onBuilt?.();
-  const [scenery, near, far] = await Promise.all([
-    parts.scenery,
-    parts.near,
-    parts.far,
-    parts.clouds,
-    ready,
-  ]);
+  await Promise.all([parts.clouds, ready]);
   signal?.throwIfAborted();
   note("go");
-  painter.add(scenery.piers, ON.all);
-  painter.add(scenery.lakeside, ON.screen | ON.mirror);
-  painter.add(scenery.inland, ON.screen);
-  painter.add(scenery.near, ON.screen | ON.mirror, {
-    picture: near,
-    box: land.near.area,
-    oneSided: true,
-  });
-  painter.add(scenery.far, ON.screen | ON.mirror, {
-    picture: far,
-    box: land.far.area,
-    oneSided: true,
-  });
   painter.paintForest(crowns, leaves);
   cancelAnimationFrame(count);
   o.room.append(canvas);
@@ -1140,61 +1205,67 @@ async function build(
     new Promise((done) => setTimeout(done, 100)),
   ]);
   await pause(); // it is on its way to the screen
-  // Time a few pictures, and start with as much detail as this device can keep up.
-  {
-    for (; ; pace.step++, applySize(), await pause()) {
-      const enough = stay * screen.turn * 0.9;
-      let least = Infinity;
-      // The first one after a change of size can be slow on any device, so there are always two before it counts.
-      for (
-        let i = 0, spent = 0;
-        i < 4 && (i < 2 || spent < 60) && least > enough;
-        i++
-      ) {
-        const ms = cost();
-        spent += ms;
-        least = Math.min(least, ms);
-      }
-      if (least < enough || pace.step >= ladder.length - 1) break;
-    }
-  }
   note("ready");
+  running = true;
   // The other shaders. Without them there are no wakes, no shadows near the boat, no glass, no spray and no glow.
   (async () => {
     for (const [name, recipe] of lateRecipes(o.shaders)) {
       o.kindled.add(recipe);
       const [program] = await o.kindled.ready();
       signal?.throwIfAborted();
-      chores.push(() => painter.begin(name, program));
-      wake();
+      const begin = () => soon(() => painter.begin(name, program));
+      // Without the maps of the shore there would be no water for the wind.
+      if (name === "surface") void blocks.known.then(begin);
+      else begin();
     }
     note("all shaders");
     o.kindled.snuff(false);
   })().catch(() => {});
-  // Until their details are here, all boats and people look as they do from afar.
-  use("details", ({ models, people }) => {
-    for (const [detail, figure] of people)
-      chores.push(() => crowd.fill(detail, figure));
-    for (const [name, all] of Object.entries(models))
-      chores.push(() =>
-        all.forEach(
-          (model, detail) => model && copies.fill(name, detail, model),
-        ),
-      );
-    wake();
-  }).catch(() => {});
-  use("baja", ({ body, glass, propeller, wheel }) => {
-    chores.push(
-      () => painter.keep(body),
-      () => painter.keep(glass, propeller, wheel),
-      () => {
-        copies.fill("baja-propeller", DETAIL.usual, { body: propeller });
-        copies.fill("baja-wheel", DETAIL.usual, { body: wheel });
-        copies.fill("baja", DETAIL.near, { body, glass });
+  (async () => {
+    // The whole lake, then the sharp photo of it and all of the sky.
+    await use(
+      "land",
+      (all) => {
+        blocks.grow(all);
+        fleet.learn(all.round);
       },
+      o.parts.later("land", 1),
     );
-    wake();
-  }).catch(() => {});
+    void use("far", (all) => blocks.cover(all), o.parts.later("far", 1));
+    void use(
+      "clouds",
+      (all) => soon(() => painter.setClouds(all, clouds)),
+      o.parts.later("clouds", 1),
+    );
+    // Until their details are here, all boats and people look as they do from afar.
+    void use(
+      "details",
+      ({ models, people }) => {
+        for (const [detail, figure] of people)
+          soon(() => crowd.fill(detail, figure));
+        for (const [name, all] of Object.entries(models))
+          soon(() =>
+            all.forEach(
+              (model, detail) => model && copies.fill(name, detail, model),
+            ),
+          );
+      },
+      o.parts.later("details"),
+    ).catch(() => {});
+    await use(
+      "baja",
+      ({ body, glass, propeller, wheel }) => {
+        soon(() => painter.keep(body));
+        soon(() => painter.keep(glass, propeller, wheel));
+        soon(() => {
+          copies.fill("baja-propeller", DETAIL.usual, { body: propeller });
+          copies.fill("baja-wheel", DETAIL.usual, { body: wheel });
+          copies.fill("baja", DETAIL.near, { body, glass });
+        });
+      },
+      o.parts.later("baja"),
+    );
+  })().catch(() => {});
   sized.observe(o.room);
   seen.observe(canvas);
   wake();
@@ -1216,6 +1287,21 @@ async function build(
     },
     inspect,
   };
+}
+
+/** Lays a copy of the picture over it that fades away, while the next picture already shows another place. */
+function dissolve(canvas: HTMLCanvasElement) {
+  const copy = document.createElement("canvas"),
+    { width, height } = canvas;
+  // Nobody sees how sharp something is that is leaving.
+  copy.width = Math.ceil(width / 2);
+  copy.height = Math.ceil(height / 2);
+  copy.getContext("2d")?.drawImage(canvas, 0, 0, copy.width, copy.height);
+  canvas.after(copy);
+  copy.animate(
+    { opacity: [1, 0] },
+    { duration: 900, easing: "ease-in-out" },
+  ).onfinish = () => copy.remove();
 }
 
 // A running scene can't swap its parts, so while developing, a change to any scene file reloads the page.

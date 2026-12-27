@@ -1,17 +1,17 @@
 /** Checks that what goes into the packed files comes out of them again. */
 import { expect, test } from "vitest";
-import { heightsOf } from "../load/heights";
 import { close } from "../pack/around";
 import { boat, lite } from "../pack/boat";
 import { ReadBook, WriteBook, type Book } from "../pack/book";
 import { WIDE, type Coder } from "../pack/coder";
-import { land, woods } from "../pack/land";
+import { BLOCK, cornerOf, edge, fine, land } from "../pack/lake";
 import { map, picks, rows, scatter } from "../pack/lists";
 import { mesh, type Mesh } from "../pack/mesh";
-import { HeightMap } from "../scene/heights";
-import { mulberry } from "../scene/kit";
-import { plant } from "../scene/woods";
-import { bay, file } from "./world";
+import { unbind } from "../pack/bundle";
+import { OPENINGS } from "../openings";
+import { TREE_SPAN } from "../scene/grove";
+import { mulberry, type Mesh as Drawn } from "../scene/kit";
+import { block, file, shoreline, start } from "./world";
 
 /** Writes something with one description, then reads it with the same one. */
 function there<T, F>(tell: (c: Coder, from?: F) => T, from: F): [T, number] {
@@ -149,28 +149,65 @@ test("tables, places, maps and choices come back", () => {
   ).toEqual(chosen);
 });
 
-test("the land stays the same when it is read and written again, and the boat is whole", async () => {
-  const bytes = bay.land,
-    from = new ReadBook(bytes),
-    book = new WriteBook(),
-    read = land(from),
-    map = woods(from);
-  land(book, read);
-  woods(book, map);
-  expect(Buffer.compare(book.finish(), bytes)).toBe(0);
-  // Every tree is on the ground and above the lake.
-  const { all, single } = plant(read, map, {
-    near: new HeightMap(heightsOf(read.near, 2)),
-    far: new HeightMap(heightsOf(read.far, 12)),
-  });
-  expect(single).toBe((read.trees.near.length + read.trees.far.length) / 4);
-  expect(all.length / 5 - single).toBeGreaterThan(5000);
-  for (let i = 0; i < all.length; i += 5) {
-    expect(all[i + 1]).toBeGreaterThan(0);
-    expect(all[i + 1]).toBeLessThan(120);
-    expect(all[i + 3]).toBeGreaterThan(0);
+/** Whether two lists of bytes are the same. */
+const same = (a: Uint8Array, b: Uint8Array) => Buffer.compare(a, b) === 0;
+
+test("the lake stays the same when it is read and written again", async () => {
+  const lands = [await file("lake/land.bin")];
+  for (let n = 0; n < OPENINGS.length; n++)
+    for (const tall of [false, true])
+      lands.push((await start(n, tall)).find((p) => p.kind === "land")!.bytes);
+  for (const bytes of lands) {
+    const book = new WriteBook();
+    land(book, land(new ReadBook(bytes)));
+    expect(same(book.finish(), bytes)).toBe(true);
   }
-  const { lite: afar, ...turning } = lite(new ReadBook(bay.lite) as Book);
+  for (const n of shoreline(20)) {
+    const { bytes } = unbind(await file(`lake/${n}.bin`)).find(
+        (p) => p.kind === "shapes",
+      )!,
+      book = new WriteBook();
+    fine(book, n, fine(new ReadBook(bytes), n));
+    expect(same(book.finish(), bytes)).toBe(true);
+  }
+}, 60_000);
+
+test("each block of the shore can be drawn, and fits its neighbors", async () => {
+  /** Every corner is somewhere, and every triangle has three of them. */
+  const whole = ({ corners, index }: Drawn) => {
+    if (!index.length) return; // some blocks have nothing built on them
+    const at = new Float32Array(corners);
+    let most = 0,
+      lost = 0;
+    for (const i of index) most = Math.max(most, i);
+    for (let i = 0; i < at.length; i += 8)
+      for (let k = 0; k < 3; k++) if (!Number.isFinite(at[i + k])) lost++;
+    expect(lost).toBe(0);
+    expect(most).toBeLessThan(at.length / 8);
+    expect(index.length % 3).toBe(0);
+  };
+  for (const n of shoreline(20)) {
+    const { fine, ground, built, trees } = await block(n),
+      [x0, z0] = cornerOf(n);
+    whole(ground);
+    whole(built);
+    // The plain ground around a block ends exactly where this one begins.
+    expect(2 * edge(fine.ground, n).length).toBe(fine.edge.length);
+    // Every tree is in its block, on the ground and above the lake.
+    let astray = 0;
+    for (let i = 0; i < trees.all.length; i += TREE_SPAN) {
+      const [x, y, z, high] = trees.all.subarray(i);
+      if (x < x0 || x > x0 + BLOCK || z < z0 || z > z0 + BLOCK) astray++;
+      if (!(y > 0 && y < 120 && high > 2 && high < 45)) astray++;
+    }
+    expect(astray).toBe(0);
+  }
+}, 60_000);
+
+test("the boat is whole", async () => {
+  const { lite: afar, ...turning } = lite(
+    new ReadBook(await file("lite.bin")) as Book,
+  );
   for (const v of Object.values(turning))
     expect(v.every(Number.isFinite)).toBe(true);
   const close = boat(new ReadBook(await file("baja.bin")) as Book);
@@ -186,16 +223,20 @@ test("the land stays the same when it is read and written again, and the boat is
   expect(close.body.index.length / 3).toBeLessThan(50_000);
 });
 
-test("a file that ends too early is noticed", () => {
-  const bytes = bay.land;
+test("a file that ends too early is noticed", async () => {
+  const bytes = await file("lake/land.bin");
   expect(() => land(new ReadBook(bytes.subarray(0, bytes.length / 2)))).toThrow(
     "ends too early",
   );
 });
 
-test("no picture has see-through parts, because Safari forgets their colors", () => {
-  for (const name of ["near", "far", "shade", "clouds"] as const) {
-    const text = Buffer.from(bay[name]).toString("latin1");
+test("no picture has see-through parts, because Safari forgets their colors", async () => {
+  const pictures = [await file("lake/far.bin"), await file("lake/clouds.bin")];
+  for (const n of shoreline(20))
+    for (const { kind, bytes } of unbind(await file(`lake/${n}.bin`)))
+      if (kind !== "shapes") pictures.push(bytes);
+  for (const picture of pictures) {
+    const text = Buffer.from(picture).toString("latin1");
     expect(text.slice(4, 12)).toBe("ftypavif");
     expect(text).not.toContain("auxiliary:alpha");
   }

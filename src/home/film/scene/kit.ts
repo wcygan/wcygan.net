@@ -85,8 +85,6 @@ export interface Mesh {
   corners: ArrayBuffer;
   index: Uint16Array | Uint32Array;
   /** Metres from the origin to the farthest corner. */ reach: number;
-  /** Where it was cut up, six numbers for each piece: the middle of a ball around it, the ball's radius, its first index, and how many it has. */
-  pieces?: Float32Array;
 }
 
 /** Room for `length` numbers of corners, in as few bytes as will do. */
@@ -120,85 +118,6 @@ export function join(...meshes: Mesh[]): Mesh {
     index,
     reach: Math.max(...meshes.map((m) => m.reach)),
   };
-}
-
-/** Cuts a large mesh into square pieces, `cell` metres wide, so that only those someone can see have to be drawn. */
-export function cut({ corners, index, reach }: Mesh, cell: number): Mesh {
-  const at = new Float32Array(corners),
-    from = new Uint32Array(index), // always of one kind, which browsers read much faster
-    many = from.length / 3,
-    piece = new Int32Array(many),
-    known = new Map<number, number>(),
-    squares: number[] = [],
-    sizes: number[] = [];
-  for (let t = 0, i = 0, last = NaN, n = 0; t < many; t++, i += 3) {
-    const a = 8 * from[i],
-      b = 8 * from[i + 1],
-      c = 8 * from[i + 2],
-      square =
-        Math.floor((at[a] + at[b] + at[c]) / (3 * cell)) * 4096 +
-        Math.floor((at[a + 2] + at[b + 2] + at[c + 2]) / (3 * cell));
-    if (square !== last) {
-      last = square;
-      n = known.get(square) ?? squares.length;
-      if (n === squares.length) {
-        known.set(square, n);
-        squares.push(square);
-        sizes.push(0);
-      }
-    }
-    piece[t] = n;
-    sizes[n] += 3;
-  }
-  // Pieces next to each other come one after the other, so what is in view is mostly in one go.
-  const pieces = new Float32Array(6 * squares.length),
-    next = new Int32Array(squares.length),
-    box = new Float32Array(6 * squares.length),
-    sorted = new Uint32Array(from.length);
-  let first = 0;
-  const order = squares
-    .map((_, n) => n)
-    .sort((a, b) => squares[a] - squares[b]);
-  for (const n of order) {
-    next[n] = first;
-    first += sizes[n];
-    box.fill(Infinity, 6 * n, 6 * n + 3);
-    box.fill(-Infinity, 6 * n + 3, 6 * n + 6);
-  }
-  for (let t = 0, i = 0; t < many; t++) {
-    const n = piece[t],
-      b = 6 * n;
-    for (const end = i + 3; i < end; i++) {
-      const k = from[i],
-        x = at[8 * k],
-        y = at[8 * k + 1],
-        z = at[8 * k + 2];
-      sorted[next[n]++] = k;
-      if (x < box[b]) box[b] = x;
-      if (y < box[b + 1]) box[b + 1] = y;
-      if (z < box[b + 2]) box[b + 2] = z;
-      if (x > box[b + 3]) box[b + 3] = x;
-      if (y > box[b + 4]) box[b + 4] = y;
-      if (z > box[b + 5]) box[b + 5] = z;
-    }
-  }
-  order.forEach((n, i) => {
-    const [x0, y0, z0, x1, y1, z1] = box.subarray(6 * n, 6 * n + 6);
-    pieces.set(
-      [
-        (x0 + x1) / 2,
-        (y0 + y1) / 2,
-        (z0 + z1) / 2,
-        Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2,
-        next[n] - sizes[n],
-        sizes[n],
-      ],
-      6 * i,
-    );
-  });
-  const all = room(sorted.length, corners.byteLength / 32);
-  all.set(sorted);
-  return { corners, index: all, reach, pieces };
 }
 
 /** Corners as in a Mesh, more and more of them, and the triangles between them. */

@@ -77,6 +77,8 @@ export const SIDES = 8,
   STRIP = 4;
 /** What a tree's picture shows of it: this many times the crown's width to both sides, and from `low` as high as `tall` in heights of the tree. It is seen from `tilt` radians above. */
 export const FRAME = { half: 0.62, low: -0.05, tall: 1.1, tilt: 0.13 } as const;
+/** So many blocks the maps of the shore around the boat hold from side to side. After that they begin again. */
+export const TILES = 6;
 /** Gusts from the pointer that can blow at the same time. */
 export const GUSTS = 8;
 /** Where something shows. Add them up for several places. */

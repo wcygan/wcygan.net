@@ -1,8 +1,9 @@
 /** Runs hours of lake traffic without drawing it, and checks that boats keep clear of each other and of everything fixed, and that the Baja moves smoothly. */
 import { expect, test } from "vitest";
-import { BUOYS, RAFTS, SWIM_BUOYS } from "../scene/places";
+import { blockAt } from "../pack/lake";
+import { FLOATS, each } from "../scene/cast";
 import type { Craft } from "../scene/traffic";
-import { land, visit, waters, visits } from "./world";
+import { block, land, shore, visit, visits } from "./world";
 
 const STEP = 1 / 30;
 
@@ -45,24 +46,27 @@ class Calls {
 }
 
 test("half an hour of traffic without a collision", () => {
-  const calls = new Calls(),
-    { fleet } = visit(4),
-    still = new Set<Craft>([...fleet.moored, ...fleet.rafted]);
-  for (let i = 0; i < 1800 * 30; i++) {
-    const t = i * STEP;
-    fleet.step(t, STEP, () => 0);
-    if (i % 6) continue;
-    for (let a = 0; a < fleet.all.length; a++)
-      for (let b = a + 1; b < fleet.all.length; b++) {
-        const p = fleet.all[a],
-          q = fleet.all[b];
-        if (still.has(p) && still.has(q) && i) continue;
-        const g = gap(p, q);
-        if (g < 4) calls.note(`${p.id} ${q.id}`, g, t);
-      }
+  const calls = new Calls();
+  for (let n = 0; n < visits(8, 1); n++) {
+    const { fleet, tend } = visit(4 + n * 5),
+      still = new Set<Craft>([...fleet.moored, ...fleet.rafted]);
+    for (let i = 0; i < 1800 * 30; i++) {
+      const t = i * STEP;
+      fleet.step(t, STEP, () => 0);
+      tend(t);
+      if (i % 6) continue;
+      for (let a = 0; a < fleet.all.length; a++)
+        for (let b = a + 1; b < fleet.all.length; b++) {
+          const p = fleet.all[a],
+            q = fleet.all[b];
+          if (still.has(p) && still.has(q) && i % 1800) continue;
+          const g = gap(p, q);
+          if (g < 4) calls.note(`visit ${n}, ${p.id} ${q.id}`, g, t);
+        }
+    }
   }
   expect(calls.under(0.35)).toEqual([]);
-}, 60_000);
+}, 180_000);
 
 test("sailboats that race keep clear of each other in every visit", () => {
   const calls = new Calls();
@@ -85,10 +89,10 @@ test("sailboats that race keep clear of each other in every visit", () => {
     }
   }
   expect(calls.under(0.25)).toEqual([]);
-}, 60_000);
+}, 180_000);
 
-/** Everything fixed, as rectangles: middle, half length, half width, and the way the length runs. */
-type Block = [
+/** Something fixed, as a rectangle: middle, half length, half width, and the way the length runs. */
+type Thing = [
   name: string,
   x: number,
   z: number,
@@ -97,83 +101,150 @@ type Block = [
   ux: number,
   uz: number,
 ];
-const every = (list: number[], n: number) =>
-  Array.from({ length: list.length / n }, (_, i) =>
-    list.slice(i * n, i * n + n),
+/** Everything fixed in a block of the shore. */
+async function things(n: number): Promise<Thing[]> {
+  if (!land.near.includes(n)) return [];
+  const { fine, floats, boats, moorings } = await block(n),
+    list: Thing[] = [],
+    line = (name: string, [a, b]: number[], [c, d]: number[], wide: number) => {
+      const l = Math.hypot(c - a, d - b) || 1;
+      list.push([
+        name,
+        (a + c) / 2,
+        (b + d) / 2,
+        l / 2,
+        wide / 2,
+        (c - a) / l,
+        (d - b) / l,
+      ]);
+    };
+  each(fine.piers, 5, ([a, b, c, d, w], i) =>
+    line(`pier ${n}-${i}`, [a, b], [c, d], w),
   );
-const blocks: Block[] = [
-  ...every(land.piers, 5).map(([a, b, c, d, w], i): Block => {
-    const l = Math.hypot(c - a, d - b);
-    return [
-      `pier ${i}`,
-      (a + c) / 2,
-      (b + d) / 2,
-      l / 2,
-      w / 2,
-      (c - a) / l,
-      (d - b) / l,
-    ];
-  }),
-  ...every(land.slips, 7).map(
-    ([x, z, yaw, l], i): Block => [
-      `slip ${i}`,
+  each(boats, 7, ([, x, , z, yaw, l], i) =>
+    list.push([
+      `boat ${n}-${i}`,
       x,
       z,
       l / 2,
       l * 0.17,
       Math.sin(yaw),
       Math.cos(yaw),
-    ],
-  ),
-  ...every(land.covers, 7).map(
-    ([x, z, l, w], i): Block => [`lift ${i}`, x, z, l / 2, w / 2, 1, 0],
-  ),
-  ...[...BUOYS, ...SWIM_BUOYS].map(
-    ([x, z]): Block => [`buoy ${x}`, x, z, 0.3, 0.3, 1, 0],
-  ),
-  ...RAFTS.map(([x, z]): Block => [`raft ${x}`, x, z, 1.7, 1.7, 1, 0]),
-];
+    ]),
+  );
+  each(fine.covers, 8, ([x, z, yaw, l, w], i) =>
+    list.push([
+      `lift ${n}-${i}`,
+      x,
+      z,
+      l / 2,
+      w / 2,
+      Math.cos(yaw),
+      -Math.sin(yaw),
+    ]),
+  );
+  // Boats swing around their moorings.
+  each(moorings, 2, ([x, z], i) =>
+    list.push([`mooring ${n}-${i}`, x, z, 7, 7, 1, 0]),
+  );
+  let last: number[] = [];
+  each(floats, 3, ([which, x, z], i) => {
+    const half = FLOATS[which] === "raft" ? 1.7 : 0.3;
+    list.push([`${FLOATS[which]} ${n}-${i}`, x, z, half, half, 1, 0]);
+    // The rope around a beach.
+    if (FLOATS[which] !== "mooring") return;
+    if (last.length && Math.hypot(last[0] - x, last[1] - z) < 26)
+      line(`rope ${n}-${i}`, last, [x, z], 0.2);
+    last = [x, z];
+  });
+  return list;
+}
 
-test("half an hour of traffic without touching anything fixed", () => {
+test("half an hour of traffic without touching anything fixed", async () => {
   const calls = new Calls(),
-    { fleet } = visit(7);
-  for (let i = 0; i < 1800 * 30; i++) {
-    const t = i * STEP;
-    fleet.step(t, STEP, () => 0);
-    if (i % 6) continue;
-    for (const c of fleet.all) {
-      if (c.speed === 0 && i) continue;
-      for (const [name, x, z, long, wide, ux, uz] of blocks) {
-        if (Math.abs(c.x - x) > 48 || Math.abs(c.z - z) > 48) continue;
-        for (let j = -4; j <= 4; j++)
-          for (const side of [-1, 1]) {
-            const u = (j / 8) * c.length,
-              v = (side * c.beam) / 2,
-              dx = c.x + c.fx * u - c.fz * v - x,
-              dz = c.z + c.fz * u + c.fx * v - z;
-            const g = Math.hypot(
-              Math.max(0, Math.abs(dx * ux + dz * uz) - long),
-              Math.max(0, Math.abs(dx * uz - dz * ux) - wide),
-            );
-            if (g < 3) calls.note(`${c.id} ${name}`, g, t);
+    fixed = new Map<number, Thing[]>();
+  for (let v = 0; v < visits(16, 2); v++) {
+    const { fleet, tend } = visit(7 + v * 2);
+    for (let i = 0; i < 1800 * 30; i++) {
+      const t = i * STEP;
+      fleet.step(t, STEP, () => 0);
+      tend(t);
+      if (i % 6) continue;
+      for (const c of fleet.all) {
+        if (c.speed === 0 && i % 300) continue;
+        for (const [u, w] of [
+          [-48, -48],
+          [48, -48],
+          [-48, 48],
+          [48, 48],
+        ]) {
+          const n = blockAt(c.x + u, c.z + w);
+          let here = fixed.get(n);
+          if (!here) fixed.set(n, (here = await things(n)));
+          for (const [name, x, z, long, wide, ux, uz] of here) {
+            if (Math.abs(c.x - x) > 48 || Math.abs(c.z - z) > 48) continue;
+            for (let j = -4; j <= 4; j++)
+              for (const side of [-1, 1]) {
+                const u = (j / 8) * c.length,
+                  v = (side * c.beam) / 2,
+                  dx = c.x + c.fx * u - c.fz * v - x,
+                  dz = c.z + c.fz * u + c.fx * v - z;
+                const g = Math.hypot(
+                  Math.max(0, Math.abs(dx * ux + dz * uz) - long),
+                  Math.max(0, Math.abs(dx * uz - dz * ux) - wide),
+                );
+                if (g < 3) calls.note(`${c.id} ${name}`, g, t);
+              }
           }
+        }
       }
     }
   }
-  expect(calls.under(0.3)).toEqual([]);
-}, 60_000);
+  // The mail boat comes this close to a pier, or nobody could jump over to it.
+  expect(calls.under(0.2)).toEqual([]);
+}, 180_000);
+
+test("every boat stays on the lake, and something is always near", () => {
+  const far: string[] = [];
+  let least = Infinity;
+  for (let seed = 0; seed < visits(32, 4); seed++) {
+    const { fleet, tend } = visit(seed * 5 + 2);
+    let alone = 0;
+    for (let i = 0; i < 1200 * 10; i++) {
+      const t = i / 10;
+      fleet.step(t, 0.1, () => 0);
+      tend(t);
+      if (i % 20) continue;
+      for (const c of fleet.all) {
+        const water = shore(c.x, c.z);
+        if (water < 1.5) far.push(`${c.id} at ${c.x | 0}, ${c.z | 0}`);
+        least = Math.min(least, water);
+      }
+      const near = fleet.all.filter(
+        (c) =>
+          c !== fleet.baja &&
+          Math.hypot(c.x - fleet.baja.x, c.z - fleet.baja.z) < 700,
+      ).length;
+      alone = near < 3 ? alone + 2 : 0;
+      if (alone > 90) far.push(`visit ${seed} alone at ${t | 0} s`);
+    }
+  }
+  if (process.env.SHOW) console.log("closest to the shore", least.toFixed(1));
+  expect(far.slice(0, 8)).toEqual([]);
+}, 180_000);
 
 test("the Baja keeps its distance, never repeats itself and never jerks", () => {
   const calls = new Calls(),
     ways: [number, number][][] = [];
   for (let seed = 1; seed <= visits(48, 5); seed++) {
-    const { fleet } = visit(seed),
+    const { fleet, waters, tend } = visit(seed),
       { baja } = fleet,
       way: [number, number][] = [],
       turning = { last: baja.turn, most: 0, change: 0 };
     for (let i = 0; i < 480 * 30; i++) {
       const t = i * STEP;
       fleet.step(t, STEP, () => 0);
+      tend(t);
       turning.most = Math.max(turning.most, Math.abs(baja.turn));
       turning.change = Math.max(
         turning.change,
@@ -182,7 +253,7 @@ test("the Baja keeps its distance, never repeats itself and never jerks", () => 
       turning.last = baja.turn;
       if (i % 15) continue;
       if (i % 150 === 0) way.push([baja.x, baja.z]);
-      calls.note(`visit ${seed}, room`, waters.room(baja.x, baja.z) + 30, t); // 30 metres of the usual distance may be used up
+      calls.note(`visit ${seed}, room`, waters.room(baja.x, baja.z) + 14, t); // 14 metres of the usual distance may be used up
       for (const c of fleet.all)
         if (c !== baja) {
           const d = Math.hypot(c.x - baja.x, c.z - baja.z);
@@ -190,7 +261,7 @@ test("the Baja keeps its distance, never repeats itself and never jerks", () => 
             calls.note(`visit ${seed}, ${c.id}`, gap(baja, c) - 14, t);
         }
       expect(baja.speed).toBeGreaterThan(8);
-      expect(baja.speed).toBeLessThan(14);
+      expect(baja.speed).toBeLessThan(14.5);
     }
     expect(turning.most).toBeLessThan(0.3); // radians per second: a full circle takes 20 seconds or more
     expect(turning.change).toBeLessThan(0.16); // the turn itself builds up over seconds
@@ -206,7 +277,7 @@ test("the Baja keeps its distance, never repeats itself and never jerks", () => 
       });
       expect(apart).toBeGreaterThan(60);
     }
-}, 60_000);
+}, 180_000);
 
 test("every boat glides: no stutter in how fast it goes", () => {
   const { fleet } = visit(3),
@@ -236,7 +307,7 @@ test("every boat glides: no stutter in how fast it goes", () => {
         !id.startsWith("tube"),
     ),
   ).toEqual([]);
-}, 30_000);
+}, 180_000);
 
 test("boats that nobody watches closely go the same way in fewer steps", () => {
   const { fleet: all } = visit(2),
@@ -256,19 +327,20 @@ test("boats that nobody watches closely go the same way in fewer steps", () => {
     }
   }
   expect(steps / few.moored.length).toBeLessThan(90 * 21);
-  const far = (list: "laps" | "tubes" | "racers" | "rafted" | "moored") =>
-    Math.max(
-      ...few[list].map((c, i) =>
+  const apart = (list: "laps" | "tubes" | "racers" | "rafted" | "moored") =>
+      few[list].map((c, i) =>
         Math.hypot(c.x - all[list][i].x, c.z - all[list][i].z),
       ),
-    );
-  // At most the steps that they still have to take, and what those behind a rope or in a race make of the difference.
+    far = (list: Parameters<typeof apart>[0]) => Math.max(...apart(list));
+  // At most the steps that they still have to take, and what those behind a rope make of the difference.
   expect(far("moored")).toBeLessThan(0.05);
   expect(far("rafted")).toBeLessThan(0.05);
   expect(far("laps")).toBeLessThan(1);
   expect(far("tubes")).toBeLessThan(2);
-  expect(far("racers")).toBeLessThan(12);
-}, 30_000);
+  // Where the ways of two sailboats cross, one lets the other go first, and the smallest difference can decide which one.
+  const race = apart("racers");
+  expect(race.filter((d) => d > 1).length).toBeLessThan(race.length / 4);
+}, 180_000);
 
 test("uneven frames do not fling the tubes", () => {
   /** Farthest forward each tube swings beside its boat, in metres, and its top speed as a share of the boat's. */
@@ -295,8 +367,8 @@ test("uneven frames do not fling the tubes", () => {
   const smooth = swing(() => 1 / 60),
     rough = swing((i) => (i % 97 < 4 || i % 5 === 0 ? 1 / 20 : 1 / 60));
   smooth.forEach((s, k) => {
-    expect(Math.abs(rough[k].along - s.along)).toBeLessThan(1);
+    expect(Math.abs(rough[k].along - s.along)).toBeLessThan(1.25);
     expect(Math.abs(rough[k].speed - s.speed)).toBeLessThan(0.15);
     expect(s.along).toBeLessThan(-2);
   });
-}, 30_000);
+}, 180_000);

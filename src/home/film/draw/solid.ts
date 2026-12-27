@@ -7,6 +7,7 @@ import { MADE, PART, WORN, ZONE } from "./codes";
 import {
   AIR,
   AROUND,
+  CLIP,
   DISTANT,
   GRAIN,
   HEAD,
@@ -47,8 +48,8 @@ export const POSED = /* glsl */ `
   }`;
 
 export const vertex = /* glsl */ `${HEAD}
-  ${POSED}
-  uniform vec4 uClip[4], uSunward[3], uBox; uniform float uPass, uEdge;
+  ${POSED} ${CLIP}
+  uniform vec4 uSunward[3], uBox; uniform float uPass, uEdge;
   out vec3 vWorld, vFacing, vMore, vShade; out vec4 vPaint;
   /** The color of a corner of a person, and how much it shines: skin and hair a little, cloth hardly, and glasses like glass. vMore tells how much of the sky it sees, and 1 for skin, or the place among the stripes of a shirt. */
   void dressed(int worn) {
@@ -74,12 +75,12 @@ export const vertex = /* glsl */ `${HEAD}
     else if (made == ${MADE.gull}.0) gull(at);
     #endif
     else if (made == ${MADE.gloss}.0) { if (aPaint.a > .501) vPaint.rgb *= iSkin.rgb; vPaint.a = fract(aPaint.a * 255.0 / 128.0) * 1.0079; } // the high bit marks parts that take the copy's color, the rest is gloss
-    vec4 p = vec4(at, 1.0); vWorld = vec3(dot(iX, p), dot(iY, p), dot(iZ, p));
+    vec3 from = vec3(dot(iX.xyz, at) + (iX.w - uEye.x), dot(iY.xyz, at) + (iY.w - uEye.y), dot(iZ.xyz, at) + (iZ.w - uEye.z)); vWorld = from + uEye;
     facing /= iX.xyz * iX.xyz + iY.xyz * iY.xyz + iZ.xyz * iZ.xyz; vFacing = normalize(vec3(dot(iX.xyz, facing), dot(iY.xyz, facing), dot(iZ.xyz, facing)));
-    if (made == ${MADE.lawn}.0 || made == ${MADE.hills}.0) vMore.xy = vec2(0.0, 1.0) + vec2(1.0, -1.0) * (vWorld.xz - uBox.xy) / uBox.zw;
-    if (uPass > .5 && vWorld.y < 0.0) vWorld.y *= .01; // the lake doesn't mirror what is in it
-    vec4 w = vec4(vWorld, 1.0), s = vec4(vWorld + vFacing * uEdge, 1.0); vShade = vec3(dot(uSunward[0], s), dot(uSunward[1], s), dot(uSunward[2], s));
-    gl_Position = vec4(dot(uClip[0], w), dot(uClip[1], w), dot(uClip[2], w), dot(uClip[3], w));
+    if (made == ${MADE.lawn}.0 || made == ${MADE.hills}.0) vMore.xy = (vWorld.xz - uBox.xy) / uBox.zw;
+    if (uPass > .5 && vWorld.y < 0.0) { from.y -= vWorld.y * .99; vWorld.y *= .01; } // the lake doesn't mirror what is in it
+    vec4 s = vec4(vWorld + vFacing * uEdge, 1.0); vShade = vec3(dot(uSunward[0], s), dot(uSunward[1], s), dot(uSunward[2], s));
+    gl_Position = clip(from);
     if (made == ${MADE.cloth}.0 && aPaint.a < .01 && uPass > .5) gl_Position = vec4(0.0, 0.0, -9.0, 1.0); // ropes are too thin for the small picture of what the lake mirrors
   }`;
 
@@ -102,7 +103,10 @@ export const COAT = /* glsl */ `
   }`;
 
 export const fragment = /* glsl */ `${HEAD}
-  ${AIR} ${SHADE} ${SHADOW} ${KEPT} ${GRAIN} ${DISTANT} ${SKYAT} ${AROUND} ${COAT}
+  ${AIR} ${SHADE} ${KEPT} ${GRAIN} ${DISTANT} ${SKYAT} ${AROUND} ${COAT}
+  #ifdef FINE
+  ${SHADOW}
+  #endif
   uniform sampler2D uPicture; uniform float uPass; in vec3 vWorld, vFacing, vMore, vShade; in vec4 vPaint; out vec4 color;
   /** Boards laid across each pier. The paint's last number holds the way the pier runs, as a share of half a turn. */
   vec3 boards(vec3 c) {
@@ -128,10 +132,8 @@ export const fragment = /* glsl */ `${HEAD}
     vec3 bare = max(seen - grass * LAWN, 0.0) / max(1.0 - grass, .4), turf = LAWN * clamp(dot(seen, vec3(.3, .59, .11)) / .232, .6, 1.05) * vec3(.97, 1.08, .79);
     bare *= 1.0 + (rough - .5) * .34 + (blade - .5) * .3 * nearby; turf *= 1.0 + (rough - .5) * .26 + (blade - .5) * .62 * nearby;
     turf *= 1.0 + (smoothstep(-.35, .35, sin(dot(p, vec2(.94, .34)) * 2.6 + rough * .5)) - .5) * .085 * (1.0 - smoothstep(60.0, 260.0, away)); // mown stripes
-    upright = .55 + .45 * green; // The village beach is warm sand, raked and full of footprints.
-    float beach = (1.0 - smoothstep(48.0, 56.0, abs(p.x - 205.0))) * (1.0 - smoothstep(-538.0, -530.0, p.y)) * smoothstep(-572.0, -566.0, p.y);
-    bare = mix(bare, vec3(.90, .63, .33) * (.88 + .24 * rough + (blade - .5) * .30 * nearby), beach * .9);
-    bare *= mix(mix(.62, .58, beach), 1.0, mix(smoothstep(.12, .42, vWorld.y), smoothstep(.02, .17, vWorld.y + (rough - .5) * .08), beach)); // the lake's edge is wet
+    upright = .55 + .45 * green;
+    bare *= mix(.6, 1.0, smoothstep(.04, .3, vWorld.y + (rough - .5) * .1)); // the lake's edge is wet
     return mix(bare, turf, green);
   }
   /** The lake throws the low sun back up onto hulls, in a web of light that never rests. */
