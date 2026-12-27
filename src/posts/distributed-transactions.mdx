@@ -2,7 +2,7 @@
 title: Distributed Transactions
 date: "2026-09-27T12:00:00-05:00"
 description: Committing changes across multiple shards
-idea: Everyone promises first. Only then does anyone commit.
+idea: A database that votes yes can end up waiting with a row locked.
 tags: [Distributed Systems, Databases]
 relatedReading: Database Internals
 ---
@@ -11,16 +11,16 @@ import { Sources } from "~/pieces";
 import { databaseInternals } from "~/lib/database-internals";
 import { TwoPhases } from "./distributed-transactions";
 
-[Distributed transactions](https://en.wikipedia.org/wiki/Distributed_transaction) change data on more than one database node. Say $50 moves from an account in database A to one in database B. [Two-phase commit](https://en.wikipedia.org/wiki/Two-phase_commit_protocol) gives both nodes the same outcome: commit or abort.
+Move $50 from an account in MySQL A to one in MySQL B. Both changes have to commit or both have to roll back.
 
-First, a coordinator asks each one to prepare. A node that can commit saves the change, locks the rows, and votes yes. When everyone has voted yes, the coordinator records its decision in storage that survives a restart, and then tells them to commit. If anyone votes no, it tells them to abort.
+With [two-phase commit](https://martinfowler.com/articles/patterns-of-distributed-systems/two-phase-commit.html), a coordinator first asks each database to prepare. In MySQL, `Query OK` in response to [`XA PREPARE`](https://dev.mysql.com/doc/refman/8.4/en/xa-states.html) is a promise to follow the decision.
 
-In MySQL, the coordinator asks with [`XA PREPARE`](https://dev.mysql.com/doc/refman/8.4/en/xa-states.html), and `Query OK` is a yes. Here it stops after it has told only one of the two databases:
+If either database says no, the coordinator aborts. If both say yes, it records the decision to commit before telling either one.
 
 <TwoPhases />
 
-A node that voted yes cannot give up just because it is tired of waiting. The coordinator may already have told another node to commit. Until the decision arrives, it can stay [blocked](https://www.cs.ubc.ca/~bestchai/teaching/cs416_2016w2/lectures/lecture-mar22-part2.pdf#page=2), holding its locks. When the coordinator is back, it finds the decision in its log, and tells the nodes that are still waiting.
+Suppose B commits and the coordinator stops. A [can’t safely roll back](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/tr-2003-96.pdf#page=3). B has already credited the $50. A holds its lock, so another payment from that account waits.
 
-Distributed SQL databases such as [Spanner](https://cloud.google.com/spanner), [TiDB](https://www.pingcap.com/tidb/), [YugabyteDB](https://www.yugabyte.com/), and [CockroachDB](https://www.cockroachlabs.com/product/overview/) coordinate transactions across shards, and use [consensus](/consensus) to keep copies of each shard.
+On restart, the coordinator reads its log and tells A to commit. One way to keep that decision available through a failure is to replicate the log with [consensus](/consensus).
 
 <Sources items={[databaseInternals(13)]} />

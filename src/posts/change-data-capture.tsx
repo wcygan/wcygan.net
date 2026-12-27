@@ -1,182 +1,213 @@
-import { Button, Switch } from "~/pieces";
+import { useEffect, useRef, useState } from "react";
 import {
   close,
+  curveOf,
   entryOf,
-  Ground,
+  isCalm,
   Log,
-  middle,
-  Packet,
-  pathOf,
-  Row,
-  Spot,
+  Spots,
   Stage,
-  Table,
-  Trail,
-  useServer,
-  useSlide,
-  Wire,
   type Box,
   type Live,
   type Point,
-  type Tools,
 } from "~/pieces/server";
+import {
+  Connector,
+  effectsOf,
+  Flows,
+  mouthOf,
+  eventAt,
+  System,
+  type Going,
+} from "~/pieces/systems";
 
-const users = [7, 9, 42];
-/** Every change moves one user to the other plan, and each has their turn. */
+/** A subscription changes on every write. The tables show the three users
+ * most recently updated. When the same user comes around again, the plan
+ * flips. Offset 5 is the subscription in the example. */
 const change = (n: number) => ({
-  id: users[(n + 1) % users.length]!,
-  plan: Math.floor(n / users.length) % 2 ? "free" : "pro",
+  id: n === 2 ? 42 : 1 + ((36 + n) % 99),
+  plan: n % 2 ? "pro" : "free",
 });
 const textOf = (n: number) => `${change(n).id} '${change(n).plan}'`;
-const eventOf = (n: number) => JSON.stringify(change(n));
-/** Where an entry starts in the log. Number 7 is the example in Debezium’s manual. */
+const eventOf = (n: number) =>
+  `${n}  id=${change(n).id}  plan=${change(n).plan}`;
+/** Illustrative WAL positions, starting from the example in Debezium's manual. */
 const position = (n: number) =>
-  `0/${(0x16e9058 + (n - 7) * 232).toString(16).toUpperCase()}`;
-/** The last change of each user, after so many changes. */
-const tableAt = (count: number) =>
-  users.map((id) => {
-    let n = count;
-    while (change(n).id !== id) n -= 1;
-    return n;
-  });
-
-type Reader = "cache" | "search";
-type Place = "sql" | "users" | "log" | "debezium" | "topic" | "kept" | Reader;
-/** The number of the last change that has come this far. */
-interface Far extends Record<Reader, number> {
-  changed: number;
+  `0/${(0x16e9058 + (n - 5) * 232).toString(16).toUpperCase()}`;
+const readers = ["cache", "search"] as const;
+type Reader = (typeof readers)[number];
+type Way = "log" | "users" | "debezium" | "topic" | Reader;
+type Place = "sql" | "log" | "debezium" | "topic" | "kept" | "readers" | Reader;
+interface State extends Live<Place>, Record<Reader, number> {
   logged: number;
+  changed: number;
   sent: number;
-}
-interface State extends Live<Place>, Far {
-  typing: boolean;
-  /** Whether search is running. */
   running: boolean;
+  events: readonly Going<Way>[];
 }
 
-const start = "app=# ";
-const more = "app-# ";
-const update = (n: number) =>
-  [
-    `UPDATE users SET plan = '${change(n).plan}'`,
-    `WHERE id = ${change(n).id};`,
-  ] as const;
-const all = (n: number): Far => ({
-  changed: n,
-  logged: n,
-  sent: n,
-  cache: n,
-  search: n,
-});
-/** What everyone has before the first change that a reader sees. */
-const known = 6;
-const fresh: State = {
-  ...all(known),
-  lines: [start],
-  flights: [],
-  busy: false,
-  typing: false,
-  running: true,
-  focus: null,
-  says: "The cache and search have the same plans as Postgres.",
-};
-/** What there is to see before anything moves. */
-const half: State = {
-  ...fresh,
-  ...all(known + 1),
-  search: known,
-  lines: [start + update(7)[0], more + update(7)[1], "UPDATE 1", start],
-  focus: "log",
-  says: "The change is in Postgres’s own log. The cache got it from there, and search will too.",
-};
+const start = "app=# ",
+  more = "app-# ";
+function query(n: number, elapsed: number) {
+  const one = "UPDATE users SET";
+  const two = `plan='${change(n).plan}' WHERE id=${change(n).id};`;
+  const typed = Math.floor(elapsed / 27);
+  const lines = [start + one.slice(0, typed)];
+  if (typed >= one.length) lines.push(more + two.slice(0, typed - one.length));
+  if (elapsed >= saved) lines.push("UPDATE 1", start);
+  return lines;
+}
 
-function usePipeline() {
-  const { state, now, set, run, stop } = useServer<Place, State>(half);
-
-  /** Brings every change on, from wherever it is. */
-  const flow = async ({ send, look }: Tools<Place>) => {
-    const late = now.current.search < now.current.logged - 1;
-    while (now.current.sent < now.current.logged) {
-      const n = now.current.sent + 1;
-      await send("log", "debezium", textOf(n), { ms: 1500 });
-      await look("debezium", "Debezium reads the log all the time.", 1500);
-      await send("debezium", "topic", textOf(n), { ms: 1500 });
-      set({ sent: n });
-      await look("topic", `Kafka adds the change to a list, as number ${n}.`);
-    }
-    while (now.current.cache < now.current.sent) {
-      const n = now.current.cache + 1;
-      await send("topic", "cache", textOf(n), { ms: 1700 });
-      set({ cache: n });
-      await look("cache", "The cache reads it, and has the new plan.");
-    }
-    while (now.current.running && now.current.search < now.current.sent) {
-      const n = now.current.search + 1;
-      await send("topic", "search", textOf(n), { ms: late ? 1100 : 1700 });
-      set({ search: n });
-      await look("search", `Search has read number ${n}.`, late ? 500 : 1300);
-    }
-    const { running, cache, search } = now.current;
-    if (!running && search < cache) {
-      const kept = [search + 1, cache].join(
-        search + 2 < cache ? " to " : " and ",
-      );
-      await look(
-        "kept",
-        `The cache goes on alone. Kafka keeps ${search + 1 === cache ? `number ${cache}` : kept} for search.`,
-        0,
-      );
-    } else if (running)
-      await look("log", "One log told them both, and the app told neither.", 0);
+/** The first change travels the whole way on its own. Then writes overlap.
+ * Times are for playback only. Search stops for three events in every ten. */
+const gap = 2750,
+  first = 5300,
+  saved = 2420,
+  replay = 3;
+const begins = (i: number) => (i === 0 ? 0 : first + (i - 1) * gap);
+const ways = {
+  log: [1210, 1760],
+  users: [1830, saved],
+  debezium: [1950, 2680],
+  topic: [2780, 3510],
+  cache: [3650, 4760],
+} as const;
+const between = 750;
+const caughtUp = ways.cache[1] + (replay - 1) * between;
+function atTime(ms: number): State {
+  const i = ms < first ? 0 : 1 + Math.floor((ms - first) / gap);
+  const base = Math.max(0, i - 5);
+  const events: Going<Way>[] = [];
+  const far: Record<Way, number> = {
+    log: base + 4,
+    users: base + 4,
+    debezium: base + 4,
+    topic: base + 4,
+    cache: base + 4,
+    search: base + 4,
   };
-
-  const write = () =>
-    run(async (tools) => {
-      const { type, print, send, look } = tools;
-      const n = now.current.changed + 1;
-      const [plan, where] = update(n);
-      set({ typing: true, lines: [start], flights: [] });
-      await look("sql", `The app changes the plan of user ${change(n).id}.`);
-      await type(plan, start);
-      print(more);
-      await type(where, more);
-      await send("sql", "users", textOf(n), { ms: 1300 });
-      set({ changed: n });
-      await send("users", "log", textOf(n), { ms: 1300 });
-      set({ logged: n, typing: false });
-      print("UPDATE 1", start);
-      await look("log", "Postgres writes every change to this log anyway.");
-      await look("sql", "The app is done. It told nobody else.");
-      await flow(tools);
-    });
-
-  const turn = (running: boolean) => {
-    const { typing, changed } = now.current;
-    set({
-      running,
-      flights: [],
-      // A statement that was cut off has changed nothing, unless it had.
-      logged: changed,
-      ...(typing ? { typing: false, lines: [start] } : {}),
-    });
-    return run(async (tools) => {
-      const { search } = now.current;
-      await tools.look(
+  // Just the part still in flight, independent of how long the page stays open.
+  for (let j = base; j <= i; j++) {
+    const from = begins(j);
+    const send = (
+      to: Way,
+      [start, end]: readonly [number, number],
+      wait = 0,
+    ) => {
+      const elapsed = ms - from - start - wait;
+      if (elapsed < 0) return;
+      const at = eventAt(elapsed, end - start);
+      if (at >= 1) far[to] = j + 5;
+      if (at < 2) events.push({ to, at });
+    };
+    for (const way of ["log", "users", "debezium", "topic", "cache"] as const)
+      send(way, ways[way]);
+    const held = (j % 10) - 3;
+    const delay =
+      held >= 0 && held < replay
+        ? (replay - 1 - held) * gap + held * between
+        : 0;
+    send("search", ways.cache, delay);
+  }
+  const { log: logged, users: changed, topic: sent, cache, search } = far;
+  const firstMiss = i - (i % 10) + 3;
+  const stopped = begins(firstMiss) + 2600;
+  const resume = begins(firstMiss + replay - 1) + ways.cache[0];
+  const running = ms < stopped || ms >= resume;
+  const state = {
+    lines: query(i + 5, ms - begins(i)),
+    flights: [],
+    busy: false,
+    logged,
+    changed,
+    sent,
+    cache,
+    search,
+    running,
+    events,
+  };
+  const say = (says: string, focus: Place | null = null): State => ({
+    ...state,
+    says,
+    focus,
+  });
+  if (ms < 1610)
+    return say(
+      "User 42 upgrades to pro. The app writes to Postgres.",
+      ms < 1210 ? "sql" : null,
+    );
+  if (ms < 2700)
+    return say(
+      "Postgres records the change in its write-ahead log.",
+      ms >= 1760 ? "log" : null,
+    );
+  if (ms < 4350)
+    return say(
+      "Debezium publishes the change to Kafka at offset 5.",
+      ms < 3270 ? "debezium" : ms >= 3510 ? "topic" : null,
+    );
+  if (ms < 6650)
+    return say(
+      "The cache and search both read offset 5.",
+      ms >= 4760 ? "readers" : null,
+    );
+  if (!running) {
+    if (ms < stopped + 2200)
+      return say(
+        `Search stops after offset ${search}. The cache keeps reading.`,
         "search",
-        running
-          ? `Search is back. It remembers that it has read up to ${search}.`
-          : `Search is down. It has read up to number ${search}.`,
-        now.current.sent === now.current.logged && !running ? 0 : 2200,
       );
-      if (running || now.current.sent < now.current.logged) await flow(tools);
-    });
+    return say(
+      `Kafka keeps the events search missed, starting at ${search + 1}.`,
+      // The list scrolls to make room for the next row. Let it settle
+      // before outlining the events search missed.
+      events.some(({ to, at }) => to === "topic" && at < 1.65) ? null : "kept",
+    );
+  }
+  if (ms >= resume && ms < resume + caughtUp - ways.cache[0])
+    return say(
+      `Search resumes at offset ${firstMiss + 5} and reads the events in order.`,
+      "search",
+    );
+  if (ms >= resume && ms < resume + 5300)
+    return say(
+      "Search has caught up. Both readers have the same plans.",
+      "readers",
+    );
+  if (ms < first + gap * 3)
+    return say(
+      "The next update arrives while the readers work on the last one.",
+    );
+  return say("Each reader keeps its own place in the same Kafka partition.");
+}
+/** Keep the offset when the reader scrolls away. Never advance a hidden tab
+ * or play through a backlog of frames when a tab becomes visible again. */
+const still = atTime(first - 1);
+function usePipeline() {
+  const [state, show] = useState(still);
+  const [seen, sight] = useState(false);
+  const elapsed = useRef(0);
+  useEffect(() => {
+    if (!seen) return;
+    let id = 0;
+    let last: number | undefined;
+    const frame = (t: number) => {
+      if (last !== undefined) elapsed.current += Math.min(100, t - last);
+      last = t;
+      show(atTime(elapsed.current));
+      id = requestAnimationFrame(frame);
+    };
+    id = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(id);
+  }, [seen]);
+  return {
+    state,
+    stream: (visible: boolean) => {
+      if (isCalm()) show(still);
+      else if (elapsed.current === 0) show(atTime(0));
+      sight(visible);
+    },
   };
-
-  const again = () => {
-    stop();
-    set(fresh);
-  };
-  return { state, write, turn, again, play: () => void write(), stop };
 }
 
 /** How many changes each list has room for. */
@@ -185,269 +216,257 @@ interface Layout {
   width: number;
   height: number;
   postgres: Box;
-  users: Box;
   log: Box;
+  users: Box;
   debezium: Box;
+  /** Debezium with its name, and with the arrow that ends there. */
+  named: Box;
+  /** The table is beside the log, and everything else is below them. */
+  tall?: boolean;
   kafka: Box;
   topic: Box;
-  readers: Record<Reader, { ground: Box; table: Box; lane: number }>;
-  /**
-   * To each place, from the one before it. The wire is what is between the
-   * first and the last point, which are on the two sheets.
-   */
-  ways: Record<"users" | "log" | "debezium" | "topic", readonly Point[]>;
+  readers: Record<Reader, { ground: Box; table: Box }>;
+  ways: Record<Exclude<Way, Reader>, readonly Point[]>;
 }
+/** The log, Debezium and Kafka are on one line, which parts for the cache and search. */
+const line = 140;
 const wide: Layout = {
   width: 644,
-  height: 240,
-  postgres: { x: 0, y: 0, w: 174, h: 240 },
-  users: { x: 8, y: 30, w: 158, h: 84 },
-  log: { x: 8, y: 138, w: 158, h: 94 },
-  debezium: { x: 188, y: 199, w: 84, h: 30 },
-  kafka: { x: 286, y: 64, w: 218, h: 176 },
-  topic: { x: 294, y: 94, w: 202, h: 138 },
+  height: 277,
+  postgres: { x: 1, y: 8, w: 166, h: 264 },
+  log: { x: 9, y: line - 76, w: 150, h: 94 },
+  users: { x: 9, y: 176, w: 150, h: 90 },
+  debezium: { x: 197, y: line - 21, w: 44, h: 42 },
+  named: { x: 188, y: line - 41, w: 62, h: 62 },
+  kafka: { x: 271, y: line - 91, w: 224, h: 182 },
+  topic: { x: 279, y: line - 61, w: 198, h: 138 },
   readers: {
     cache: {
-      ground: { x: 534, y: 0, w: 110, h: 100 },
-      table: { x: 542, y: 30, w: 94, h: 62 },
-      lane: 515,
+      ground: { x: 549, y: 8, w: 94, h: 124 },
+      table: { x: 554, y: 38, w: 84, h: 90 },
     },
     search: {
-      ground: { x: 534, y: 140, w: 110, h: 100 },
-      table: { x: 542, y: 170, w: 94, h: 62 },
-      lane: 522,
+      ground: { x: 549, y: 152, w: 94, h: 124 },
+      table: { x: 554, y: 182, w: 84, h: 90 },
     },
   },
   ways: {
-    users: [
-      [87, 0],
-      [87, 72],
-    ],
     log: [
-      [87, 72],
-      [87, 114],
-      [87, 138],
-      [87, 214],
+      [84, -12],
+      [84, 8],
+    ],
+    users: [
+      [84, 158],
+      [84, 176],
     ],
     debezium: [
-      [112, 214],
-      [166, 214],
-      [188, 214],
-      [230, 214],
+      [159, line],
+      [197, line],
     ],
     topic: [
-      [230, 214],
-      [272, 214],
-      [294, 214],
-      [342, 214],
+      [241, line],
+      [271, line],
     ],
   },
 };
+/** The same line, but down the page. */
+const down = 109;
 const narrow: Layout = {
   width: 342,
-  height: 398,
-  postgres: { x: 0, y: 0, w: 342, h: 132 },
-  users: { x: 8, y: 30, w: 96, h: 94 },
-  log: { x: 132, y: 30, w: 202, h: 94 },
-  debezium: { x: 108, y: 156, w: 84, h: 30 },
-  kafka: { x: 0, y: 222, w: 214, h: 176 },
-  topic: { x: 6, y: 252, w: 202, h: 138 },
+  height: 474,
+  postgres: { x: 1, y: 6, w: 340, h: 150 },
+  log: { x: 9, y: 49, w: 200, h: 94 },
+  users: { x: 247, y: 49, w: 86, h: 94 },
+  debezium: { x: down - 22, y: 184, w: 44, h: 42 },
+  named: { x: down - 22, y: 177, w: 116, h: 49 },
+  tall: true,
+  kafka: { x: 1, y: 254, w: 216, h: 177 },
+  topic: { x: 8, y: 284, w: 192, h: 138 },
   readers: {
     cache: {
-      ground: { x: 236, y: 178, w: 106, h: 100 },
-      table: { x: 244, y: 208, w: 90, h: 62 },
-      lane: 220,
+      ground: { x: 249, y: 218, w: 92, h: 124 },
+      table: { x: 253, y: 247, w: 84, h: 90 },
     },
     search: {
-      ground: { x: 236, y: 298, w: 106, h: 100 },
-      table: { x: 244, y: 328, w: 90, h: 62 },
-      lane: 226,
+      ground: { x: 249, y: 349, w: 92, h: 124 },
+      table: { x: 253, y: 378, w: 84, h: 90 },
     },
   },
   ways: {
-    users: [
-      [56, 0],
-      [56, 77],
-    ],
     log: [
-      [56, 77],
-      [56, 106],
-      [104, 106],
-      [132, 106],
-      [180, 106],
+      [171, -12],
+      [171, 6],
+    ],
+    users: [
+      [209, 125],
+      [247, 125],
     ],
     debezium: [
-      [150, 106],
-      [150, 124],
-      [150, 156],
-      [150, 171],
+      [down, 143],
+      [down, 184],
     ],
     topic: [
-      [150, 171],
-      [150, 186],
-      [150, 252],
-      [150, 374],
+      [down, 226],
+      [down, 254],
     ],
   },
 };
 
-const middleOf = ({ y, h }: Box) => y + h / 2;
-/** Where change number `n` is in the topic, which has them up to `sent`. */
-const inTopic = (l: Layout, sent: number, n: number) =>
-  entryOf(l.topic, rows.topic, sent, n);
-/**
- * What the red box goes around: the whole sheet while something is on its way
- * there, and then the line that matters.
- */
-function spotOf(l: Layout, state: State, place: Place): Box | null {
-  const { flights, cache, search, logged, sent } = state;
-  const coming = flights.some(({ to }) => to === place);
-  if (place === "sql") return null;
-  if (place === "cache" || place === "search") return l.readers[place].table;
-  if (place === "kept") {
-    const from = Math.max(search + 1, sent - rows.topic + 1);
-    const [first, last] = [from, cache].map((n) => inTopic(l, sent, n)) as [
-      Box,
-      Box,
-    ];
-    return close({ ...first, h: last.y + last.h - first.y });
-  }
-  if (place === "log" && !coming)
-    return close(entryOf(l.log, rows.log, logged, logged));
-  if (place === "topic" && !coming) return close(inTopic(l, sent, sent));
-  return l[place];
+/** The way from the open end of Kafka to one of its readers. */
+function branchOf({ kafka, readers }: Layout, reader: Reader) {
+  const { x, y, h } = readers[reader].ground;
+  return curveOf(mouthOf(kafka), [x, y + h / 2], 8);
 }
-/** From the topic, at change number `n`, to one of its readers. */
-function reading(l: Layout, sent: number, reader: Reader, n: number): Point[] {
-  const { ground, lane } = l.readers[reader];
-  // Whoever is far behind is above what there is room for.
-  const y = Math.max(middleOf(inTopic(l, sent, n)), l.topic.y + 12);
-  return [
-    [l.topic.x + l.topic.w, y],
-    [lane, y],
-    [lane, middleOf(ground)],
-    [ground.x, middleOf(ground)],
-  ];
-}
-function wayOf(l: Layout, state: State, to: Place): readonly Point[] {
-  if (to !== "cache" && to !== "search")
-    return l.ways[to as keyof Layout["ways"]];
-  const way = reading(l, state.sent, to, state[to] + 1);
-  const { table } = l.readers[to];
-  return [
-    [l.topic.x + l.topic.w - 60, way[0]![1]],
-    ...way,
-    [middle(table), middleOf(table)],
-  ];
+/** What a red box goes around: a service, or lines in a list. */
+function boxesOf(l: Layout, { search, logged, sent }: State) {
+  const [cache, other] = readers.map((reader) => {
+    // With the arrow that ends there.
+    const { x, w, ...rest } = l.readers[reader].ground;
+    return { x: x - 7, w: w + 7, ...rest };
+  });
+  const inTopic = (n: number) => entryOf(l.topic, rows.topic, sent, n);
+  const first = inTopic(Math.max(search + 1, sent - rows.topic + 1));
+  const last = inTopic(Math.max(sent, search + 1));
+  return {
+    services: {
+      debezium: l.named,
+      cache: cache!,
+      search: other!,
+      readers: { ...cache!, h: other!.y + other!.h - cache!.y },
+    },
+    lines: {
+      log: close(entryOf(l.log, rows.log, logged, logged)),
+      topic: close(inTopic(sent)),
+      kept: close({ ...first, h: last.y + last.h - first.y }),
+    },
+  };
 }
 
 function Pictured({ l, state }: { l: Layout; state: State }) {
-  const { changed, logged, running, flights, focus } = state;
-  const { users: table, log, topic, readers, ways } = l;
-  const sent = useSlide(state.sent);
-  const read = {
-    cache: useSlide(state.cache),
-    search: useSlide(state.search),
-  };
-  const trips = flights.map(({ from, to, text, at }) => ({
-    key: `${from} ${to}`,
-    points: wayOf(l, state, to),
-    text,
-    at,
-  }));
-  const newest = (n: number) => n === changed && n > known;
-  const plans = (box: Box, count: number) =>
-    tableAt(count).map((n, line) => (
-      <Row
-        key={change(n).id}
-        {...{ box, line }}
-        text={textOf(n)}
-        hot={newest(n)}
-        small
-      />
-    ));
+  const { logged, changed, sent, running, events, focus } = state;
+  const { on, grown, entering, leaving, through } = effectsOf(events);
+  const lastIn = (count: number) => (n: number) => n === count && n >= 5;
+  // Display the last three affected rows without implying that the table
+  // or index contains only three accounts.
+  const recent = (box: Box, name: string, count: number, way: Way) => (
+    <Log
+      box={box}
+      name={name}
+      rows={3}
+      first={0}
+      {...grown(count, way)}
+      textOf={textOf}
+      hot={lastIn(count)}
+    />
+  );
+  const { services, lines } = boxesOf(l, state);
   return (
     <>
-      <Ground box={l.postgres} name="Postgres" />
-      <Ground box={l.kafka} name="Kafka" />
-      <Ground box={l.debezium} name="Debezium" />
-      {(["cache", "search"] as const).map((reader) => {
-        const { ground, table } = readers[reader];
-        const off = reader === "search" && !running;
+      {/* These are behind the lines, so that they hide no arrow. */}
+      <Spots focus={focus} boxes={services} />
+      <Flows lines={[{ points: l.ways.log, events: on("log") }]} />
+      <System
+        kind="database"
+        name="Postgres"
+        box={l.postgres}
+        lit={entering("log")}
+      />
+      <Flows
+        lines={(["users", "debezium", "topic"] as const).map((way) => ({
+          points: l.ways[way],
+          events: on(way),
+        }))}
+      />
+      <Connector
+        name="Debezium"
+        box={l.debezium}
+        label={l.tall ? "right" : "above"}
+        toward={l.tall ? "down" : "right"}
+        full={
+          on("debezium").some((at) => at >= 1) || on("topic").length
+            ? through("debezium", "topic")
+            : undefined
+        }
+      />
+      <System
+        kind="queue"
+        name="Kafka"
+        box={l.kafka}
+        lit={leaving("cache", "search")}
+      />
+      <Flows
+        lines={readers.map((reader) => ({
+          points: branchOf(l, reader),
+          events: on(reader),
+          off: reader === "search" && !running,
+        }))}
+      />
+
+      <Log
+        box={l.log}
+        name="Write-ahead log"
+        rows={rows.log}
+        first={0}
+        {...grown(logged, "log")}
+        textOf={(n) => `${position(n)} ${textOf(n)}`}
+        hot={lastIn(logged)}
+      />
+      {recent(l.users, "users", changed, "users")}
+      <Log
+        box={l.topic}
+        name="Topic app.public.users"
+        rows={rows.topic}
+        first={0}
+        {...grown(sent, "topic")}
+        textOf={eventOf}
+        hot={lastIn(sent)}
+      />
+      {readers.map((reader) => {
+        const { ground, table } = l.readers[reader];
+        const down = reader === "search" && !running;
         return (
-          <g key={reader} data-down={off || undefined}>
-            <Ground
-              box={ground}
+          <g
+            key={reader}
+            data-reader={reader}
+            data-offset={state[reader]}
+            data-down={down || undefined}
+          >
+            <System
+              kind={reader}
               name={reader === "cache" ? "Cache" : "Search"}
-              note={off ? "down" : undefined}
+              box={ground}
+              down={down}
             />
-            <path
-              className="wire"
-              d={pathOf(reading(l, sent, reader, read[reader]))}
-            />
-            <Table box={table} />
-            {plans({ ...table, y: table.y - 20 }, state[reader])}
+            {recent(
+              table,
+              `${down ? "paused" : "offset"} ${state[reader]}`,
+              state[reader],
+              reader,
+            )}
           </g>
         );
       })}
-      {[ways.log, ways.debezium, ways.topic].map((way) => (
-        <Wire key={pathOf(way)} points={way.slice(1, -1)} />
-      ))}
-
-      <Table box={table} name="users" />
-      {plans(table, changed)}
-      <Log
-        box={log}
-        name="Write-ahead log"
-        rows={rows.log}
-        last={logged}
-        textOf={(n) => `${position(n)} ${textOf(n)}`}
-        hot={newest}
-      />
-      <Log
-        box={topic}
-        name="Topic app.public.users"
-        rows={rows.topic}
-        last={state.sent}
-        textOf={(n) => `${n} ${eventOf(n)}`}
-        hot={newest}
-      />
-      {(["cache", "search"] as const).map((reader) => {
-        const [[cx, cy]] = reading(l, sent, reader, read[reader]) as [Point];
-        return <circle key={reader} className="mark" {...{ cx, cy }} r={5} />;
-      })}
-
-      {trips.map(({ key, points, at }) => (
-        <Trail key={key} {...{ points, at }} />
-      ))}
-      <Spot box={focus && spotOf(l, state, focus)} />
-      {trips.map(({ key, points, at, text }) => (
-        <Packet key={key} {...{ points, at, text }} w={80} />
-      ))}
+      <Spots focus={focus} boxes={lines} />
     </>
   );
 }
 
-/** One change, from the log of Postgres to everyone who needs it. */
+/** Every write enters the log once. The two readers advance independently. */
 export function Pipeline() {
-  const { write, turn, ...live } = usePipeline();
-  const { busy, running } = live.state;
+  const live = usePipeline();
   return (
     <Stage<Place, State, Layout>
-      label="Postgres and its write-ahead log, Debezium, a Kafka topic, and the cache and search that read it"
+      label="Postgres records each update in its write-ahead log. Debezium publishes the changes to a Kafka partition. The cache keeps reading while search pauses and catches up from its last offset."
       live={live}
       layouts={{ wide, narrow }}
       rows={4}
-      draw={(l) => <Pictured l={l} state={live.state} />}
-    >
-      <Button working={busy} onClick={() => void write()}>
-        Change a plan
-      </Button>
-      <Switch
-        label="Search is running"
-        on={running}
-        onChange={(on) => void turn(on)}
-      />
-    </Stage>
+      draw={(l) => (
+        <Pictured
+          key={live.state === still ? "still" : "stream"}
+          l={l}
+          state={live.state}
+        />
+      )}
+    />
   );
 }

@@ -1,5 +1,7 @@
 flowchart TD
-  push[Push] --> tests{Tests pass?}
-  tests -- yes --> deploy[Deploy]
-  tests -- no --> fix[Fix it]
+  accTitle: A deployment
+  accDescr: A push runs the tests. Deploy if they pass. Otherwise fix the problem and push again.
+  push[Push]:::change --> tests{Tests pass?}:::decision
+  tests -- yes --> deploy[Deploy]:::success
+  tests -- no --> fix[Fix it]:::retry
   fix --> push

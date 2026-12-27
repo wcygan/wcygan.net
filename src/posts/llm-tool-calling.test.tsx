@@ -35,6 +35,7 @@ describe("a model that asks for a folder", () => {
       arguments: { path: "src/components" },
     });
     expect(texts(".tick")).toContain('fs::read_dir("src/components")');
+    expect(document.querySelector("svg.pieces-wide .check")).not.toBeNull();
     expect(rows()).toEqual(expect.arrayContaining(names));
     expect(says()).toContain("Your code read the folder");
   });
@@ -48,6 +49,10 @@ describe("a model that asks for a folder", () => {
     await press("says no");
     const text = texts("text").join("\n");
     expect(text).toContain("Blocked by user");
+    expect(document.querySelector("figure")!.ariaLabel).toContain(
+      "only the refusal",
+    );
+    expect(document.querySelector(".check")).toBeNull();
     expect(text).not.toContain("read_dir");
     for (const name of names) expect(text).not.toContain(name);
     expect(says()).toContain("never saw a file name");

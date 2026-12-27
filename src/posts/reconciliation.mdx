@@ -12,19 +12,15 @@ imageCaption: "Cleaning up a mess."
 import { Sources } from "~/pieces";
 import { Repair } from "./reconciliation";
 
-If your data gets into a messy state, you can reconcile it. A job runs every hour or every day, compares the database with data you trust, and sends a repair for each record that is wrong.
+MySQL says we have 13 units of product 3. The count we trust is 31.
 
-A repair [may arrive twice](https://kafka.apache.org/41/design/design/#message-delivery-semantics), so it has to be idempotent: applying it again changes nothing. "Set the stock to 31" is safe to repeat. "Add 18" is not.
-
-## One way to build it
-
-[Airflow](https://airflow.apache.org/) runs the job on a schedule. It uses [Trino](https://trino.io/) to find the bad records in a data lake, such as [Iceberg](https://iceberg.apache.org/) tables on [Ceph](https://ceph.io/en/), and sends the repairs to [Kafka](https://kafka.apache.org/). [Flink](https://flink.apache.org/) applies them to [MySQL](https://www.mysql.com/).
-
-[Change data capture](/change-data-capture) closes the loop. [Debezium](https://debezium.io/) streams the repaired rows back to the lake, so the next run no longer finds them.
-
-Here the lake has the stock of five products twice: the data you trust, and a copy of MySQL's table.
+Every hour, a job compares the trusted counts with a copy of MySQL’s stock table. Of the five products, only one needs a repair.
 
 <Repair />
+
+The repair [can arrive twice](https://kafka.apache.org/41/design/design/#message-delivery-semantics). Adding the missing 18 twice leaves us with 49. Setting the stock to 31 twice leaves us with 31. Setting a value is **idempotent**. Repeating the same operation has the same effect as doing it once.
+
+[Change data capture](/change-data-capture) updates the copy in the data lake. The next time the job runs, the counts agree.
 
 <Sources
   items={[

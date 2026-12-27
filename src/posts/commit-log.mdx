@@ -12,7 +12,7 @@ imageCaption: "A record of operations."
 import { Sources } from "~/pieces";
 import { Replay } from "./commit-log";
 
-When you commit, MySQL doesn't have to update its data files right away. It writes the change to the end of a [log](https://dev.mysql.com/doc/refman/8.4/en/innodb-redo-log.html), and the data files can catch up later. By default, [the log is on disk](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) before the commit finishes:
+MySQL can finish a commit before it writes the changed page to the data file. InnoDB records the change in the [redo log](https://dev.mysql.com/doc/refman/8.4/en/innodb-redo-log.html). By default, [the log is on disk](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) when `COMMIT` returns.
 
 ```sql {7}
 START TRANSACTION;
@@ -24,11 +24,11 @@ WHERE id = 42;
 COMMIT;
 ```
 
-MySQL also keeps track of a [checkpoint](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_checkpoint), the point up to which the data files are complete. After a crash, it starts there and applies the rest of the log, in order.
+MySQL also keeps track of a [checkpoint](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_checkpoint), the point up to which the data files are complete. After a crash, InnoDB starts there and replays the changes the data files still need.
 
 <Replay />
 
-The log can also hold changes from transactions that never committed. MySQL [rolls those back](https://dev.mysql.com/doc/refman/8.4/en/innodb-recovery.html).
+The log can also contain changes from transactions that never committed. InnoDB [rolls those back](https://dev.mysql.com/doc/refman/8.4/en/innodb-recovery.html).
 
 <Sources
   items={[

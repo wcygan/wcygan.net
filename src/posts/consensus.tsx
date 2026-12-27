@@ -1,30 +1,25 @@
-import { useRef } from "react";
 import { Button } from "~/pieces";
+import { Check } from "~/pieces/screen";
 import {
-  cableOf,
-  heightOf,
-  Rack,
-  reading,
-  Unit,
-  unitOf,
-  type Shelves,
-} from "~/pieces/rack";
-import {
-  Session,
-  usePlayOnce,
+  close,
+  middle,
+  rect,
+  Spots,
+  Stage,
+  Tile,
   useServer,
   type Box,
   type Live,
   type Point,
   type Tools,
 } from "~/pieces/server";
+import { ending, eventAt, Flows, System } from "~/pieces/systems";
 import {
   behind,
-  candidates,
+  elect,
   holders,
   majority,
   names,
-  votes,
   type Entry,
   type Log,
   type Machine,
@@ -32,13 +27,16 @@ import {
   type Name,
 } from "./consensus.raft";
 
-type Place = "sql" | "count" | Name;
+type Place = "sql" | "copies" | Name | `${Name}.newest`;
 interface State extends Live<Place> {
   machines: Machines;
   leader: Name | null;
   term: number;
-  /** The write to follow, and whether the client heard that it is safe. */
-  latest: { position: number; entry: Entry; safe: boolean } | null;
+  latest: { position: number; entry: Entry; committed: boolean } | null;
+  /** The followers still receiving a copy, and those who already got it. */
+  copies: readonly { to: Name; at: number }[];
+  /** A restart requested during a write or election waits for it to finish. */
+  returning: Name | null;
 }
 const shell = "$ ";
 const timeout = "Error: context deadline exceeded";
@@ -49,14 +47,18 @@ const fresh: State = {
   leader: "A",
   term: 1,
   latest: null,
+  copies: [],
+  returning: null,
   lines: [shell],
   flights: [],
   busy: false,
   focus: null,
-  says: "Five machines have the same three writes. A is the leader.",
+  says: "A leads. Each row is one server’s log of writes.",
 };
 const first: Entry = { value: "pro", term: 1 };
-/** What there is to see before anything moves. */
+const command = (value: string) => `${shell}etcdctl put plan ${value}`;
+
+/** Without motion the reader sees the moment the third copy is made. */
 const most: State = {
   ...fresh,
   machines: fresh.machines.map((machine) =>
@@ -64,447 +66,416 @@ const most: State = {
       ? { ...machine, log: [...old, first] }
       : machine,
   ),
-  latest: { position: old.length, entry: first, safe: true },
-  lines: [`${shell}etcdctl put plan pro`, "OK", shell],
-  focus: "count",
-  says: "Three of five machines have write 4, so it’s safe. D and E can catch up later.",
+  latest: { position: old.length, entry: first, committed: true },
+  lines: [command(first.value), "OK", shell],
+  copies: [
+    { to: "B", at: 2 },
+    { to: "C", at: 2 },
+  ],
+  focus: "copies",
+  says: "A, B and C have the write. A can commit before D or E replies.",
 };
-
-const list = (all: readonly { name: Name }[]) =>
-  all
-    .map(({ name }) => name)
-    .join(", ")
-    .replace(/, (\w)$/, " and $1");
-const have = (all: readonly unknown[]) => (all.length === 1 ? "has" : "have");
 
 function useCluster() {
   const { state, now, set, run, stop } = useServer<Place, State>(most);
   const find = (name: Name) =>
-    now.current.machines.find((machine) => machine.name === name)!;
-  const give = (name: Name, log: Log) =>
+    now.current.machines.find((m) => m.name === name)!;
+  const update = (name: Name, change: Partial<Machine>) =>
     set({
-      machines: now.current.machines.map((machine) =>
-        machine.name === name ? { ...machine, log } : machine,
+      machines: now.current.machines.map((m) =>
+        m.name === name ? { ...m, ...change } : m,
       ),
     });
-  const others = (name: Name) =>
-    now.current.machines.filter((m) => m.on && m.name !== name);
 
-  /** The leader brings everyone else to its own log. */
-  const repair = async ({ pause, send, look }: Tools<Place>, leader: Name) => {
-    const old = behind(now.current.machines, find(leader));
-    if (!old.length) return;
-    const { log } = find(leader);
-    const extra = old.filter((machine) => machine.log.length > log.length);
-    await look(
-      leader,
-      extra.length
-        ? `${list(extra)} ${have(extra)} a write that ${leader} doesn’t, so it has to go.`
-        : `${leader} sends ${list(old)} what they are missing.`.replace(
-            /(sends \w) what they are/,
-            "$1 what it is",
-          ),
-      2200,
+  // Overlap the sends, leaving two seconds to try a crash with either two
+  // or three copies. Slow followers start later so no copy stalls at the fork.
+  const copy = async (
+    { over, print }: Tools<Place>,
+    source: Machine,
+    targets: Machines,
+    writing: boolean,
+  ) => {
+    const arrivals = targets.map((_, i) =>
+      writing ? [1200, 3300, 5350, 6150][i]! : 1040 + i * 330,
     );
-    await Promise.all(
-      old.map(async ({ name }, i) => {
-        await pause(i * 350);
-        await send(leader, name, "log", { ms: 2400, focus: null });
-        give(name, log);
-      }),
-    );
+    const duration = arrivals.at(-1)! + ending;
+    set({ focus: null });
+    const pending = new Set(targets);
+    const done = now.current.copies;
+    await over(duration, (part) => {
+      const ms = duration * part;
+      const copies = targets.map((machine, i) => {
+        const { name: to } = machine;
+        const arrival = arrivals[i]!;
+        const delay = writing ? [0, 480, 1350, 1920][i]! : i * 190;
+        if (ms >= arrival && pending.delete(machine)) {
+          update(to, { log: source.log });
+          const { latest, machines } = now.current;
+          if (writing && latest && !latest.committed) {
+            const n = holders(machines, latest.position, latest.entry).length;
+            if (n >= majority) {
+              set({
+                latest: { ...latest, committed: true },
+                focus: "copies",
+                says: `${source.name} commits write ${latest.position + 1} and replies OK. Three copies are enough.`,
+              });
+              print("OK", shell);
+            } else
+              set({
+                says: `Two copies. A crash could still lose write ${latest.position + 1}.`,
+              });
+          }
+        }
+        return {
+          to,
+          at: eventAt(ms - delay, arrival - delay),
+        };
+      });
+      set({ copies: [...done, ...copies] });
+    });
   };
 
-  const elect = async (tools: Tools<Place>) => {
-    const { pause, send, look } = tools;
-    for (const candidate of candidates(now.current.machines)) {
-      const { name } = candidate;
-      set({ term: now.current.term + 1 });
-      await look(name, `${name} asks the others for their votes.`);
-      const yes = votes(now.current.machines, candidate);
-      const no = others(name).filter((m) => !yes.includes(m));
-      const second = { ms: 2000, focus: null, second: true };
-      await Promise.all(
-        others(name).map(async (voter, i) => {
-          await pause(i * 350);
-          await send(name, voter.name, "vote?", second);
-          await send(
-            voter.name,
-            name,
-            yes.includes(voter) ? "yes" : "no",
-            second,
-          );
-        }),
+  const repair = async (tools: Tools<Place>, leader: Name) => {
+    const source = find(leader);
+    const lagging = behind(now.current.machines, source);
+    if (!lagging.length) return;
+    const conflict = lagging.find((m) => m.log.length > source.log.length);
+    if (conflict) {
+      await tools.look(
+        `${conflict.name}.newest`,
+        `${conflict.name} must drop the write that ${leader} never received.`,
+        1150,
       );
-      if (yes.length < majority) {
-        await look(
-          name,
-          `${list(no)} refuse, because ${name} is missing a write that they have.`,
-          3000,
-        );
-        await look(
-          name,
-          `So ${name} gets ${yes.length} of 5 votes. It needs ${majority}.`,
-          2400,
-        );
-        continue;
-      }
-      set({ leader: name });
-      await look(
-        name,
-        `${name} has ${yes.length} of 5 votes, so it leads now.`,
-        2400,
-      );
-      await repair(tools, name);
-      return name;
-    }
-    return null;
-  };
-
-  /** What became of the write that was on its way when the leader stopped. */
-  const fate = async ({ print, look }: Tools<Place>, leader: Name) => {
-    const { latest } = now.current;
-    if (!latest) return;
-    const { position, entry, safe } = latest;
-    const kept = holders([find(leader)], position, entry).length;
-    if (kept) {
-      set({ latest: { ...latest, safe: true } });
-      if (!safe) print("OK", shell);
-      await look(
-        "count",
-        `Write ${position + 1} survived, because a majority had it.`,
-        0,
-      );
+      // Let the highlight clear before the entry disappears.
+      set({ focus: null });
+      await tools.pause(180);
+      // Only client writes are shown. Raft replaces the conflicting suffix
+      // when a new leader appends an entry in its own term.
+      for (const { name } of lagging) update(name, { log: source.log });
       return;
     }
-    set({ latest: null });
-    print(timeout, shell);
-    await look(
-      "sql",
-      `Write ${position + 1} is gone. It never reached a majority, and the client never got an OK.`,
-      0,
+    await tools.look(
+      leader,
+      `${leader} sends the missing writes to ${lagging.map((m) => m.name).join(" and ")}.`,
+      650,
     );
+    await copy(tools, source, lagging, false);
   };
+  const rejoin = async (tools: Tools<Place>) => {
+    const off = now.current.machines.find((m) => !m.on)!.name;
+    update(off, { on: true });
+    set({ copies: [], returning: off });
+    await tools.look(off, `${off} rejoins as a follower.`, 850);
+    await repair(tools, now.current.leader!);
+    await tools.look(off, "Now all five have the same log again.", 0);
+    set({ returning: null });
+  };
+  const perform = (work: (tools: Tools<Place>) => Promise<void>) =>
+    run(async (tools) => {
+      await work(tools);
+      if (now.current.returning) await rejoin(tools);
+    });
 
   const write = () =>
-    run(async (tools) => {
-      const { type, print, send, look, calm } = tools;
+    perform(async (tools) => {
       const leader = now.current.leader!;
-      // Those who were still behind have caught up by now.
       const { log } = find(leader);
-      for (const { name } of others(leader)) give(name, log);
+      const { latest } = now.current;
+      const followers = now.current.machines.filter(
+        (m) => m.on && m.name !== leader,
+      );
+      if (latest && !latest.committed) {
+        await copy(
+          tools,
+          find(leader),
+          behind(now.current.machines, find(leader)),
+          true,
+        );
+        await tools.look(
+          "copies",
+          `Write ${latest.position + 1} committed. All five servers have it now.`,
+          0,
+        );
+        return;
+      }
+      // Catch up from the still frame before starting the next write.
+      for (const { name } of behind(now.current.machines, find(leader)))
+        update(name, { log });
       const position = log.length;
       const value = values[(position - old.length) % values.length]!;
-      const entry: Entry = { value, term: now.current.term };
-      set({ latest: null, lines: [shell] });
-      await look("sql", "A client writes a value.", 700);
-      await type(`etcdctl put plan ${value}`, shell);
-      await send("sql", leader, value, { ms: 1800 });
-      give(leader, [...log, entry]);
-      set({ latest: { position, entry, safe: false } });
-      await look(
-        leader,
-        `The leader adds it to its log, as write ${position + 1}.`,
-        2200,
-      );
-      set({ says: "Then it sends a copy to every other machine." });
-      // The network is never equally fast for everyone.
-      const followers = others(leader);
-      const copies = followers.map(async ({ name }, i) => {
-        await send(leader, name, value, {
-          ms: [2600, 4600, 11500, 13500][i]!,
-          focus: null,
-        });
-        give(name, [...log, entry]);
-      });
-      const quick = majority - 1;
-      const slow = copies.slice(quick);
-      if (calm) await Promise.all(copies);
-      else {
-        set({ focus: "count" });
-        await Promise.all(copies.slice(0, quick));
-      }
-      set({ latest: { position, entry, safe: true } });
-      print("OK", shell);
-      await look(
-        "count",
-        `Three of five have it. That’s a majority, so it’s safe.`,
-        2600,
-      );
-      await look(
+      const entry = { value, term: now.current.term };
+      set({ latest: null, copies: [], lines: [command(value)] });
+      await tools.look(
         "sql",
-        "The client hears OK now, before the others have it.",
-        2600,
+        `A client asks ${leader} to set plan to “${value}”.`,
+        725,
       );
-      set({ focus: "count" });
-      await Promise.all(slow);
-      await look(
-        "count",
-        `Now ${followers.length === 4 ? "everyone has" : "all who are on have"} it.`,
+      update(leader, { log: [...log, entry] });
+      set({ latest: { entry, position, committed: false } });
+      await tools.look(
+        `${leader}.newest`,
+        `${leader} appends write ${position + 1} to its log.`,
+        920,
+      );
+      // With reduced motion there is no timing window for “Crash”. Stop
+      // at two copies so the reader can decide whether the third one arrives.
+      if (tools.calm && followers.length === names.length - 1) {
+        const first = followers[0]!.name;
+        update(first, { log: find(leader).log });
+        set({
+          copies: [{ to: first, at: 2 }],
+          focus: "copies",
+          says: `Two copies. Crash ${leader} now or let the write finish.`,
+        });
+        return;
+      }
+      set({ says: `${leader} sends a copy to each follower.` });
+      await copy(tools, find(leader), followers, true);
+      await tools.look(
+        "copies",
+        `All ${followers.length === 4 ? "five" : "four"} running servers have write ${position + 1} now.`,
         0,
       );
     });
 
-  const cut = () => {
-    const { leader, machines, lines } = now.current;
+  const crash = () => {
+    const { leader, latest, lines } = now.current;
+    update(leader!, { on: false });
+    // The command is complete even when the leader fails before appending it.
     const unanswered = lines.at(-1) !== shell;
     set({
-      machines: machines.map((m) =>
-        m.name === leader ? { ...m, on: false } : m,
-      ),
       leader: null,
-      flights: [],
+      copies: [],
+      lines: unanswered ? [...lines, timeout, shell] : lines,
     });
-    return run(async (tools) => {
+    return perform(async (tools) => {
       await tools.look(
         leader!,
-        `${leader} has no power, so nobody leads.`,
-        2200,
+        `${leader} crashes. The other four need a new leader.`,
+        920,
       );
-      const next = await elect(tools);
-      if (!next) return;
-      if (now.current.latest) return fate(tools, next);
-      if (unanswered) tools.print(timeout, shell);
+      const { name: next } = elect(now.current.machines);
+      const kept =
+        latest &&
+        holders([find(next)], latest.position, latest.entry).length > 0;
+      set({ leader: next, term: now.current.term + 1 });
       await tools.look(
         next,
-        unanswered
-          ? `${next} leads now. The client never got an OK, so it has to try again.`
-          : `${next} leads now, and every write is still there.`,
+        kept
+          ? `${next} is the new leader. It has write ${latest.position + 1}.`
+          : latest
+            ? `${next} wins without write ${latest.position + 1}.`
+            : `${next} is the new leader.`,
+        1150,
+      );
+      await repair(tools, next);
+      if (!kept) set({ latest: null });
+      await tools.look(
+        kept ? "copies" : next,
+        kept
+          ? `Write ${latest.position + 1} survived. No one could win without it.`
+          : latest
+            ? `Write ${latest.position + 1} never reached three servers. ${next} won without it.`
+            : unanswered
+              ? "The leader crashed before appending the write."
+              : `${next} leads now. All the committed writes survived.`,
         0,
       );
     });
   };
-
-  const start = () => {
-    const off = now.current.machines.find((m) => !m.on)!.name;
-    set({
-      machines: now.current.machines.map((m) => ({ ...m, on: true })),
-      flights: [],
-    });
-    return run(async (tools) => {
-      await tools.look(off, `${off} is back, as a follower.`, 2000);
-      const leader = now.current.leader ?? (await elect(tools))!;
-      await repair(tools, leader);
-      await tools.look(off, "Now all five have the same log again.", 0);
-    });
-  };
-
+  const restart = (name: Name) =>
+    now.current.busy ? set({ returning: name }) : void run(rejoin);
   const again = () => {
     stop();
     set(fresh);
   };
-  return { state, write, cut, start, again, play: () => void write(), stop };
+  return {
+    state,
+    write,
+    crash,
+    restart,
+    again,
+    play: () => void write(),
+    stop,
+  };
 }
 
-interface Layout extends Shelves {
-  role: number;
-  /** The first write of a log, and the space from one to the next. */
-  log: { x: number; w: number; step: number };
-  vent?: readonly [from: number, to: number];
-  /** Whether there is room for the value beside its number. */
-  long: boolean;
+interface Layout {
+  width: number;
+  height: number;
+  x: number;
+  step: number;
+  shown: number;
 }
-const wide: Layout = {
-  width: 644,
-  unit: 566,
-  servers: names.length,
-  role: 66,
-  vent: [142, 188],
-  log: { x: 204, w: 74, step: 78 },
-  long: true,
-};
-const narrow: Layout = {
-  width: 342,
-  unit: 274,
-  servers: names.length,
-  role: 56,
-  log: { x: 119, w: 30, step: 32 },
-  long: false,
-};
-/** How many writes of a log there is room for. */
-const shown = 4;
-const height = heightOf(names.length);
+const wide: Layout = { width: 644, height: 358, x: 123, step: 78, shown: 5 };
+const narrow: Layout = { width: 342, height: 358, x: 104, step: 42, shown: 4 };
+const line = (name: Name) => 58 + names.indexOf(name) * 51;
+const cell = ({ x, step }: Layout, name: Name, k: number): Box => ({
+  x: x + k * step,
+  y: line(name) - 16,
+  w: step - 2,
+  h: 32,
+});
 
-const placeOf = (l: Layout, place: Place): Box | null =>
-  place === "sql"
-    ? null
-    : place === "count"
-      ? reading
-      : unitOf(l, names.indexOf(place));
-function way(l: Layout, from: Place, to: Place): Point[] {
-  const cable = (place: Place): Point[] =>
-    place === "sql"
-      ? [
-          [l.width / 2 + 30, 0],
-          [l.width / 2 + 30, 39],
-        ]
-      : cableOf(l, names.indexOf(place as Name));
-  const start = cable(from);
-  return [...start, ...cable(to).reverse()];
+/** A separate arc for each follower. They leave the same edge and fan out. */
+function fork(l: Layout, k: number, from: Name, to: Name): Point[] {
+  const start = cell(l, from, k);
+  const x = start.x + start.w;
+  const [a, b] = [line(from), line(to)];
+  const reach = (l.width - x - 6) * (0.23 + (0.77 * Math.abs(a - b)) / 204);
+  return Array.from({ length: 55 }, (_, i) => {
+    const t = i / 54;
+    return [
+      x + 2.5 * t + 4 * t * (1 - t) * (reach - 1.25),
+      a + (b - a) * t * t * (3 - 2 * t),
+    ];
+  });
 }
-
-function Cluster({
-  layout: l,
-  state,
-  className,
-}: {
-  layout: Layout;
-  state: State;
-  className: string;
-}) {
-  const { machines, leader, latest, flights, focus } = state;
-  const trips = flights.map(({ from, to, ...rest }) => ({
-    ...rest,
-    key: `${from} ${to}`,
-    points: way(l, from, to),
-  }));
-  // What the leader has counts, and not what is left on a machine that is off.
-  const kept = Math.max(
-    ...machines
-      .filter(({ name, on }) => (leader ? name === leader : on))
-      .map(({ log }) => log.length),
-  );
-  const longest = Math.max(...machines.map(({ log }) => log.length));
-  // The last places stay free, so a new write has somewhere to go.
-  const skip = Math.max(0, longest - shown);
-  const stored = latest && holders(machines, latest.position, latest.entry);
+function Logs({ l, state }: { l: Layout; state: State }) {
+  const { machines, leader, latest, copies, focus, term } = state;
+  const main =
+    machines.find((m) => m.name === leader) ??
+    machines.reduce((a, b) => (b.log.length > a.log.length ? b : a));
+  const longest = Math.max(...machines.map((m) => m.log.length));
+  const skip = Math.max(0, longest - l.shown);
+  const newest = (latest?.position ?? longest - 1) - skip;
+  const columns = Array.from({ length: l.shown }, (_, i) => i);
+  const center = (k: number) => middle(cell(l, "A", k));
+  const log = latest
+    ? [...main.log.slice(0, latest.position), latest.entry]
+    : main.log;
+  const boxes: Record<string, Box> = {
+    copies: { x: center(newest) - 12, y: 294, w: 24, h: 20 },
+  };
+  for (const name of names) {
+    boxes[name] = { x: 7, y: line(name) - 14, w: l.x - 18, h: 28 };
+    boxes[`${name}.newest`] = close(cell(l, name, newest));
+  }
   return (
-    <svg
-      className={`pieces-drawing ${className}`}
-      viewBox={`0 0 ${l.width} ${height}`}
-      width={l.width}
-      height={height}
-      aria-hidden="true"
-    >
-      <Rack
-        l={l}
-        trips={trips}
-        focus={focus && placeOf(l, focus)}
-        shows={
-          <text className="reading" x={28} y={34}>
-            {latest
-              ? `write ${latest.position + 1}: ${stored!.length} of 5`
-              : `${kept} writes`}
-          </text>
-        }
-      >
-        {machines.map((machine, i) => (
-          <Server
-            key={machine.name}
-            layout={l}
-            machine={machine}
-            i={i}
-            skip={skip}
-            leads={machine.name === leader}
-            latest={latest}
-            talks={flights.some(
-              ({ from, to }) => from === machine.name || to === machine.name,
-            )}
-          />
-        ))}
-      </Rack>
-    </svg>
-  );
-}
-
-/** One server in the rack, with the log that is on its drive. */
-function Server({
-  layout: l,
-  machine: { name, on, log },
-  i,
-  skip,
-  leads,
-  latest,
-  talks,
-}: {
-  layout: Layout;
-  machine: Machine;
-  i: number;
-  skip: number;
-  leads: boolean;
-  latest: State["latest"];
-  talks: boolean;
-}) {
-  const box = unitOf(l, i);
-  const { y, h } = box;
-  return (
-    <Unit {...{ box, name, on, talks }}>
-      <text
-        className="role"
-        data-leads={leads || undefined}
-        x={l.role}
-        y={y + 28}
-      >
-        {!on ? "off" : leads ? "leader" : "follower"}
+    <>
+      <text className="heading" x={6} y={25}>
+        Term {term}
       </text>
-      {l.vent &&
-        [15, 23, 31].map((dy) => (
-          <path
-            key={dy}
-            className="vent"
-            d={`M${l.vent![0]} ${y + dy}H${l.vent![1]}`}
-          />
-        ))}
-      <rect
-        className="chip"
-        x={l.log.x - 5}
-        y={y + 7}
-        width={shown * l.log.step + 6}
-        height={h - 14}
-        rx={3}
-      />
-      {log.slice(skip).map((entry, k) => {
-        const position = skip + k;
-        const hot =
-          latest?.position === position &&
-          holders([{ name, on, log }], position, latest.entry).length > 0;
-        const left = l.log.x + k * l.log.step;
+      {columns.map((k) => (
+        <text key={k} className="column" x={center(k)} y={25}>
+          {k + skip + 1}
+        </text>
+      ))}
+      {leader && (
+        <Flows
+          lines={copies.map(({ to, at }) => ({
+            points: fork(l, newest, leader, to),
+            trace: true,
+            lit: at >= 1 ? 1 : 0,
+            bare: true,
+            events: at > 0 && at < 2 ? [at] : [],
+          }))}
+        />
+      )}
+      {machines.map(({ name, on, log }) => {
+        const leads = name === leader;
+        const y = line(name);
         return (
-          <g key={position} className="tile" data-read={hot || undefined}>
-            <rect x={left} y={y + 11} width={l.log.w} height={h - 22} rx={2} />
-            <text x={left + l.log.w / 2} y={y + 27}>
-              {l.long ? `${position + 1} ${entry.value}` : position + 1}
+          <g key={name}>
+            <System
+              kind="service"
+              small
+              down={!on}
+              name={name}
+              box={{ x: 6, y: y - 16, w: 32, h: 32 }}
+            />
+            <text
+              className="role"
+              x={43}
+              y={y + 4}
+              data-leads={leads || undefined}
+            >
+              {!on ? "crashed" : leads ? "leader" : "follower"}
             </text>
+            {columns.map((k) => {
+              const position = skip + k;
+              const entry = log[position];
+              const box = cell(l, name, k);
+              return entry ? (
+                <g key={position} opacity={on ? 1 : 0.84}>
+                  <Tile
+                    box={box}
+                    read={
+                      on &&
+                      position === latest?.position &&
+                      entry.term === latest.entry.term
+                    }
+                  >
+                    {entry.value}
+                  </Tile>
+                </g>
+              ) : latest?.position === position ? (
+                <rect
+                  key={position}
+                  className="board"
+                  data-none
+                  rx={3}
+                  {...rect(box)}
+                />
+              ) : null;
+            })}
           </g>
         );
       })}
-    </Unit>
+      <text className="role" x={7} y={309}>
+        Copies
+      </text>
+      <text className="role" x={7} y={341}>
+        Committed
+      </text>
+      {columns.map((k) => {
+        const i = skip + k;
+        const entry = log[i];
+        return (
+          entry && (
+            <g key={i}>
+              <text className="column" data-strong="" x={center(k)} y={309}>
+                {holders(machines, i, entry).length}
+              </text>
+              {(latest
+                ? i < latest.position || latest.committed
+                : i < main.log.length) && <Check x={center(k)} y={336} />}
+            </g>
+          )
+        );
+      })}
+      <Spots focus={focus} boxes={boxes} />
+    </>
   );
 }
 
-/** Five machines that agree on a log, and a leader that can lose its power. */
+/** Five machines that agree on a log, and a leader that can crash. */
 export function Majority() {
-  const { state, write, cut, start, again, play, stop } = useCluster();
-  const figure = useRef<HTMLElement>(null);
-  usePlayOnce(figure, { again, play, stop });
-  const { machines, leader, busy } = state;
-  const off = machines.find(({ on }) => !on);
-
+  const { write, crash, restart, ...live } = useCluster();
+  const { machines, leader, busy, returning } = live.state;
+  const off = machines.find((m) => !m.on);
+  const paused = !busy && live.state.latest?.committed === false;
   return (
-    <figure
-      ref={figure}
-      className="pieces-picture pieces-server"
-      aria-label="Five etcd servers in a rack, and the writes that each of them has"
+    <Stage<Place, State, Layout>
+      label="Each of five etcd servers has a log. Three copies commit the new write. The client can get OK while two followers are still behind."
+      live={live}
+      layouts={{ wide, narrow }}
+      rows={3}
+      draw={(l) => <Logs l={l} state={live.state} />}
     >
-      <Session lines={state.lines} rows={3} focus={state.focus === "sql"} />
-      <Cluster layout={wide} state={state} className="pieces-wide" />
-      <Cluster layout={narrow} state={state} className="pieces-narrow" />
-      <p className="pieces-now" aria-live="polite">
-        {state.says}
-      </p>
-      <div className="pieces-controls">
-        <Button working={busy} onClick={() => void write()}>
-          Write a value
-        </Button>
-        <Button
-          kind="other"
-          room="Turn A back on"
-          working={!off && !leader}
-          onClick={() => void (off ? start() : cut())}
-        >
-          {off ? `Turn ${off.name} back on` : `Cut ${leader ?? "the"}’s power`}
-        </Button>
-      </div>
-    </figure>
+      <Button room="Write a value" working={busy} onClick={() => void write()}>
+        {paused ? "Finish write" : "Write a value"}
+      </Button>
+      <Button
+        kind="other"
+        room="Restart A"
+        working={!!returning}
+        onClick={() => (off ? restart(off.name) : void crash())}
+      >
+        {returning || off
+          ? `Restart ${returning ?? off?.name}`
+          : `Crash ${leader}`}
+      </Button>
+    </Stage>
   );
 }

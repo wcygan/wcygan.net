@@ -1,7 +1,7 @@
 ---
 title: Database Indexing
 date: October 24, 2026
-description: Paying for faster database reads
+description: Finding one row in four pages
 idea: An index lets a query skip almost every row.
 tags: [Databases, Architecture, Performance]
 ---
@@ -9,21 +9,17 @@ tags: [Databases, Architecture, Performance]
 import { Sources } from "~/pieces";
 import { RowsRead, Search } from "./database-indexing";
 
-InnoDB, the engine MySQL uses by default, keeps the rows of a table in [pages](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_page), sorted by [primary key](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_primary_key). In a table of people that is their ID, so finding ID 29 is quick. Finding Zoe is not. The rows aren't sorted by name, so MySQL has to read all of them. That is a [full table scan](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_full_table_scan).
+The people in this table are sorted by ID. Where does Zoe live?
 
-A [secondary index](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html) on `name` is a smaller list, sorted by name, which holds each person's name and ID. MySQL finds Zoe in the index, gets ID 29, and looks up that ID in the table, which has the rest of her row.
-
-Both are [B-trees](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_b_tree). The page at the top says where the other pages start, so MySQL opens only the one it needs. Here, those top pages are already in memory, and everything else comes from the drive. A real page is [16 KB](https://dev.mysql.com/doc/refman/8.4/en/innodb-physical-structure.html) and holds many more rows than these three:
+With no index on `name`, MySQL checks every row. Even after it finds Zoe, it has to keep looking. There might be two.
 
 <Search />
 
-This query also wants her city, so it has to open the table. One that asks for nothing but `name` and `id` can stop at the index, which is then called a [covering index](https://dev.mysql.com/doc/refman/8.4/en/glossary.html#glos_covering_index).
+A [secondary index](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html) in MySQL’s InnoDB engine puts the names in order and keeps each person’s ID beside their name. The query follows two [B-trees](https://planetscale.com/blog/btrees-and-database-indexes), one from Zoe to ID 29 and the other from 29 to her city. In this example it reads four pages instead of seventeen.
 
-Indexes aren't free. They take up space, and every insert has to add an entry to each of them.
+## An index on two columns
 
-## Choosing an index
-
-[This Rust example](https://github.com/wcygan/examples/blob/3205ebd3742799518de1e3c616fe218d9c90d5dd/crates/conceptual-database/examples/index_strategies.rs#L27-L87) makes one million orders and answers the same query with different indexes:
+Which orders for product 7 were cancelled?
 
 ```sql
 SELECT * FROM orders
@@ -31,11 +27,11 @@ WHERE product_id = 7
   AND state = 'cancelled';
 ```
 
-There are 24 matching orders. This is how many rows each index has to read to find them:
+These four searches in [a Rust example](https://github.com/wcygan/examples/blob/3205ebd3742799518de1e3c616fe218d9c90d5dd/crates/conceptual-database/examples/index_strategies.rs#L27-L87) return the same 24 orders out of a million. The difference is how many rows each one reads.
 
 <RowsRead />
 
-An index on [both columns](https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html) goes straight to the 24. An index has to skip enough rows to be worth it, though. Change the state to `'shipped'`, which matches 90% of the orders, and the index on state is slower than reading everything.
+The index on `product_id` finds 886 orders. The query still has to check the state of each one. An [index on both columns](https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html) puts the 24 cancelled orders for product 7 together.
 
 <Sources
   items={[

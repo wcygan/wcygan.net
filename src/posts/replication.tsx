@@ -1,22 +1,28 @@
 import { Button } from "~/pieces";
+import { Check, Screen } from "~/pieces/screen";
 import {
   close,
-  Ground,
   lineOf,
   Log,
-  Packet,
-  pathOf,
   Row,
-  Spot,
+  Spots,
   Stage,
   Table,
-  Trail,
   useServer,
-  Wire,
   type Box,
   type Live,
   type Point,
+  type Tools,
+  middle,
 } from "~/pieces/server";
+import {
+  effectsOf,
+  wayOf,
+  Flows,
+  mover,
+  System,
+  type Going,
+} from "~/pieces/systems";
 
 const users = [41, 42, 43];
 /** Every write moves one user to the other plan, and each has its turn. */
@@ -33,411 +39,502 @@ const tableAt = (count: number) =>
     return n;
   });
 
-type Machine = "primary" | "replica";
-type Place = "sql" | `${Machine} ${"page" | "log"}`;
-/** How many writes have come this far. */
-interface Far {
+type Server = "Primary" | "Replica";
+type Way = "users" | "log" | "relay" | "copy";
+type Place = Way | "answer";
+interface Operation {
+  time: number;
+  server: Server;
+  action: "UPDATE" | "SELECT" | "Apply";
+  result?: string;
+}
+interface State extends Live<Place> {
+  target: number;
   changed: number;
   logged: number;
   received: number;
   applied: number;
+  history: readonly Operation[];
+  events: readonly Going<Way>[];
+  /** A query or reply travels independently of the copy between the logs. */
+  client: { at: number; reply?: string } | null;
+  reading: boolean;
 }
-interface State extends Live<Place>, Far {
-  /** Someone is typing, so nobody else can. */
-  typing: boolean;
-}
-const names = { primary: "primary> ", replica: "replica> " };
-const continued = "      -> ";
-const update = (n: number) =>
-  [
-    `UPDATE users SET plan = '${write(n).plan}'`,
-    `WHERE id = ${write(n).id};`,
-  ] as const;
-const select = (n: number) =>
-  ["SELECT plan FROM users", `WHERE id = ${write(n).id};`] as const;
-
-const all = (n: number): Far => ({
-  changed: n,
-  logged: n,
-  received: n,
-  applied: n,
-});
-/** What both servers have before the first write that a reader sees. */
 const known = 6;
 const fresh: State = {
-  ...all(known),
-  lines: [names.primary],
-  flights: [],
-  busy: false,
-  typing: false,
-  focus: null,
-  says: "Both servers have the same 6 writes.",
-};
-/** What there is to see before anything moves. */
-const behind: State = {
-  ...all(known + 1),
+  target: known + 1,
+  changed: known,
+  logged: known,
+  received: known,
   applied: known,
-  lines: [
-    names.primary + update(7)[0],
-    continued + update(7)[1],
-    "Query OK, 1 row affected",
-    names.replica + select(7)[0],
-    continued + select(7)[1],
-    write(4).plan,
-  ],
+  history: [],
+  events: [],
+  client: null,
+  reading: false,
+  lines: [],
   flights: [],
   busy: false,
-  typing: false,
-  focus: "replica log",
-  says: "The write has arrived but isn’t applied yet, so this read got the old plan.",
+  focus: null,
+  says: "Both servers have the same data.",
 };
-
+const behind: State = {
+  ...fresh,
+  changed: 7,
+  logged: 7,
+  received: 7,
+  history: [
+    { time: 1, server: "Primary", action: "UPDATE", result: "Query OK" },
+    { time: 2, server: "Primary", action: "SELECT", result: write(7).plan },
+    { time: 3, server: "Replica", action: "SELECT", result: write(4).plan },
+  ],
+  focus: "copy",
+  says: "The replica has write 7 in its log. Its table still says free.",
+};
 function useServers() {
   const { state, now, set, run, aside, stop } = useServer<Place, State>(behind);
-
-  /** Reads what the last write changed. Nothing else happens in the meantime. */
-  const read = () =>
-    aside(async ({ type, print, look }) => {
-      const { busy, focus, says, changed, applied } = now.current;
-      const [columns, where] = select(changed);
-      set({
-        typing: true,
-        focus: "sql",
-        says: busy
-          ? "Meanwhile, someone reads."
-          : "Someone reads from the replica.",
-      });
-      const last = now.current.lines.at(-1)!;
-      if (/^\w+> $/.test(last)) set({ lines: now.current.lines.slice(0, -1) });
-      print(names.replica);
-      await type(columns, names.replica);
-      print(continued);
-      await type(where, continued);
-      const had = tableAt(applied)[changed % users.length]!;
-      print(write(had).plan);
-      const { id } = write(changed);
-      if (had === changed)
-        await look("replica page", `The replica has user ${id}’s new plan.`, 0);
-      else {
-        await look("replica page", "The replica still has the old plan.", 2600);
-        // The write goes on from where it was.
-        if (busy) set({ focus, says });
-      }
-      set({ typing: false });
-    });
-
-  const apply = (n: number) =>
-    run(async ({ send, look }) => {
-      set({ typing: false });
-      await send("replica log", "replica page", textOf(n), { ms: 2200 });
-      set({ applied: n });
-      await look("replica page", "Now both have the same data again.", 0);
-    });
-
-  /** Sends one write to the primary, and follows it to the replica. */
-  const change = (reading = false) =>
-    run(async ({ calm, type, print, send, look }) => {
-      const n = now.current.changed + 1;
-      const [plan, where] = update(n);
-      set({ typing: true, lines: [names.primary] });
-      await look("sql", "The app sends a write to the primary.", 700);
-      await type(plan, names.primary);
-      print(continued);
-      await type(where, continued);
-      await send("sql", "primary page", textOf(n), { ms: 1300 });
-      set({ changed: n });
-      await look("primary page", "The row changes there first.");
-      await send("primary page", "primary log", textOf(n), { ms: 1500 });
-      set({ logged: n });
-      await look("primary log", `The binary log records it, as write ${n}.`);
-      print("Query OK, 1 row affected");
-      set({ typing: false });
-      await look("sql", "For the app, the write is done.");
-      set({ says: "But a copy still has to travel to the replica." });
-      const go = (part: readonly [number, number]) =>
-        send("primary log", "replica log", `write ${n}`, {
-          ms: 5600 * (part[1] - part[0]),
-          part,
-        });
-      if (reading && !calm) {
-        await go([0, 0.5]);
-        await read();
-        await go([0.5, 1]);
-      } else await go([0, 1]);
-      set({ received: n });
-      await look(
-        "replica log",
-        "It has arrived, but a read would still get the old plan.",
-        calm ? 0 : 3200,
-      );
-      // Without movement, this is the moment to try a read.
-      if (!calm) await apply(n);
-    });
-
-  const again = () => {
-    stop();
-    set(fresh);
+  const internal = mover<Place, Way, State>(set, {
+    users: 0,
+    log: 780,
+    relay: 2420,
+    copy: 1010,
+  });
+  const begin = (server: Server, action: Operation["action"]) => {
+    const { history } = now.current;
+    const time = (history.at(-1)?.time ?? 0) + 1;
+    set({ history: [...history.slice(-4), { time, server, action }] });
+    return time;
   };
+  const finish = (result: string) => {
+    const { history } = now.current;
+    set({
+      history: [...history.slice(0, -1), { ...history.at(-1)!, result }],
+      client: null,
+      focus: "answer",
+    });
+  };
+  const travel = async ({ over }: Tools<Place>, reply?: string) => {
+    const duration = 960;
+    set({ focus: null, client: { reply, at: 0 } });
+    await over(duration, (t) => set({ client: { reply, at: t } }));
+    if (reply) finish(reply);
+    else set({ client: null });
+  };
+  const select = async (tools: Tools<Place>, server: Server) => {
+    const { changed, applied } = now.current;
+    set({ target: changed });
+    const time = begin(server, "SELECT");
+    set({
+      says: `At t${time}, the app reads user ${write(changed).id} from the ${server.toLowerCase()}.`,
+    });
+    await travel(tools);
+    const primary = server === "Primary";
+    const n = primary ? changed : tableAt(applied)[changed % users.length]!;
+    const value = write(n).plan;
+    await tools.look(
+      primary ? "users" : "copy",
+      n === changed
+        ? `The ${server.toLowerCase()} has the new plan, ${value}.`
+        : `The replica still has the old plan, ${value}.`,
+      800,
+    );
+    await travel(tools, value);
+  };
+  // A manual read holds the replication clock, including any write in flight.
+  const read = (server: Server) =>
+    aside(async (tools) => {
+      const { busy, focus, says } = now.current;
+      set({ reading: true });
+      await select(tools, server);
+      await tools.pause(740);
+      set({ reading: false, ...(busy ? { focus, says } : {}) });
+    });
+  const apply = async (tools: Tools<Place>) => {
+    const n = now.current.received;
+    const t = begin("Replica", "Apply");
+    await internal(
+      tools,
+      `At t${t}, the replica applies write ${n} to its table.`,
+      ["relay", "copy"],
+      { to: "copy", there: { applied: n } },
+    );
+    finish(write(n).plan);
+  };
+  const change = () =>
+    run(async (tools) => {
+      const n = now.current.changed + 1;
+      set({ history: [], events: [], target: n, reading: true });
+      begin("Primary", "UPDATE");
+      set({
+        says: `At t1, the app changes user ${write(n).id}’s plan to ${write(n).plan}.`,
+      });
+      await travel(tools);
+      set({ changed: n });
+      await internal(tools, null, ["users", "log"], {
+        to: "log",
+        there: { logged: n },
+      });
+      set({ says: "The primary commits the write and replies to the app." });
+      await travel(tools, "Query OK");
+      await tools.pause(750);
+      // The primary can answer a read while the replica copies the binary log.
+      await Promise.all([
+        internal(tools, null, ["log", null], {
+          to: "relay",
+          there: { received: n },
+        }),
+        select(tools, "Primary"),
+      ]);
+      set({ reading: false });
+      await tools.look(
+        "relay",
+        "The relay log has the write. The replica’s table is still a write behind.",
+        2000,
+      );
+      if (tools.calm) return;
+      set({ reading: true });
+      await select(tools, "Replica");
+      set({ reading: false });
+      await tools.pause(1350);
+      set({ reading: true });
+      await apply(tools);
+      await tools.pause(480);
+      await select(tools, "Replica");
+      set({
+        reading: false,
+        says: `Both servers now return ${write(n).plan} for user ${write(n).id}.`,
+      });
+    });
+  const press = () =>
+    void (now.current.received > now.current.applied
+      ? run(async (tools) => {
+          set({ reading: true });
+          await apply(tools);
+          set({
+            reading: false,
+            says: "Both servers have the same data again.",
+          });
+        })
+      : change());
   return {
     state,
-    change,
-    apply,
     read,
-    again,
-    play: () => void change(true),
+    press,
+    play: () => void change(),
     stop,
+    again: () => {
+      stop();
+      set(fresh);
+    },
   };
 }
 
-/** How many writes each log has room for. */
-const rows = 3;
-interface Server {
-  ground: Box;
-  page: Box;
-  log: Box;
-}
-type Way = readonly Point[];
+const rows = 2;
 interface Layout {
   width: number;
   height: number;
-  primary: Server;
-  replica: Server;
-  /** To each place, from the one before it. */
-  ways: Record<Exclude<Place, "sql">, Way>;
-  /** What shows from one sheet to the next. */
-  wires: readonly Way[];
-  /** Where the name of the network ends. */
-  network: Point;
+  side: number;
 }
-const wide: Layout = {
-  width: 644,
-  height: 250,
-  primary: {
-    ground: { x: 0, y: 0, w: 220, h: 250 },
-    page: { x: 8, y: 30, w: 204, h: 94 },
-    log: { x: 8, y: 148, w: 204, h: 94 },
-  },
-  replica: {
-    ground: { x: 424, y: 0, w: 220, h: 250 },
-    page: { x: 432, y: 30, w: 204, h: 94 },
-    log: { x: 432, y: 148, w: 204, h: 94 },
-  },
-  ways: {
-    "primary page": [
-      [110, 0],
-      [110, 84],
-    ],
-    "primary log": [
-      [110, 84],
-      [110, 124],
-      [110, 148],
-      [110, 224],
-    ],
-    "replica log": [
-      [150, 224],
-      [212, 224],
-      [432, 224],
-      [494, 224],
-    ],
-    "replica page": [
-      [534, 224],
-      [534, 148],
-      [534, 124],
-      [534, 84],
-    ],
-  },
-  wires: [
-    [
-      [110, 124],
-      [110, 148],
-    ],
-    [
-      [212, 224],
-      [432, 224],
-    ],
-    [
-      [534, 148],
-      [534, 124],
-    ],
-  ],
-  network: [348, 202],
-};
-const narrow: Layout = {
-  width: 342,
-  height: 326,
-  primary: {
-    ground: { x: 0, y: 0, w: 342, h: 132 },
-    page: { x: 8, y: 30, w: 134, h: 94 },
-    log: { x: 170, y: 30, w: 164, h: 94 },
-  },
-  replica: {
-    ground: { x: 0, y: 194, w: 342, h: 132 },
-    page: { x: 8, y: 224, w: 134, h: 94 },
-    log: { x: 170, y: 224, w: 164, h: 94 },
-  },
-  ways: {
-    "primary page": [
-      [75, 0],
-      [75, 84],
-    ],
-    "primary log": [
-      [75, 84],
-      [75, 106],
-      [142, 106],
-      [170, 106],
-      [218, 106],
-    ],
-    "replica log": [
-      [218, 106],
-      [218, 124],
-      [218, 224],
-      [218, 300],
-    ],
-    "replica page": [
-      [218, 300],
-      [170, 300],
-      [142, 300],
-      [75, 300],
-      [75, 278],
-    ],
-  },
-  wires: [
-    [
-      [142, 106],
-      [170, 106],
-    ],
-    [
-      [218, 124],
-      [218, 224],
-    ],
-    [
-      [170, 300],
-      [142, 300],
-    ],
-  ],
-  network: [170, 168],
-};
+const wide = { width: 644, height: 506, side: 241 };
+const narrow = { width: 342, height: 506, side: 151 };
 
-/**
- * What the red box goes around: the whole sheet while something is on its way
- * there, and then the line that matters.
- */
-function spotOf(l: Layout, state: State, place: Place): Box | null {
-  if (place === "sql") return null;
-  const [server, part] = place.split(" ") as [Machine, "page" | "log"];
-  const box = l[server][part];
-  if (state.flights.some(({ to }) => to === place)) return box;
-  return close(
-    lineOf(box, part === "log" ? rows - 1 : state.changed % users.length),
+function App({
+  width,
+  side,
+  state,
+}: {
+  width: number;
+  side: number;
+  state: State;
+}) {
+  const last = state.history.at(-1);
+  const { id, plan } = write(state.target);
+  const query =
+    last?.action === "SELECT"
+      ? `SELECT plan FROM users WHERE id=${id};`
+      : last?.action === "Apply"
+        ? `Apply relay log entry ${state.received}`
+        : `UPDATE users SET plan='${plan}' WHERE id=${id};`;
+  const lanes = (["Primary", "Replica"] as const).map((server) => {
+    const center = server === "Primary" ? 1 + side / 2 : width - 1 - side / 2;
+    const active = last?.server === server ? state.client : null;
+    const reply = active?.reply;
+    const offset = side > 200 ? 64 : 48;
+    // Follow the curved lid at the point where the arrow meets it.
+    const tip =
+      235 + 10 * (1 - Math.sqrt(1 - ((2 * offset) / side) ** 2)) - 2.5;
+    const left = center - offset,
+      right = center + offset;
+    const moving = active ? wayOf(active.at) : 0;
+    const history = state.history.filter(
+      (r) => r.server === server && r.action !== "Apply",
+    );
+    return (
+      <g key={server} data-server={server}>
+        <Flows
+          lines={[
+            {
+              points: [
+                [left, 169],
+                [left, tip],
+              ],
+              bare: true,
+              trace: true,
+              lit: history.some((r) => r.result) ? 1 : 0,
+              events: active && !reply ? [active.at] : [],
+            },
+            {
+              points: [
+                [right, tip + 2],
+                [right, 171.5],
+              ],
+              bare: true,
+              trace: true,
+              second: true,
+              lit: history.some((r) => r.result) ? 1 : 0,
+              events: reply ? [active!.at] : [],
+            },
+          ]}
+        />
+        {active && last && (
+          <text
+            className="etched"
+            data-travel
+            x={center}
+            y={reply ? 221 - 32 * moving : 189 + 32 * moving}
+          >{`t${last.time} ${reply ?? last.action}`}</text>
+        )}
+      </g>
+    );
+  });
+  return (
+    <>
+      {lanes}
+      <Screen
+        box={{ x: 0, y: 0, w: width, h: 169 }}
+        title={`App · user ${id}`}
+        note="Time ↓"
+      />
+      <text className="typed" data-small x={15} y={49}>
+        {query}
+      </text>
+      <path className="rule" d={`M15 59H${width - 15}`} />
+      {state.history.map(({ time, server, action, result }, i) => {
+        const y = 78 + i * 20;
+        return (
+          <g key={time} data-op={action}>
+            <text
+              className="tick"
+              data-hot={last?.time === time || undefined}
+              x={16}
+              y={y}
+            >
+              t{time}
+            </text>
+            <text className="tick" x={Math.round(width * 0.155)} y={y}>
+              {server}
+            </text>
+            <text
+              className="typed"
+              data-small
+              x={Math.round(width * 0.39)}
+              y={y}
+            >
+              {action === "UPDATE"
+                ? `UPDATE '${plan}'`
+                : action === "Apply"
+                  ? `Apply #${state.received}`
+                  : "SELECT plan"}
+            </text>
+            <text
+              className="tick"
+              data-second
+              data-result
+              x={width - 19}
+              y={y}
+              textAnchor="end"
+            >
+              {result ?? "…"}
+            </text>
+          </g>
+        );
+      })}
+      {state.history.map(
+        ({ time, result }, i) =>
+          result && (
+            <Spots
+              key={time}
+              focus={time === last?.time ? state.focus : null}
+              boxes={{
+                answer: {
+                  x: width - 85,
+                  y: 67 + 20 * i,
+                  w: 72,
+                  h: 13,
+                },
+              }}
+            />
+          ),
+      )}
+    </>
   );
 }
 
-const plural = (n: number, thing: string) =>
-  `${n} ${thing}${n === 1 ? "" : "s"}`;
-
-function Servers({ l, state }: { l: Layout; state: State }) {
-  const { flights, focus, changed, logged, received, applied } = state;
-  const { ways } = l;
-  const trips = flights.map(({ from, to, text, at }) => ({
-    key: `${from} ${to}`,
-    points: ways[to as keyof typeof ways],
-    text,
-    at,
-  }));
-  const newest = (n: number) => n === changed && n > known;
-  const plans = (box: Box, count: number) => (
+function Servers({
+  l: { width, height, side },
+  state,
+}: {
+  l: Layout;
+  state: State;
+}) {
+  const { changed, applied, received, logged, events } = state;
+  const { on, written, grown, entering } = effectsOf(events);
+  const late = changed > applied;
+  const newest = (n: number) => n === changed && changed > known;
+  const first = { x: 1, y: 235, w: side, h: height - 236 };
+  const second = { ...first, x: width - 1 - side };
+  const usersAt = (b: Box) => ({ x: b.x + 9, y: 284, w: b.w - 18, h: 94 });
+  const logAt = (b: Box) => ({ ...usersAt(b), y: 418, h: 71 });
+  const usersBox = usersAt(first),
+    copy = usersAt(second);
+  const log = logAt(first),
+    relay = logAt(second);
+  const dest = (b: Box) => close(lineOf(b, state.target % users.length));
+  const entry = (n: number) => `${n}: ${textOf(n)}`;
+  const table = (box: Box, n: number, way: "users" | "copy") => (
     <>
-      <Table box={box} name="users" />
-      {tableAt(count).map((n, line) => (
+      <Table
+        box={box}
+        name="users"
+        note={way === "copy" && late ? "1 behind" : undefined}
+      />
+      {tableAt(n).map((version, i) => (
         <Row
-          key={write(n).id}
-          {...{ box, line }}
-          text={textOf(n)}
-          hot={newest(n)}
+          key={i}
+          box={box}
+          line={i}
+          text={textOf(version)}
+          before={textOf(tableAt(n - 1)[i]!)}
+          written={version === n ? written(way) : 1}
+          hot={newest(version)}
           small
           roomy
         />
       ))}
     </>
   );
-  const entry = (n: number) => `${n}: ${textOf(n)}`;
+  const line = (to: Way, a: Point, b: Point, used: boolean) => ({
+    points: [a, b],
+    events: on(to),
+    trace: true,
+    bare: true,
+    lit: used ? 1 : 0,
+  });
+  const y = log.y + 54;
   return (
-    <>
-      <Ground
-        box={l.primary.ground}
-        name="Primary"
-        note={plural(logged, "write")}
-      />
-      <Ground
-        box={l.replica.ground}
+    <g data-busy={state.busy || state.reading || undefined}>
+      <App {...{ width, side, state }} />
+      <System kind="database" name="Primary" box={first} />
+      <System
+        kind="database"
         name="Replica"
-        note={plural(applied, "write")}
+        box={second}
+        lit={entering("relay")}
       />
-      {l.wires.map((points) => (
-        <Wire key={pathOf(points)} points={points} />
-      ))}
-      <text
-        className="place"
-        x={l.network[0]}
-        y={l.network[1]}
-        textAnchor="end"
-      >
-        network
+      {!late && applied > known && (
+        <Check x={second.x + side - 21} y={second.y + 31} />
+      )}
+      <Flows
+        lines={[
+          line(
+            "log",
+            [middle(log), 378],
+            [middle(log), 416],
+            logged === changed && logged > known,
+          ),
+          line(
+            "relay",
+            [log.x + log.w, y],
+            [relay.x - 2, y],
+            received === changed && received > known,
+          ),
+          line(
+            "copy",
+            [middle(copy), 418],
+            [middle(copy), 380],
+            applied === changed && applied > known,
+          ),
+        ]}
+      />
+      <text className="etched" x={width / 2} y={y - 13}>
+        #{logged}
       </text>
-
-      {plans(l.primary.page, changed)}
+      {table(usersBox, changed, "users")}
       <Log
-        box={l.primary.log}
+        key={changed === known ? "initial-log" : "running-log"}
+        box={log}
         name="Binary log"
         rows={rows}
-        last={logged}
+        {...grown(logged, "log")}
         textOf={entry}
         hot={newest}
       />
       <Log
-        box={l.replica.log}
+        key={changed === known ? "initial" : "running"}
+        box={relay}
         name="Relay log"
         rows={rows}
-        last={received}
+        {...grown(received, "relay")}
         textOf={entry}
         hot={(n) => n > applied}
         dim={(n) => n <= applied}
       />
-      {plans(l.replica.page, applied)}
-
-      {trips.map(({ key, points, at }) => (
-        <Trail key={key} {...{ points, at }} />
-      ))}
-      <Spot box={focus && spotOf(l, state, focus)} />
-      {trips.map(({ key, points, at, text }) => (
-        <Packet key={key} {...{ points, at, text }} />
-      ))}
-    </>
+      {table(copy, applied, "copy")}
+      <Spots
+        focus={state.focus}
+        boxes={{
+          users: dest(usersBox),
+          copy: dest(copy),
+          log: close(lineOf(log, rows - 1)),
+          relay: close(lineOf(relay, rows - 1)),
+        }}
+      />
+    </g>
   );
 }
 
-/** One write, on its way from the primary to the data of the replica. */
 export function Lag() {
-  const { change, apply, read, ...live } = useServers();
-  const { busy, typing, received, applied } = live.state;
+  const { read, press, ...live } = useServers();
+  const { busy, reading, received, applied, history, target } = live.state;
   const waiting = !busy && received > applied;
+  const steps = history
+    .map(
+      ({ time, action, result, server }) =>
+        `t${time} ${server} ${action} ${result ?? "pending"}.`,
+    )
+    .join(" ");
   return (
     <Stage<Place, State, Layout>
-      label="A primary MySQL server, and a replica that gets its writes over the network"
+      label={`Operations for user ${write(target).id} in time order. ${steps}`}
       live={live}
       layouts={{ wide, narrow }}
-      rows={6}
       draw={(l) => <Servers l={l} state={live.state} />}
     >
-      <Button
-        room="Send a write"
-        working={busy}
-        onClick={() => void (waiting ? apply(received) : change())}
-      >
-        {waiting ? "Apply it" : "Send a write"}
+      <Button room="Apply" working={busy || reading} onClick={press}>
+        {waiting ? "Apply" : "Write"}
       </Button>
-      <Button kind="other" working={typing} onClick={() => void read()}>
-        Read from the replica
+      <Button
+        kind="other"
+        working={reading}
+        onClick={() => void read("Primary")}
+      >
+        Read primary
+      </Button>
+      <Button
+        kind="other"
+        working={reading}
+        onClick={() => void read("Replica")}
+      >
+        Read replica
       </Button>
     </Stage>
   );

@@ -1,10 +1,11 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { motionClock } from "./test-clock";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Majority } from "./consensus";
 import {
   behind,
-  candidates,
+  elect,
   compare,
   holders,
   majority,
@@ -24,8 +25,6 @@ const after = (who: string): Machines =>
     on: name !== "A",
     log: who.includes(name) ? [...old, write] : old,
   }));
-const winner = (machines: Machines) =>
-  candidates(machines).find((c) => votes(machines, c).length >= majority)!;
 /** Every group of machines that has the leader in it. */
 const groups = Array.from({ length: 16 }, (_, bits) =>
   ["A", ...[..."BCDE"].filter((_, i) => bits & (1 << i))].join(""),
@@ -40,14 +39,14 @@ describe("Raft", () => {
       for (const candidate of on)
         if (votes(machines, candidate).length >= majority)
           expect(holders([candidate], 3, write)).toHaveLength(1);
-      expect(winner(machines)).toBeDefined();
+      expect(elect(machines)).toBeDefined();
     },
   );
   it.each(groups.filter((who) => who.length < majority))(
     "may lose a write that only %s had",
     (who) => {
       const machines = after(who);
-      const leader = winner(machines);
+      const leader = elect(machines);
       expect(holders([leader], 3, write)).toHaveLength(0);
       // Whoever still has it is told to drop it.
       expect(
@@ -63,8 +62,11 @@ describe("Raft", () => {
   });
 });
 
-describe("the rack", () => {
-  afterEach(cleanup);
+describe("the logs of five servers", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
   /** jsdom has no `matchMedia`, so every step is there at once. */
   const press = async (name: string) => {
     const button = [...document.querySelectorAll("button")].find(
@@ -79,26 +81,83 @@ describe("the rack", () => {
     );
   const roles = () =>
     Object.fromEntries(
-      texts(".role").map((role, i) => [names[i] as Name, role]),
+      names.map((name, i) => [name as Name, texts(".role")[i]]),
     );
+  /** How many have each write, from the first one on. */
+  const copies = () => texts(".column[data-strong]").join(" ");
+  const says = () => document.querySelector(".pieces-now")!.textContent;
 
+  it("leaves a usable crash window on each side of the majority", async () => {
+    render(<Majority />);
+    const advance = motionClock();
+    await press("Write a value");
+    await advance(3500);
+    expect(copies()).toBe("5 5 5 5 2");
+    expect(texts(".event").length).toBeGreaterThan(0);
+    await advance(2600);
+    expect(copies()).toBe("5 5 5 5 3");
+    expect(texts(".event")).toHaveLength(2);
+    expect(says()).toContain("replies OK");
+    await advance(2900);
+    expect(copies()).toBe("5 5 5 5 5");
+    expect(texts(".event")).toHaveLength(0);
+    expect(says()).toContain("All five");
+  });
   it("elects someone with the write, and copies it to the others", async () => {
     render(<Majority />);
-    expect(texts(".reading")).toEqual(["write 4: 3 of 5"]);
-    await press("Cut A’s power");
-    expect(roles()).toMatchObject({ A: "off", B: "leader", E: "follower" });
-    expect(texts(".reading")).toEqual(["write 4: 5 of 5"]);
-    expect(document.querySelector(".pieces-now")!.textContent).toContain(
-      "survived",
-    );
+    expect(roles()).toMatchObject({ A: "leader", B: "follower" });
+    expect(copies()).toBe("5 5 5 3");
+    expect(texts(".check")).toHaveLength(4);
+    expect(texts(".wire[data-lit]")).toHaveLength(2);
+    // D and E don't have the last one yet, so their places are empty.
+    expect(texts(".board[data-none]")).toHaveLength(2);
+    await press("Crash A");
+    expect(roles()).toMatchObject({
+      A: "crashed",
+      B: "leader",
+      E: "follower",
+    });
+    expect(copies()).toBe("5 5 5 5");
+    expect(says()).toContain("survived");
+  });
+  it("lets a reader stop at two copies without racing an animation", async () => {
+    render(<Majority />);
+    await press("Write a value");
+    expect(copies()).toBe("5 5 5 5 2");
+    expect(texts(".check")).toHaveLength(4);
+    await press("Crash A");
+    expect(says()).toContain("won without it");
+    expect(
+      [...document.querySelectorAll(".pieces-session div")].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual([
+      "$ etcdctl put plan team",
+      "Error: context deadline exceeded",
+      "$ ",
+    ]);
+    expect(roles().E).toBe("leader");
+    await press("Restart A");
+    expect(copies()).toBe("5 5 5 5");
+    expect(texts(".tile")).toHaveLength(20);
+  });
+  it("commits the same write if the third copy arrives", async () => {
+    render(<Majority />);
+    await press("Write a value");
+    await press("Finish write");
+    expect(copies()).toBe("5 5 5 5 5");
+    expect(texts(".check")).toHaveLength(5);
+    await press("Crash A");
+    expect(says()).toContain("Write 5 survived");
   });
   it("goes on without A, and brings it up to date when it returns", async () => {
     render(<Majority />);
-    await press("Cut A’s power");
+    await press("Crash A");
     await press("Write a value");
-    expect(texts(".reading")).toEqual(["write 5: 4 of 5"]);
-    await press("Turn A back on");
+    expect(copies()).toBe("5 5 5 5 4");
+    await press("Restart A");
     expect(roles()).toMatchObject({ A: "follower", B: "leader" });
-    expect(texts(".reading")).toEqual(["write 5: 5 of 5"]);
+    expect(copies()).toBe("5 5 5 5 5");
+    expect(says()).toContain("all five have the same log");
   });
 });

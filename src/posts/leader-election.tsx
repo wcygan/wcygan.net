@@ -1,28 +1,21 @@
 import { memo, useRef } from "react";
 import { Button } from "~/pieces";
+import { arcOf, Countdown, Crown, Skull, Node, ringOf } from "~/pieces/nodes";
+import { Check, Screen, Typed } from "~/pieces/screen";
 import {
-  heightOf,
-  Pulse,
-  Rack,
-  reading,
-  Unit,
-  unitOf,
-  wayOver,
-  type Shelves,
-} from "~/pieces/rack";
-import {
-  rect,
-  Session,
+  isCalm,
+  Spots,
   Stage,
   useServer,
   type Box,
   type Live,
   type Tools,
 } from "~/pieces/server";
+import { ending, Flows } from "~/pieces/systems";
 
 const names = ["A", "B", "C", "D", "E"] as const;
 type Name = (typeof names)[number];
-type Place = "sql" | "count" | Name | `${Name}.vote` | `${Name}.timer`;
+type Place = "term" | Name | `${Name}.vote`;
 
 interface Machine {
   name: Name;
@@ -35,25 +28,33 @@ interface Machine {
   heard: number;
   wait: number;
 }
+interface Answer {
+  from: Name;
+  to: Name;
+  yes: boolean;
+}
 interface State extends Live<Place> {
   machines: readonly Machine[];
+  split: boolean;
   /** Milliseconds. A message is much faster than a timer. */
   clock: number;
   /** The heartbeats that are on their way, and how far they are. */
   beat: { from: Name; at: number } | null;
-  /** Who asks for votes in the newest term, and how many said yes so far. */
-  tally: readonly { name: Name; votes: number }[];
+  /** Who asks for votes in the newest term, and what they were told so far. */
+  asks: readonly Name[];
+  answers: readonly Answer[];
 }
 
 /** The time from one heartbeat to the next, and how long one is on its way. */
 const [period, travel] = [60, 24];
 /**
- * How long each of the others waits, from the one below the leader on. It is
+ * How long each of the others waits, from the one after the leader on. It is
  * random, from 150 to 300 ms. The next leader is the one with the shortest.
  */
 const waits = [160, 236, 292, 174];
 const retry = [152, 268, 226, 294];
-const below = (leader: Name, i: number) =>
+const longest = 300;
+const after = (leader: Name, i: number) =>
   names[(names.indexOf(leader) + i) % names.length]!;
 
 /** Everyone hears from this leader. `votes` says whom each has voted for. */
@@ -68,10 +69,12 @@ const led = (leader: Name, term: number, votes: string): readonly Machine[] =>
     wait: waits[(i - names.indexOf(leader) + 4) % names.length] ?? 0,
   }));
 const fresh: State = {
+  split: false,
   machines: led("A", 2, "AAAAA"),
   clock: 28,
   beat: null,
-  tally: [{ name: "A", votes: 5 }],
+  asks: [],
+  answers: [],
   lines: [
     "C cast MsgVote for A at term 2",
     "D cast MsgVote for A at term 2",
@@ -83,32 +86,42 @@ const fresh: State = {
   focus: null,
   says: "A leads. Each heartbeat starts the others’ timers again.",
 };
-const law = "Each node votes once per term, so only one can get three.";
+const law = "Two groups of three would need a voter in common.";
 /** What there is to see before anything moves. */
 const done: State = {
   ...fresh,
   machines: led("B", 3, "-BBBE"),
-  tally: [
-    { name: "B", votes: 3 },
-    { name: "E", votes: 1 },
+  asks: ["B", "E"],
+  answers: [
+    { from: "D", to: "B", yes: true },
+    { from: "D", to: "E", yes: false },
+    { from: "C", to: "B", yes: true },
   ],
   lines: [
+    ...fresh.lines,
+    "B became candidate at term 3",
+    "E became candidate at term 3",
+    "D cast MsgVote for B at term 3",
     "D rejected MsgVote from E at term 3",
     "C cast MsgVote for B at term 3",
     "B became leader at term 3",
     "A became follower at term 3",
   ],
-  focus: "count",
-  says: law,
+  focus: "B",
+  says: `B wins with three votes. ${law}`,
 };
 
 const termOf = (machines: State["machines"]) =>
   Math.max(...machines.map(({ term }) => term));
+/** Its own vote, and everyone who said yes. */
+const votesOf = (answers: readonly Answer[], name: Name) =>
+  1 + answers.filter(({ to, yes }) => yes && to === name).length;
 
 function useElection() {
   const { state, now, set, run, stop } = useServer<Place, State>(done);
   /** Whether anyone is looking, so the heartbeats are worth drawing. */
   const seen = useRef(false);
+  const before = useRef(fresh);
   const find = (name: Name) =>
     now.current.machines.find((machine) => machine.name === name)!;
   const change = (name: Name, how: Partial<Machine>) =>
@@ -119,12 +132,6 @@ function useElection() {
     });
   const leader = () =>
     now.current.machines.find(({ role, on }) => on && role === "leader")!.name;
-  const count = (name: Name) =>
-    set({
-      tally: now.current.tally.map((one) =>
-        one.name === name ? { ...one, votes: one.votes + 1 } : one,
-      ),
-    });
 
   /** Lets the time go on. The timers go with it. */
   const pass = ({ over }: Tools<Place>, model: number, ms: number) => {
@@ -156,7 +163,7 @@ function useElection() {
   const beat = async (tools: Tools<Place>) => {
     set({ beat: now.current.beat ?? { from: leader(), at: 0 } });
     await arrive(tools);
-    await pass(tools, period - travel, 1300);
+    await pass(tools, period - travel, 760);
   };
   /** Nothing else happens, so the leader just goes on. */
   const rest = () =>
@@ -167,12 +174,14 @@ function useElection() {
 
   /** A machine starts a new term, or joins it, and votes for itself. */
   const stand = ({ print }: Tools<Place>, name: Name, wait: number) => {
-    const newest = termOf(now.current.machines);
+    const { machines, clock, asks, answers } = now.current;
     const term = find(name).term + 1;
-    const heard = now.current.clock;
-    change(name, { role: "candidate", term, vote: name, heard, wait });
-    const rivals = term > newest ? [] : now.current.tally;
-    set({ tally: [...rivals, { name, votes: 1 }] });
+    const starts = term > termOf(machines);
+    change(name, { role: "candidate", term, vote: name, heard: clock, wait });
+    set({
+      asks: starts ? [name] : [...asks, name],
+      answers: starts ? [] : answers,
+    });
     print(`${name} became candidate at term ${term}`);
   };
   /** A machine that has not voted yet in this term stores its vote. */
@@ -184,50 +193,61 @@ function useElection() {
     print(`${name} cast MsgVote for ${whom} at term ${term}`);
   };
 
-  const ask = { ms: 2200, focus: null };
-  const answer = { ms: 1700, focus: null };
-  const blue = { second: true };
+  /** Whoever asked second is blue. */
+  const paint = (name: Name) => ({ second: now.current.asks[1] === name });
+  const ask = { ms: 1100, tail: ending, focus: null };
+  const reply = async (
+    { send }: Tools<Place>,
+    from: Name,
+    to: Name,
+    yes: boolean,
+  ) => {
+    const how = { ms: 1030, tail: ending, focus: null, ...paint(to) };
+    await send(from, to, yes ? "yes" : "no", how);
+    set({ answers: [...now.current.answers, { from, to, yes }] });
+  };
   type Four = [first: Name, other: Name, both: Name, second: Name];
 
   /** Two ask for votes, and the machine that both ask can only vote once. */
   const win = async (tools: Tools<Place>, four: Four, term: number) => {
-    const { look, send, pause, print, calm } = tools;
+    const { look, send, print } = tools;
     const [first, other, both, second] = four;
-    set({ says: `${first} asks ${other} and ${both} for their votes.` });
+    await look(
+      first,
+      `${first} asks ${other} and ${both} for their votes.`,
+      1100,
+    );
+    set({ focus: null });
     await Promise.all([
-      send(first, both, "vote?", { ...ask, focus: `${both}.vote` }),
-      // The network is never equally fast for everyone.
-      pause(500).then(() =>
-        send(first, other, "vote?", { ...ask, part: [0, calm ? 1 : 0.8] }),
-      ),
-      pass(tools, 5, 2200),
+      send(first, both, "request", ask),
+      send(first, other, "request", ask),
+      pass(tools, 5, 1480),
     ]);
+    vote(tools, both, first);
     await look(
       `${both}.vote`,
-      `${both} still has its vote. It stores “vote ${first}”, and says yes.`,
-      1500,
+      `${both} records its vote for ${first} before replying.`,
+      1570,
     );
-    vote(tools, both, first);
-    await pause(1300);
-    await send(both, first, "yes", answer);
-    count(first);
-    set({
-      says: `${second} asks ${both} too, but ${both} has voted in term ${term}. It says no.`,
-    });
-    await send(second, both, "vote?", { ...ask, ...blue });
+    set({ focus: null });
+    await reply(tools, both, first, true);
+    await look(first, `${first} has two votes, its own and ${both}’s.`, 1320);
+    await look(second, `${second} asks ${both} for the same vote.`, 1100);
+    set({ focus: null });
+    await send(second, both, "request", { ...ask, ...paint(second) });
     print(`${both} rejected MsgVote from ${second} at term ${term}`);
-    await pause(1700);
-    await send(both, second, "no", { ...answer, ...blue });
-    set({
-      focus: `${other}.vote`,
-      says: `${other} votes for ${first} too. That makes three of five, so ${first} leads.`,
-    });
-    if (!calm)
-      await send(first, other, "vote?", { ...ask, ms: 700, part: [0.8, 1] });
+    await look(
+      `${both}.vote`,
+      `${both} already voted in term ${term}. It turns ${second} down.`,
+      1570,
+    );
+    set({ focus: null });
+    await reply(tools, both, second, false);
     vote(tools, other, first);
-    await pause(1300);
-    await send(other, first, "yes", answer);
-    count(first);
+    await look(`${other}.vote`, `${other} votes for ${first} too.`, 1150);
+    set({ focus: null });
+    await reply(tools, other, first, true);
+    set({ says: `That’s three of five. ${first} is the new leader.` });
   };
 
   /** Each of the two gets one more vote, so everyone has to wait again. */
@@ -235,51 +255,46 @@ function useElection() {
     const { look, send, pause } = tools;
     const [first, other, both, second] = four;
     await look(
-      `${first}.vote`,
+      first,
       `This time, ${first} reaches ${other} first, and ${second} reaches ${both} first.`,
       1300,
     );
+    set({ focus: null });
     await Promise.all([
-      send(first, other, "vote?", ask),
-      send(second, both, "vote?", { ...ask, ...blue }),
-      pass(tools, 5, 2200),
+      send(first, other, "request", ask),
+      send(second, both, "request", { ...ask, ...paint(second) }),
+      pass(tools, 5, 1480),
     ]);
     vote(tools, other, first);
     vote(tools, both, second);
     await pause(900);
     await Promise.all([
-      send(other, first, "yes", answer),
-      send(both, second, "yes", { ...answer, ...blue }),
+      reply(tools, other, first, true),
+      reply(tools, both, second, true),
     ]);
-    count(first);
-    count(second);
-    await look(
-      "count",
-      `Two votes each. Everyone has voted, so term ${term} gets no leader.`,
-      3200,
-    );
+    await look(first, `Two votes each. No one wins term ${term}.`, 2010);
     for (const [i, name] of four.entries())
       change(name, { wait: retry[i]!, heard: now.current.clock });
     set({
-      focus: `${first}.timer`,
+      focus: first,
       says: "They wait again, each for a new random time.",
     });
-    await pass(tools, retry[0]!, 3800);
+    await pass(tools, retry[0]!, 2160);
     await look(
-      `${first}.vote`,
+      "term",
       `${first} starts term ${term + 1}. In a new term, everyone has a new vote.`,
       1100,
     );
     stand(tools, first, 240);
-    await pause(1500);
+    await pause(900);
+    set({ focus: null });
     await Promise.all(
       [other, both, second].map(async (name, i) => {
         await pause(i * 500);
-        await send(first, name, "vote?", ask);
+        await send(first, name, "request", ask);
         vote(tools, name, first);
         await pause(500);
-        await send(name, first, "yes", answer);
-        count(first);
+        await reply(tools, name, first, true);
       }),
     );
     set({ says: `${first} has four of five votes, so it leads now.` });
@@ -289,65 +304,73 @@ function useElection() {
   const crash = async (tools: Tools<Place>, tied: boolean) => {
     const { look, pause, print } = tools;
     const old = leader();
-    const four = [1, 2, 3, 4].map((i) => below(old, i)) as Four;
+    const four = [1, 2, 3, 4].map((i) => after(old, i)) as Four;
     const [first, , , second] = four;
     const term = termOf(now.current.machines) + 1;
 
     change(old, { on: false, role: "follower" });
     await Promise.all([
-      look(old, `${old} crashes, and its heartbeats stop.`, 2400),
+      look(old, `${old} crashes, and its heartbeats stop.`, 1640),
       arrive(tools).then(() => pass(tools, 36, 1400)),
     ]);
     set({
-      focus: `${first}.timer`,
-      says: `The others wait, each for a different time. ${first}’s runs out first.`,
+      focus: first,
+      says: `${first}’s timer runs out first.`,
     });
     const { heard, wait } = find(first);
-    await pass(tools, heard + wait - now.current.clock, 2700);
+    await pass(tools, heard + wait - now.current.clock, 1970);
     await look(
-      `${first}.vote`,
-      `So ${first} starts term ${term}, and votes for itself.`,
+      "term",
+      `${first} starts term ${term} and votes for itself.`,
       800,
     );
     stand(tools, first, 220);
-    await pause(1400);
+    await pause(805);
     const late = find(second);
     await pass(tools, late.heard + late.wait - now.current.clock, 500);
     await look(
-      `${second}.vote`,
-      `A moment later, ${second} does the same.`,
+      second,
+      `${second}’s timer runs out too. It votes for itself.`,
       600,
     );
     stand(tools, second, 260);
-    await pause(1400);
+    await pause(850);
 
     await (tied ? tie : win)(tools, four, term);
     change(first, { role: "leader" });
     for (const [i, wait] of waits.entries())
-      change(below(first, i + 1), { wait });
+      change(after(first, i + 1), { wait });
     print(`${first} became leader at term ${find(first).term}`);
-    set({ focus: "count" });
+    set({ focus: first });
+    await pause(1160);
+    set({ focus: null });
     await beat(tools);
     change(old, { on: true, heard: now.current.clock });
     set({
       focus: old,
       says: `${old} is back. It starts as a follower, and hears from ${first}.`,
     });
-    await pause(500);
+    await pause(850);
+    set({ focus: null });
     await beat(tools);
     await look(
-      "count",
+      first,
       tied
-        ? `Nobody got three votes in term ${term}, so there had to be another.`
-        : law,
+        ? `Nobody got three votes in term ${term}. ${first} won in term ${term + 1}.`
+        : `${first} wins. ${law}`,
       0,
     );
   };
 
-  const press = (tied: boolean) =>
-    void run((tools) => crash(tools, tied)).then(rest);
+  // A reader can try the other outcome while this election is running.
+  const press = (split: boolean) => {
+    if (!now.current.busy) before.current = now.current;
+    set({ ...before.current, split });
+    void run((tools) => crash(tools, split)).then(rest);
+  };
   const play = () =>
     void run(async (tools) => {
+      before.current = fresh;
       await beat(tools);
       await crash(tools, false);
     }).then(rest);
@@ -358,240 +381,202 @@ function useElection() {
   /** The heartbeats go on for as long as someone looks. */
   const sight = (there: boolean) => {
     seen.current = there;
-    if (!now.current.busy) void (there ? rest() : stop());
+    if (now.current.busy) return;
+    if (there) void rest();
+    else {
+      stop();
+      if (isCalm()) set({ beat: null });
+    }
   };
   return { state, press, again, play, stop, sight };
 }
 
-interface Layout extends Shelves {
+/** A vote stays beside its voter, clear of all traffic on the ring. */
+const [size, timer] = [39, 38];
+const spots = ringOf([171, 210], 126, names.length);
+const spotOf = (name: Name) => spots[names.indexOf(name)]!;
+const wayOf = (from: Name, to: Name) =>
+  arcOf(spotOf(from), spotOf(to), size + 1.8);
+const above = (name: Name) => name === "A" || name === "B" || name === "E";
+const ballotOf = (name: Name): Box => {
+  const [x, y] = spotOf(name);
+  return { x: x - 32, y: y + (above(name) ? -69 : 51), w: 64, h: 18 };
+};
+const title: Box = { x: 10, y: 10, w: 80, h: 28 };
+const boxes = Object.fromEntries([
+  ["term", title],
+  ...names.flatMap((name) => {
+    const [x, y] = spotOf(name);
+    return [
+      [name, { x: x - 41, y: y - 41, w: 82, h: 82 }],
+      [`${name}.vote`, ballotOf(name)],
+    ];
+  }),
+]);
+
+interface Layout {
+  width: number;
   height: number;
-  role: number;
-  /** How wide a millisecond of a timer is. */
-  ms: number;
-  /** Where the vote of a server begins, and how wide it is. */
-  vote: { x: number; w: number };
-  vent?: readonly [from: number, to: number];
+  log: Box;
+  rows: number;
+  step: number;
 }
 const wide: Layout = {
   width: 644,
-  height: heightOf(names.length),
-  unit: 566,
-  servers: names.length,
-  role: 66,
-  ms: 0.44,
-  vote: { x: 300, w: 236 },
-  vent: [216, 270],
+  height: 402,
+  log: { x: 354, y: 0, w: 290, h: 402 },
+  rows: 13,
+  step: 26,
 };
 const narrow: Layout = {
   width: 342,
-  height: heightOf(names.length),
-  unit: 274,
-  servers: names.length,
-  role: 56,
-  ms: 0.2,
-  vote: { x: 131, w: 121 },
+  height: 534,
+  log: { x: 0, y: 408, w: 342, h: 126 },
+  rows: 4,
+  step: 21,
 };
 
-const voteOf = (l: Layout, i: number): Box => ({
-  ...l.vote,
-  y: unitOf(l, i).y + 7,
-  h: 32,
-});
-function placeOf(l: Layout, place: Place): Box | null {
-  if (place === "sql") return null;
-  if (place === "count") return reading;
-  const [name, part] = place.split(".") as [Name, string?];
-  const i = names.indexOf(name);
-  const { x, y, ...size } = unitOf(l, i);
-  if (part === "vote") return voteOf(l, i);
-  if (part === "timer")
-    return { x: x + 13, y: y + 7, w: l.role + 300 * l.ms - 20, h: 32 };
-  return { x, y, ...size };
-}
-
-type Paint = "hot" | "second" | null;
-const painted = (paint: Paint) => ({
-  "data-hot": paint === "hot" || undefined,
-  "data-second": paint === "second" || undefined,
-});
-
-type Still = Pick<State, "machines" | "tally" | "flights" | "focus">;
-/** The rack without what moves all the time, so that a heartbeat costs little. */
-const Servers = memo(function Servers({
+type Still = Pick<State, "machines" | "asks" | "answers" | "focus" | "lines">;
+/** A passing heartbeat needn't redraw the log, ballots or nodes. */
+const Ring = memo(function Ring({
   l,
   machines,
-  tally,
-  flights,
+  asks,
+  answers,
   focus,
+  lines,
 }: Still & { l: Layout }) {
   const term = termOf(machines);
-  /** Orange for who asked first, and blue for who asked second. */
-  const paint = (name: Name | null): Paint =>
-    term === fresh.machines[0]!.term
-      ? null
-      : name === tally[0]!.name
-        ? "hot"
-        : name === tally[1]?.name
-          ? "second"
-          : null;
-  return (
-    <Rack
-      l={l}
-      trips={flights.map(({ from, to, ...rest }) => ({
-        ...rest,
-        key: `${from} ${to}`,
-        points: wayOver(
-          l,
-          names.indexOf(from as Name),
-          names.indexOf(to as Name),
-        ),
-      }))}
-      focus={focus && placeOf(l, focus)}
-      shows={
-        <>
-          <text className="reading" x={28} y={34}>
-            votes
-          </text>
-          {tally.map(({ name, votes }, i) => (
-            <text
-              key={name}
-              className="reading"
-              x={84 + i * 48}
-              y={34}
-              {...painted(paint(name))}
-            >
-              {name} {votes}
-            </text>
-          ))}
-        </>
-      }
-    >
-      {machines.map(({ name, on, role, wait, term: at, vote }, i) => {
-        const box = unitOf(l, i);
-        const leads = on && role === "leader";
-        const talks = flights.some(
-          ({ from, to }) => from === name || to === name,
-        );
-        return (
-          <Unit key={name} {...{ box, name, on, talks }}>
-            <text
-              className="role"
-              data-leads={leads || undefined}
-              x={l.role}
-              y={box.y + (on && !leads ? 22 : 28)}
-            >
-              {on ? role : "crashed"}
-            </text>
-            {on && !leads && <Timer l={l} i={i} ms={wait} />}
-            {l.vent &&
-              [15, 23, 31].map((dy) => (
-                <path
-                  key={dy}
-                  className="vent"
-                  d={`M${l.vent![0]} ${box.y + dy}H${l.vent![1]}`}
-                />
-              ))}
-            <Ballot
-              box={voteOf(l, i)}
-              term={at}
-              vote={vote}
-              paint={at === term ? paint(vote) : null}
-            />
-          </Unit>
-        );
-      })}
-    </Rack>
-  );
-});
-
-/** How long a server waits for a heartbeat, or how long it has waited. */
-const Timer = ({
-  l,
-  i,
-  ms,
-  runs,
-}: {
-  l: Layout;
-  i: number;
-  ms: number;
-  runs?: boolean;
-}) => (
-  <rect
-    className="timer"
-    data-run={runs || undefined}
-    x={l.role}
-    y={unitOf(l, i).y + 30}
-    width={ms * l.ms}
-    height={5}
-    rx={2.5}
-  />
-);
-
-function Cluster({ l, state }: { l: Layout; state: State }) {
-  const { machines, tally, flights, focus, clock, beat } = state;
+  const deciding = answers.filter(({ yes, to }) => yes && to === asks[0])[1];
+  const paint = (name: Name | null) => ({
+    hot: name !== null && name === asks[0],
+    second: name !== null && name === asks[1],
+  });
   return (
     <>
-      <Servers {...{ l, machines, tally, flights, focus }} />
-      {machines.map(
-        ({ name, on, role, heard, wait }, i) =>
-          on &&
-          role !== "leader" && (
-            <Timer
-              key={name}
-              {...{ l, i }}
-              ms={Math.min(Math.max(clock - heard, 0), wait)}
-              runs
-            />
-          ),
-      )}
-      {beat &&
-        machines.map(
-          ({ name, on }, i) =>
-            on &&
-            name !== beat.from && (
-              <Pulse
-                key={name}
-                points={wayOver(l, names.indexOf(beat.from), i)}
-                at={beat.at}
-              />
-            ),
-        )}
-    </>
-  );
-}
-
-/** What a server has stored: the newest term, and its one vote in it. */
-function Ballot({
-  box,
-  term,
-  vote,
-  paint,
-}: {
-  box: Box;
-  term: number;
-  vote: Name | null;
-  paint: Paint;
-}) {
-  const w = (box.w - 10) / 2;
-  return (
-    <>
-      <rect className="chip" {...rect(box)} rx={3} />
-      {[`term ${term}`, vote ? `vote ${vote}` : "no vote"].map((text, i) => {
-        const x = box.x + 4 + i * (w + 2);
+      <text className="heading" x={title.x + 6} y={title.y + 20}>
+        Term {term}
+      </text>
+      <text className="role" x={330} y={29} textAnchor="end">
+        3 votes to win
+      </text>
+      {machines.map(({ name, on, role, term: at, vote }) => {
+        const leader = on && role === "leader";
+        const asked = on && role !== "follower" && asks.includes(name);
+        const letterY = asked ? -8 : 1;
+        const voted = at === term ? vote : null;
+        const refused = answers.find(
+          (answer) => answer.from === name && !answer.yes,
+        );
+        const [x] = spotOf(name);
+        const y = ballotOf(name).y + 13;
         return (
-          <g
-            key={i}
-            className="tile"
-            data-read={(i && paint) || undefined}
-            data-second={(i && paint === "second") || undefined}
-          >
-            <rect x={x} y={box.y + 4} width={w} height={box.h - 8} rx={2} />
-            <text x={x + w / 2} y={box.y + 20}>
-              {text}
+          <g key={name}>
+            <Node
+              at={spotOf(name)}
+              r={size}
+              off={!on}
+              leads={leader}
+              {...(asked ? paint(name) : {})}
+            >
+              {leader && <Crown x={-10} y={letterY - 7} />}
+              {!on && <Skull x={-10} y={letterY - 7} />}
+              <text className="letter" x={leader || !on ? 11 : 0} y={letterY}>
+                {name}
+              </text>
+              <text y={asked ? 7 : 17}>{on ? role : "crashed"}</text>
+              {asked && (
+                <text
+                  className="number"
+                  y={22}
+                >{`${votesOf(answers, name)} of 5`}</text>
+              )}
+            </Node>
+            <text
+              className="column"
+              data-strong={!!voted || undefined}
+              x={x}
+              y={y}
+            >
+              {voted ? `vote ${voted}` : "no vote"}
             </text>
+            {refused && (
+              <text
+                className="column refusal"
+                x={x}
+                y={y + (above(name) ? -15 : 16)}
+              >
+                no to {refused.to}
+              </text>
+            )}
+            {deciding?.from === name && <Check x={x + 38} y={y - 5} />}
           </g>
         );
       })}
+      <Screen box={l.log} title="etcd log · all five nodes" />
+      <Typed
+        x={l.log.x + 16}
+        y={l.log.y + 52}
+        step={l.step}
+        small
+        cursor={false}
+        lines={lines.slice(-l.rows).map((line, i, all) => ({
+          words: [line],
+          answer: i < all.length - 1,
+        }))}
+      />
+      <Spots focus={focus} boxes={boxes} />
+    </>
+  );
+});
+
+function Cluster({ l, state }: { l: Layout; state: State }) {
+  const { clock, beat, machines, asks, answers, flights, focus, lines } = state;
+  return (
+    <>
+      <Flows
+        lines={[
+          ...answers.map(({ from, to, yes }) => ({
+            points: wayOf(from, to),
+            off: !yes,
+            lit: yes ? 1 : 0,
+            second: asks[1] === to,
+          })),
+          ...flights.map(({ from, to, text, second, at }) => ({
+            points: wayOf(from as Name, to as Name),
+            bare: true,
+            events: [at],
+            second,
+            trace: text === "yes",
+            off: text === "no",
+          })),
+          // Only votes leave a trace. The leader keeps sending heartbeats.
+          ...(beat
+            ? machines
+                .filter(({ name, on }) => on && name !== beat.from)
+                .map(({ name }) => ({
+                  points: wayOf(beat.from, name),
+                  drawn: true,
+                  events: [
+                    beat.at < 0.8 ? beat.at / 0.8 : 1 + (beat.at - 0.8) / 0.2,
+                  ],
+                }))
+            : []),
+        ]}
+      />
+      <Ring {...{ l, machines, asks, answers, focus, lines }} />
+      {machines.map(
+        ({ name, on, role, heard, wait }) =>
+          on &&
+          role !== "leader" && (
+            <Countdown
+              key={name}
+              at={spotOf(name)}
+              r={timer}
+              left={Math.min(heard + wait - clock, wait) / longest}
+            />
+          ),
+      )}
     </>
   );
 }
@@ -599,28 +584,19 @@ function Ballot({
 /** Five nodes and their votes. The reader can crash the one that leads. */
 export function Election() {
   const { press, sight, ...live } = useElection();
-  const { busy, lines } = live.state;
+  const { busy, split } = live.state;
   return (
     <Stage<Place, State, Layout>
-      label="Five etcd servers in a rack, each with the current term and its one vote in it"
+      label="Five etcd nodes, each with a timer and a vote. The check marks the vote that wins the election."
       live={live}
       layouts={{ wide, narrow }}
-      above={
-        <Session
-          name="etcd’s log, from all five"
-          lines={lines}
-          rows={4}
-          focus={false}
-          on={false}
-        />
-      }
       onSight={sight}
       draw={(l) => <Cluster l={l} state={live.state} />}
     >
-      <Button working={busy} onClick={() => press(false)}>
+      <Button working={busy && !split} onClick={() => press(false)}>
         Crash the leader
       </Button>
-      <Button kind="other" working={busy} onClick={() => press(true)}>
+      <Button kind="other" working={busy && split} onClick={() => press(true)}>
         Split the vote
       </Button>
     </Stage>

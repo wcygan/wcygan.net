@@ -82,8 +82,26 @@ export const materials: Readonly<Record<Paint, Material>> = {
   },
 };
 
+/** The crown worn by an elected leader. */
+export const gold = { face: "#ffcb35", edge: "#906007" } as const;
+
 /** An empty place: where a piece could be, and is not. */
 export const missing = { face: "#d8d3c5", edge: "#8b8982" } as const;
+
+/**
+ * What a service is for, as the color of its outline and a little of it on its
+ * ground. Its shape and its icon say the same, so color never says it alone.
+ */
+export const systems = {
+  database: { line: "#3275b4", ground: "#edf6ff" },
+  connector: { line: "#258865", ground: "#ebf8f2" },
+  queue: { line: "#785ab5", ground: "#f5f2fe" },
+  cache: { line: "#b65283", ground: "#fef0f5" },
+  search: { line: "#a77f19", ground: "#f9f4e9" },
+  lake: { line: "#118098", ground: "#e8f7fa" },
+  model: { line: "#69579b", ground: "#f6f3fc" },
+  service: { line: "#6f6a5c", ground: "#f7f5ef" },
+} as const;
 
 /** Things drawn on the page itself, under the pieces. */
 export const ground = {

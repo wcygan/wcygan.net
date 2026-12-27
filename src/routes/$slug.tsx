@@ -223,7 +223,7 @@ function WritingLink() {
 function BlogPostPage() {
   const { meta, moduleKey, slug } = Route.useLoaderData();
   const [postModule, setPostModule] = useState<MdxModule | null>(null);
-  const postContentRef = useRef<HTMLDivElement>(null);
+  const articleRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     let isCurrent = true;
@@ -255,23 +255,23 @@ function BlogPostPage() {
   const activeTocId = useActiveTocId(tocWithTitle);
 
   useEffect(() => {
-    const postContent = postContentRef.current;
-    if (!postContent) {
+    const article = articleRef.current;
+    if (!article) {
       return;
     }
 
-    markArticleGraphics(postContent, slug);
-    postContent.toggleAttribute(
+    markArticleGraphics(article, slug);
+    article.toggleAttribute(
       "data-inspect-graphics",
       shouldInspectArticleGraphics(window.location.search),
     );
 
-    return () => clearArticleGraphicMarkers(postContent);
+    return () => clearArticleGraphicMarkers(article);
   }, [Content, slug]);
 
   return (
     <>
-      <article className="pieces-post h-entry">
+      <article ref={articleRef} className="pieces-post h-entry">
         <WritingLink />
         <h1 id={postTitleTocId} className="p-name">
           <Link to="/$slug" params={{ slug }}>
@@ -290,7 +290,7 @@ function BlogPostPage() {
             ) : null}
           </figure>
         ) : null}
-        <div ref={postContentRef} className="e-content">
+        <div className="e-content">
           <Suspense fallback={<p>Loading...</p>}>
             <PostContent moduleKey={moduleKey} />
           </Suspense>

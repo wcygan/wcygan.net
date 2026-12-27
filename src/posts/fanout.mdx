@@ -11,14 +11,12 @@ imageCaption: "One order may require many cooks."
 
 import { Multiply } from "./fanout";
 
-Fanout happens when a microservice handling one request calls several other services, which may call still more services and cascade work down the stack.
+At work I found a code path that called the same service two or three times per request. We threw most of the results away. We were DDoSing a partner team!
 
-It gets worse when a service accrues tech debt, and a request ends up calling the same downstream service several times. Each of those calls may read the database more than once, so the reads multiply.
+That code path ran at about 8,000 queries per second. After the fix, traffic settled near 10 queries per second.
 
-This is the [trace](https://opentelemetry.io/docs/concepts/signals/traces/) of one request, as a tracing tool draws it. Below each bar is the work it caused:
+Fanout is how one request turns into many. In this example, checkout asks the profile service for the same user three times. Each call reads two tables.
 
 <Multiply />
 
-## War story: redundant fanout
-
-Now for the motivation of this post: at work I identified a codepath that ran at ~8,000 queries per second and found that each request made 2 or 3 calls to the same downstream service. 99% of these calls weren't needed, and their results were discarded. We were DDOSing a partner team! After the fix, traffic settled near 10 QPS.
+In the [trace](https://opentelemetry.io/docs/concepts/signals/traces/), the bars below a call show the work it caused. Reusing the first answer saves two calls and four database reads.

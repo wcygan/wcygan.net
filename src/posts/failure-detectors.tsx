@@ -1,304 +1,337 @@
-import { Slider } from "~/pieces";
-import { Bar, Levels, Screen } from "~/pieces/screen";
+import { Button, Slider } from "~/pieces";
+import { Skull } from "~/pieces/nodes";
+import { Bar, Levels, Playhead, Screen } from "~/pieces/screen";
 import {
+  middle,
   pathOf,
-  Spot,
+  Spots,
   Stage,
   useServer,
   type Box,
   type Live,
   type Point,
-  type Tools,
 } from "~/pieces/server";
+import { ending, eventAt, Flows, System } from "~/pieces/systems";
 
-/**
- * When the heartbeats of leader A arrive, in milliseconds. One is late, and
- * after the last one, A crashes.
- */
+/** Arrival times in one example, in milliseconds. */
 const beats = [0, 100, 200, 420, 520];
-const [slowFrom, slowTo, crash, end] = [210, 412, 545, 940];
-const late = slowTo + 8 - 200;
+const [slowFrom, slowTo, crash, end] = [210, 360, 545, 940];
+const late = 420 - 200;
 const timeouts = { least: 150, most: 400, step: 50, usual: 300 };
-
-/** Whether the late heartbeat comes in time. */
 const waits = (limit: number) => limit > late;
-/** When follower B stops waiting. */
 const givesUp = (limit: number) => (waits(limit) ? 520 : 200) + limit;
-
-type Place = "beats" | "slow" | "crash" | "limit";
-interface State extends Live<Place> {
-  now: number;
-  /** How long B waits for a heartbeat. */
-  limit: number;
-}
-/** Milliseconds, on one line with their number. */
-const ms = (n: number) => `${n}\u00a0ms`;
+const ms = (n: number) => `${n} ms`;
 const says = (limit: number) =>
   !waits(limit)
-    ? `With ${ms(limit)}, B starts an election although A is only slow.`
-    : limit < timeouts.usual
-      ? `With ${ms(limit)}, B waits just long enough for the late heartbeat.`
-      : limit > timeouts.usual
-        ? `With ${ms(limit)}, B takes longer to notice the crash.`
-        : `B can’t tell slow from crashed, so after ${ms(limit)} it starts an election.`;
-const over = (limit: number): State => ({
+    ? `B starts an election after ${ms(limit)}. The heartbeat arrives ${ms(late - limit)} later.`
+    : `B waits through the delay, then starts an election ${ms(limit)} after A’s last heartbeat.`;
+type Place = "a" | "b" | "timeout";
+interface State extends Live<Place> {
+  now: number;
+  limit: number;
+  pulse: number;
+}
+const done = (limit: number): State => ({
+  now: waits(limit) ? givesUp(limit) : 420,
+  limit,
+  pulse: 0,
   lines: [],
   flights: [],
   busy: false,
-  now: end,
-  limit,
-  focus: "limit",
+  focus: "timeout",
   says: says(limit),
 });
 const fresh: State = {
-  ...over(timeouts.usual),
+  ...done(timeouts.usual),
   now: 0,
-  focus: null,
-  says: "B counts the time since the last heartbeat of its leader, A.",
+  focus: "b",
+  says: "Every heartbeat from A resets B’s timer.",
 };
+
+/** A single playback clock advances the pulse, timer and status strip.
+ * One network hop lasts 60 simulated milliseconds in this example.
+ * After an early election, keep the clock running through the late arrival. */
+const hop = 60;
+const pace = 18;
+const stopAt = (limit: number) => (waits(limit) ? givesUp(limit) : 420);
+
+function tick(limit: number, now: number) {
+  const arrival = beats.find((t) => t > 0 && now < t + ending / pace);
+  const pulse =
+    arrival === undefined
+      ? 0
+      : eventAt((now - arrival + hop) * pace, hop * pace);
+  const last = beats.findLast((t) => t <= now)!;
+  function step(focus: Place | null, says: string) {
+    return { limit, now, pulse, focus, says };
+  }
+  if (now >= stopAt(limit)) return done(limit);
+  if (now >= givesUp(limit))
+    return step("timeout", "B starts an election while A is still running.");
+  if (now >= crash)
+    return step(
+      now < crash + 62 ? "a" : null,
+      "A has crashed. B’s timer keeps climbing.",
+    );
+  if (now >= 420)
+    return step("b", `The late heartbeat resets the timer after ${ms(late)}.`);
+  if (now >= slowFrom)
+    return step(
+      now < slowTo ? "a" : null,
+      "A slows down. B keeps waiting for a heartbeat.",
+    );
+  return step(now - last < 31 ? "b" : null, fresh.says);
+}
 
 function useTimer() {
   const { state, set, run, stop } = useServer<Place, State>(
-    over(timeouts.usual),
+    done(timeouts.usual),
   );
-  const until = (tools: Tools<Place>, from: number, to: number, pace: number) =>
-    tools.over((to - from) * pace, (at) =>
-      set({ now: from + (to - from) * at }),
-    );
-
-  const play = () =>
-    run(async (tools) => {
-      const { look } = tools;
-      set({ now: 0, limit: timeouts.usual });
-      await look(
-        "beats",
-        "Every heartbeat from A sets B’s timer back to zero.",
-        1200,
-      );
-      await until(tools, 0, 203, 16);
-      set({
-        focus: "slow",
-        says: "A is slow, so no heartbeat comes, and the timer climbs.",
-      });
-      await until(tools, 203, 421, 15);
-      await look(
-        "slow",
-        `It comes after ${ms(late)}. That’s late, but before the timeout.`,
-        2400,
-      );
-      await until(tools, 421, 522, 14);
-      set({
-        focus: "crash",
-        says: "Then A crashes. For B, nothing is different: the timer climbs.",
-      });
-      await until(tools, 522, givesUp(timeouts.usual), 14);
-      await look("limit", says(timeouts.usual), 0);
-      set({ now: end });
+  const play = (limit: number) =>
+    run(async ({ over }) => {
+      const end = stopAt(limit);
+      set({ ...fresh, limit, busy: true });
+      await over(end * pace, (t) => set(tick(limit, end * t)));
     });
-
-  const choose = (limit: number) => {
-    stop();
-    set(over(limit));
+  return {
+    state,
+    play: () => void play(state.limit),
+    stop,
+    choose: (limit: number) => void play(limit),
+    again: () => {
+      stop();
+      set(fresh);
+    },
   };
-  const again = () => {
-    stop();
-    set(fresh);
-  };
-  return { state, choose, again, play: () => void play(), stop };
 }
 
 interface Layout {
   width: number;
   height: number;
-  /** The timer of B: time runs to the right, and what it has counted goes up. */
+  side: number;
   chart: Box;
-  /** The size of the lines in the log. */
-  log: number;
 }
-const wide: Layout = {
+const wide = {
   width: 644,
-  height: 410,
-  chart: { x: 56, y: 124, w: 572, h: 176 },
-  log: 13,
+  height: 447,
+  side: 171,
+  chart: { x: 56, y: 164, w: 566, h: 161 },
 };
-const narrow: Layout = {
+const narrow = {
   width: 342,
-  height: 410,
-  chart: { x: 50, y: 124, w: 276, h: 176 },
-  log: 12,
+  height: 447,
+  side: 122,
+  chart: { x: 49, y: 164, w: 270, h: 161 },
 };
-/** The two machines, with the network between them. */
-const [follower, leader] = [
-  { y: 0, h: 314 },
-  { y: 342, h: 68 },
-];
-/** The bar that shows how A is doing. */
-const run = { y: leader.y + 12, h: 20 };
-/** The most that the timer can show. */
-const most = timeouts.most;
-/** How long a heartbeat takes to arrive. */
-const travel = 22;
-
 function Timer({ l, state }: { l: Layout; state: State }) {
-  const { now, limit, focus } = state;
-  const { chart } = l;
-  const x = (time: number) => chart.x + (time / end) * chart.w;
-  const y = (time: number) => chart.y + (1 - time / most) * chart.h;
-  const zero = y(0);
-
+  const { now, limit, focus, pulse } = state;
+  const { width, side, chart } = l;
+  const x = (t: number) => chart.x + (t / end) * chart.w;
+  const y = (t: number) => chart.y + (1 - t / timeouts.most) * chart.h;
   const last = givesUp(limit);
   const at = Math.min(now, last);
-  const heard = beats.filter((beat) => beat <= at);
+  const heard = beats.filter((t) => t <= at);
   const since = at - heard.at(-1)!;
-  const line = heard.flatMap((beat, i): Point[] => {
+  const points = heard.flatMap((time, i): Point[] => {
     const to = heard[i + 1] ?? at;
     return [
-      [x(beat), zero],
-      [x(to), y(to - beat)],
+      [x(time), y(0)],
+      [x(to), y(to - time)],
     ];
   });
-  // After an election that nobody needed, A only sends the late heartbeat.
-  const sent = waits(limit) ? beats : beats.filter((beat) => beat < 500);
-  const crashed = waits(limit) && now > crash;
-
-  /** The box is clear of the line, which goes up and down inside it. */
-  const around = (from: number, to: number, high: number): Box => {
-    const left = from ? x(from) - 3 : x(0) + 4;
-    return {
-      x: left,
-      y: y(high) - 4,
-      w: x(to) + 3 - left,
-      h: zero - y(high) + 6,
-    };
-  };
-  const spots: Record<Place, Box> = {
-    beats: around(0, 200, 100),
-    slow: around(200, 420, late),
-    crash: around(520, 520 + limit, limit),
-    limit: { x: x(last) - 9, y: y(limit) - 9, w: 18, h: 18 },
-  };
-  const states = [
-    { from: 0, to: slowFrom, text: "" },
-    { from: slowFrom, to: slowTo, text: "slow" },
-    { from: slowTo, to: waits(limit) ? crash : end, text: "" },
-  ].filter(({ from }) => from < now);
-
+  const elect = now >= last;
+  const down = now >= crash;
+  const slow = now >= slowFrom && now < slowTo;
+  const a = { x: 6, y: 6, w: side, h: 59 },
+    b = { ...a, x: width - side - 6 };
+  const activity = down ? "crashed" : slow ? "slow" : "running";
+  const limitBox = (n: number) => ({
+    x: x(givesUp(n)) - 9,
+    y: y(n) - 9,
+    w: 18,
+    h: 18,
+  });
+  const lineY = 357;
+  const periods = [
+    { start: 0, stop: slowFrom },
+    { start: slowFrom, stop: slowTo, name: "slow" },
+    { start: slowTo, stop: crash },
+  ];
   return (
-    <>
-      <Screen box={{ x: 0, w: l.width, ...follower }} title="Follower B" />
+    <g data-busy={state.busy || undefined}>
+      <Flows
+        lines={[
+          {
+            points: [
+              [a.x + a.w, 41],
+              [b.x - 2.5, 41],
+            ],
+            trace: true,
+            lit: down ? 0 : 1,
+            bare: true,
+            off: down,
+            events: pulse ? [pulse] : [],
+          },
+        ]}
+      />
+      <System kind="service" name="Leader A" box={a} down={down} />
+      <System
+        kind="service"
+        name={elect ? "Candidate B" : "Follower B"}
+        box={b}
+      />
+      {down && <Skull x={middle(a) - 28} y={a.y + 40} />}
       <text
-        className="title"
-        data-code=""
-        x={16}
-        y={48}
-        style={{ fontSize: l.log, fill: now < last ? undefined : "#b9b7ae" }}
+        className="role"
+        textAnchor="middle"
+        x={middle(a) + (down ? 12 : 0)}
+        y={a.y + 45}
       >
-        entering follower state
+        {activity}
       </text>
-      {now >= last && (
-        <text
-          className="title"
-          data-code=""
-          x={16}
-          y={66}
-          style={{ fontSize: l.log }}
-        >
-          heartbeat timeout reached, starting election
-        </text>
-      )}
-      <text className="tally" x={49} y={98} textAnchor="end">
+      <text className="role" textAnchor="middle" x={middle(b)} y={b.y + 45}>
+        {elect ? "election" : `${Math.ceil(limit - since)} ms left`}
+      </text>
+      <text className="role" textAnchor="middle" x={width / 2} y={27}>
+        heartbeat
+      </text>
+
+      <Screen box={{ x: 0, y: 85, w: width, h: l.height - 85 }} />
+      <text className="tally" x={51} y={117} textAnchor="end">
         {since.toFixed(0)}
       </text>
-      <text className="aside" x={54} y={98}>
+      <text className="aside" x={59} y={117}>
         ms since the last heartbeat
+      </text>
+      <text className="tick" data-hot textAnchor="end" x={width - 15} y={117}>
+        at {now.toFixed(0)} ms
       </text>
       <Levels
         box={chart}
-        marks={[0, 100, 200, 300, 400].map((n) => [n / most, String(n)])}
+        marks={[0, 100, 200, 300, 400].map((n) => [
+          n / timeouts.most,
+          String(n),
+        ])}
       />
+      <Playhead x={x(now)} y={chart.y} h={chart.h} />
       <path className="limit" d={`M${chart.x} ${y(limit)}h${chart.w}`} />
       <text
         className="tick"
-        data-second=""
-        data-clear=""
-        // It keeps away from where the timer reaches the line.
+        data-second
+        data-clear
         x={waits(limit) ? chart.x + 4 : chart.x + chart.w - 4}
-        y={y(limit) - 7}
+        y={y(limit) - 8}
         textAnchor={waits(limit) ? "start" : "end"}
       >
         timeout {limit} ms
       </text>
+      <path className="curve" d={pathOf(points)} />
+      <circle className="grain" cx={x(at)} cy={y(since)} r={5} />
+      {heard.map((t) => (
+        <circle key={t} className="grain" cx={x(t)} cy={y(0)} r={3.5} />
+      ))}
+      {!waits(limit) && now >= 420 && (
+        <g>
+          <circle className="grain" cx={x(420)} cy={y(0)} r={3.5} />
+          <text className="tick" data-clear x={x(420) + 10} y={y(0) + 4}>
+            too late
+          </text>
+        </g>
+      )}
 
-      <Screen box={{ x: 0, w: l.width, ...leader }} />
-      <text className="title" x={16} y={leader.y + 54}>
-        Leader A
+      {[0, 200, 400, 600, 800].map((n) => (
+        <text
+          key={n}
+          className="tick"
+          x={x(n)}
+          y={lineY - 8}
+          textAnchor="middle"
+        >
+          {n === 800 ? "800 ms" : n}
+        </text>
+      ))}
+      <text className="aside" x={chart.x - 14} y={lineY + 15} textAnchor="end">
+        A
       </text>
-      {states.map(({ from, to, text }) => {
-        const box = { x: x(from), w: x(Math.min(now, to)) - x(from), ...run };
-        return (
-          <Bar key={from} box={box} dim={!!text}>
-            {text && box.w > 40 && (
-              <text x={box.x + 8} y={run.y + 14}>
-                {text}
-              </text>
-            )}
-          </Bar>
-        );
-      })}
-      {crashed && (
-        <>
+      {periods
+        .filter((p) => p.start < now)
+        .map(({ start, stop, name }) => {
+          const box = {
+            x: x(start),
+            y: lineY,
+            w: x(Math.min(now, stop)) - x(start),
+            h: 21,
+          };
+          return (
+            <Bar key={start} box={box} dim={!!name}>
+              {name && box.w > 39 && (
+                <text x={middle(box)} textAnchor="middle" y={lineY + 14}>
+                  {name}
+                </text>
+              )}
+            </Bar>
+          );
+        })}
+      {down && (
+        <g>
           <rect
             x={x(crash) + 2}
-            y={run.y + 0.5}
+            y={lineY + 0.5}
             width={x(end) - x(crash) - 2}
-            height={run.h - 1}
-            rx={3}
+            height={20}
             fill="none"
-            stroke="#8b8982"
+            rx={3}
+            stroke="var(--pieces-missing-edge)"
             strokeDasharray="4 4"
           />
-          <text className="tick" x={x(crash) + 12} y={run.y + 14}>
+          <text className="tick" x={x(crash) + 10} y={lineY + 14}>
             crashed
           </text>
-        </>
+        </g>
       )}
-      {sent.map((beat) => {
-        const part = Math.min((now - beat + travel) / travel, 1);
-        if (part <= 0) return null;
-        const top = run.y - part * (run.y - zero - 5);
-        return (
-          <g key={beat} fill="none" stroke="#8b8982" strokeWidth={2}>
-            <path d={`M${x(beat)} ${run.y}V${top}`} />
-            <path d={`M${x(beat) - 4.5} ${top + 6}l4.5 -6l4.5 6`} />
-          </g>
-        );
-      })}
-      <text className="place" x={x(520) + 12} y={leader.y - 9}>
-        heartbeats
+      <text
+        className="typed"
+        data-small
+        data-answer={elect || undefined}
+        x={15}
+        y={407}
+      >
+        entering follower state
       </text>
-
-      {!waits(limit) && now >= last && (
-        <text className="tick" x={x(420) + 9} y={zero - 8}>
-          too late
+      {elect && (
+        <text className="typed" data-small x={15} y={426}>
+          heartbeat timeout reached, starting election
         </text>
       )}
-      {line.length > 0 && <path className="curve" d={pathOf(line)} />}
-      <circle className="grain" cx={x(at)} cy={y(since)} r={5} />
-      <Spot box={focus && spots[focus]} />
-    </>
+      <Spots
+        focus={focus === "timeout" ? "limit" + limit : focus}
+        boxes={{
+          a,
+          b,
+          ...Object.fromEntries(
+            [150, 200, 250, 300, 350, 400].map((n) => [
+              "limit" + n,
+              limitBox(n),
+            ]),
+          ),
+        }}
+      />
+    </g>
   );
 }
 
-/** A follower that waits for its leader, and gives up after a while. */
 export function Timeout() {
   const { choose, ...live } = useTimer();
   return (
     <Stage<Place, State, Layout>
-      label="The election timer of follower B over time. Each heartbeat of leader A sets it back to zero, until A crashes and the timer reaches the timeout"
+      label="A heartbeat resets B’s timer. A gap of 220 ms can trigger an election while A is still running. With a longer timeout B waits until after A crashes."
       live={live}
       layouts={{ wide, narrow }}
       draw={(l) => <Timer l={l} state={live.state} />}
     >
+      <Button replays working={live.state.busy} onClick={live.play}>
+        Run timer
+      </Button>
       <Slider
         label="Timeout"
         value={live.state.limit}

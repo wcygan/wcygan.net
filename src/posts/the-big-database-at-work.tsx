@@ -1,26 +1,46 @@
 import { Button, Choice } from "~/pieces";
+import { memo } from "react";
 import {
-  centerOf,
+  requests,
+  duration,
+  lastMiss,
+  fromDisk,
+  readCounts,
+  type Route,
+} from "./page-reads";
+import { Check, Screen } from "~/pieces/screen";
+import {
+  bendOf,
   Chip,
+  close,
   Drive,
+  fallOf,
   Ground,
   Memory,
   middle,
-  Packet,
+  Part,
   pathOf,
-  placeOn,
-  Port,
   Processor,
-  rect,
-  Spot,
+  Spots,
   Stage,
   Tile,
-  Trail,
   useServer,
   type Box,
   type Live,
   type Point,
+  type Tools,
 } from "~/pieces/server";
+import {
+  Connector,
+  ending,
+  eventAt,
+  effectsOf,
+  Flows,
+  mover,
+  System,
+  type Going,
+  type Line,
+} from "~/pieces/systems";
 
 /* ---- Nine servers in three regions ---- */
 
@@ -31,8 +51,10 @@ type Machine = `${Region}${0 | 1 | 2}`;
 const primary = (region: Region): Machine => `${region}0`;
 const replicas = (region: Region): Machine[] => [`${region}1`, `${region}2`];
 const machines = regions.flatMap((r) => [primary(r), ...replicas(r)]);
+const homeOf = (machine: Machine) => machine[0] as Region;
+const leads = (machine: Machine) => machine === primary(homeOf(machine));
 
-/** One server, or several with commas between them, or the app that writes. */
+/** A primary, or both replicas of a region. Two of them have a space between them. */
 type Spread = string;
 interface Copies extends Live<Spread> {
   /** The region that took the last write. */
@@ -41,10 +63,13 @@ interface Copies extends Live<Spread> {
   row: number;
   /** The servers that have it. */
   has: readonly Machine[];
+  /** A server gets each row once, so every way is named after its end. */
+  events: readonly Going<Machine>[];
 }
 const everyone: Copies = {
   lines: [],
   flights: [],
+  events: [],
   busy: false,
   focus: null,
   home: "A",
@@ -52,230 +77,268 @@ const everyone: Copies = {
   has: machines,
   says: "All nine servers have the row. The next write can go to any region.",
 };
+/** How many regions apart these are. */
+const apart = (a: Region, b: Region) =>
+  Math.abs(regions.indexOf(a) - regions.indexOf(b));
+/** Milliseconds until a row is there, if it was written in this region. */
+const timesFrom = (home: Region) =>
+  Object.fromEntries(
+    machines.map((machine) => [
+      machine,
+      leads(machine) ? 700 + 550 * apart(home, homeOf(machine)) : 850,
+    ]),
+  ) as Record<Machine, number>;
 
 function useRegions() {
   const { state, now, set, run, stop } = useServer<Spread, Copies>(everyone);
 
-  const write = (home: Region) =>
-    run(async ({ look, send, pause }) => {
+  const write = (home: Region, first = false) =>
+    run(async (tools) => {
       // Until someone has the row, it is still to be written.
       const row = now.current.row + Number(now.current.has.length > 0);
-      const others = regions.filter((region) => region !== home);
-      /** Copies the row to all of these. No two of them start together. */
-      const copy = async (
+      /** The nearest one is first. */
+      const others = regions
+        .filter((region) => region !== home)
+        .sort((a, b) => apart(home, a) - apart(home, b));
+      const step = mover<Spread, Machine, Copies>(set, timesFrom(home));
+      const copy = (
         says: string,
-        ways: readonly (readonly [from: Machine, to: Machine])[],
+        places: readonly [from: Spread, to: Spread],
+        to: readonly Machine[],
       ) => {
-        await look(ways.map(([, to]) => to).join(), says, 500);
-        const trips = ways.map(async ([from, to], i) => {
-          await pause(ways[i - 1]?.[0] === from ? 650 : 0);
-          await send(from, to, `${row}`, { ms: 2200, focus: null });
-          set({ has: [...now.current.has, to] });
-        });
-        await Promise.all(trips);
-        await pause(700);
+        const { has } = now.current;
+        return step(
+          tools,
+          says,
+          places,
+          ...to.map((machine, i) => ({
+            to: machine,
+            // Two that go the same way don't start together.
+            wait: leads(machine)
+              ? 300 * Math.max(apart(home, homeOf(machine)) - 1, 0)
+              : 0,
+            there: { has: [...has, ...to.slice(0, i + 1)] },
+          })),
+        );
       };
-      set({ home, row, has: [], flights: [] });
-      const first = primary(home);
-      await look(first, `An app writes row ${row} in region ${home}.`, 1000);
-      await send("app", first, `${row}`, { ms: 1500 });
-      set({ has: [first] });
-      await pause(700);
+      const all = (places: readonly Region[], what: 0 | "s") =>
+        places.map((region) => `${region}${what}`).join(" ");
+
+      if (first) await tools.pause(1600);
+      set({ home, row, has: [], events: [] });
+      await copy(
+        `An app writes row ${row} in region ${home}.`,
+        [`${home}0`, `${home}0`],
+        [primary(home)],
+      );
       await copy(
         "The two replicas in that region copy it.",
-        replicas(home).map((to) => [first, to]),
+        [`${home}0`, `${home}s`],
+        replicas(home),
       );
       await copy(
         "Pipelines bring it to the primaries of the other regions.",
-        others.map((r) => [first, primary(r)]),
+        [`${home}0`, all(others, 0)],
+        others.map(primary),
       );
       await copy(
         "Their replicas copy it as well.",
-        others.flatMap((r) =>
-          replicas(r).map((to) => [primary(r), to] as const),
-        ),
+        [all(others, 0), all(others, "s")],
+        others.flatMap(replicas),
       );
       set({ focus: null, says: everyone.says });
     });
 
   const again = () => {
     stop();
-    set({ ...everyone, has: [], says: "Each region has three servers." });
+    const says = "Each region has one primary and two replicas.";
+    set({ ...everyone, has: [], says });
   };
-  return { state, write, again, play: () => void write("A"), stop };
+  return { state, write, again, play: () => void write("A", true), stop };
 }
 
-interface Racks {
+interface Map {
   width: number;
   height: number;
   /** One region, and the space from one to the next. */
-  rack: Box;
+  region: Box;
   step: number;
-  /** Its first server, seen from the rack, and the space to the next. */
-  unit: Box;
-  down: number;
-  /** The row that a server has, seen from the server. */
-  tile: Box;
-  port: Box;
-  role: Point;
-  /** Where the cables of a rack run, seen from the rack. */
-  lane: number;
-  /** Where the app's row comes in, seen from the rack. */
-  entry: number;
+  /** Its servers, seen from the region: the primary, and the first replica. */
+  primary: Box;
+  replica: Box;
+  /** From one replica to the other. */
+  beside: number;
+  /** Where the line of the app begins, seen from the region. */
+  app: number;
+  /** There is only room for the number of a row. */
+  short: boolean;
 }
-const wideRacks: Racks = {
+const wideMap: Map = {
   width: 644,
-  height: 226,
-  rack: { x: 0, y: 30, w: 202, h: 196 },
+  height: 252,
+  region: { x: 0, y: 30, w: 202, h: 222 },
   step: 221,
-  unit: { x: 8, y: 38, w: 172, h: 44 },
-  down: 50,
-  tile: { x: 92, y: 11, w: 52, h: 22 },
-  port: { x: 152, y: 16, w: 14, h: 12 },
-  role: [34, 27],
-  lane: 191,
-  entry: 126,
+  primary: { x: 55, y: 14, w: 92, h: 66 },
+  replica: { x: 10, y: 122, w: 86, h: 66 },
+  beside: 96,
+  app: 12,
+  short: false,
 };
-const narrowRacks: Racks = {
+const narrowMap: Map = {
   width: 342,
-  height: 262,
-  rack: { x: 0, y: 30, w: 108, h: 232 },
+  height: 252,
+  region: { x: 0, y: 30, w: 108, h: 222 },
   step: 117,
-  unit: { x: 5, y: 36, w: 83, h: 58 },
-  down: 64,
-  tile: { x: 11, y: 28, w: 48, h: 22 },
-  port: { x: 66, y: 33, w: 12, h: 12 },
-  role: [26, 20],
-  lane: 95,
-  entry: 81,
+  primary: { x: 28, y: 14, w: 52, h: 66 },
+  replica: { x: 4, y: 122, w: 48, h: 66 },
+  beside: 52,
+  app: 1,
+  short: true,
 };
-const trunk = 12;
-const inside = (outer: Box, box: Box): Box => ({
-  ...box,
-  x: outer.x + box.x,
-  y: outer.y + box.y,
-});
-const rackOf = (l: Racks, region: Region): Box => ({
-  ...l.rack,
+/** Where the pipelines run, above the regions. */
+const trunk = 8;
+const regionOf = (l: Map, region: Region): Box => ({
+  ...l.region,
   x: regions.indexOf(region) * l.step,
 });
-function unitOf(l: Racks, machine: Machine): Box {
-  const [region, n] = [machine[0] as Region, Number(machine[1])];
-  const { y, ...unit } = l.unit;
-  return inside(rackOf(l, region), { ...unit, y: y + n * l.down });
+function boxOf(l: Map, machine: Machine): Box {
+  const { x, y } = regionOf(l, homeOf(machine));
+  const box = leads(machine) ? l.primary : l.replica;
+  return {
+    ...box,
+    x: x + box.x + (machine[1] === "2" ? l.beside : 0),
+    y: y + box.y,
+  };
 }
-/** Where the cable of a server leaves it, and where it meets the others. */
-function cableOf(l: Racks, machine: Machine): [Point, Point] {
-  const [x, y] = centerOf(inside(unitOf(l, machine), l.port));
-  return [
-    [x, y],
-    [rackOf(l, machine[0] as Region).x + l.lane, y],
-  ];
-}
-function spreadOf(l: Racks, from: Spread, to: Machine): Point[] {
+/** The row of a server, below its name. */
+const rowOf = ({ x, y, w }: Box): Box => ({
+  x: x + 8,
+  y: y + 36,
+  w: w - 16,
+  h: 19,
+});
+/** From an app, from the primary of another region, or from the one above. */
+function wayOf(l: Map, from: Machine | "app", to: Machine): readonly Point[] {
+  const end = boxOf(l, to);
   if (from === "app") {
-    const x = rackOf(l, to[0] as Region).x + l.entry;
-    const [tile, y] = centerOf(inside(unitOf(l, to), l.tile));
+    const y = end.y + 45.5;
     return [
-      [x, 0],
-      [x, y],
-      [tile, y],
+      [regionOf(l, homeOf(to)).x + l.app, y],
+      [end.x, y],
     ];
   }
-  const [start, turn] = cableOf(l, from as Machine);
-  const [end, back] = cableOf(l, to);
-  const across: Point[] =
-    from[0] === to[0]
-      ? []
-      : [
-          [turn[0], trunk],
-          [back[0], trunk],
-        ];
-  return [start, turn, ...across, back, end];
+  const start = boxOf(l, from);
+  if (!leads(to))
+    return fallOf([middle(start), start.y + start.h], [middle(end), end.y], 5);
+  return bendOf(
+    [
+      [middle(start), start.y],
+      [middle(start), trunk],
+      [middle(end), trunk],
+      [middle(end), end.y],
+    ],
+    18,
+  );
 }
 
-function Nine({ l, state }: { l: Racks; state: Copies }) {
-  const { flights, focus, row, has } = state;
-  const trips = flights.map(({ from, to, ...rest }) => ({
-    ...rest,
-    key: `${from} ${to}`,
-    points: spreadOf(l, from, to as Machine),
-  }));
-  const talks = (machine: Machine) =>
-    flights.some(({ from, to }) => from === machine || to === machine);
-  const units = (focus?.split(",") ?? []).map((m) => unitOf(l, m as Machine));
-  const [left, top] = [
-    Math.min(...units.map(({ x }) => x)),
-    Math.min(...units.map(({ y }) => y)),
-  ];
-  const spot = units.length && {
-    x: left,
-    y: top,
-    w: Math.max(...units.map(({ x, w }) => x + w)) - left,
-    h: Math.max(...units.map(({ y, h }) => y + h)) - top,
-  };
+function Nine({ l, state }: { l: Map; state: Copies }) {
+  const { events, focus, home, row, has } = state;
+  const { on, written } = effectsOf(events);
+  /** Where a server gets the row from. */
+  const sourceOf = (machine: Machine) =>
+    !leads(machine)
+      ? primary(homeOf(machine))
+      : homeOf(machine) === home
+        ? "app"
+        : primary(home);
+  const boxes = Object.fromEntries(
+    regions.flatMap((region) => {
+      const [first, second] = replicas(region).map((m) => boxOf(l, m));
+      const both = { ...first!, w: second!.x + second!.w - first!.x };
+      return [
+        [primary(region), close(rowOf(boxOf(l, primary(region))))],
+        [`${region}s`, both],
+      ];
+    }),
+  );
   return (
     <>
-      {regions.map((region) => (
-        <g key={region}>
-          <rect className="rack" {...rect(rackOf(l, region))} rx={12} />
-          <text
-            className="title"
-            x={rackOf(l, region).x + 14}
-            y={l.rack.y + 25}
-          >
-            Region {region}
-          </text>
-        </g>
-      ))}
-      {["B0", "C0", ...regions.flatMap(replicas)].map((to) => (
-        <path
-          key={to}
-          className="patch"
-          d={pathOf(
-            spreadOf(
-              l,
-              to[1] === "0" ? "A0" : primary(to[0] as Region),
-              to as Machine,
-            ),
-          )}
-        />
-      ))}
-      {trips.map(({ key, points, at }) => (
-        <Trail key={key} {...{ points, at }} />
-      ))}
-      {machines.map((machine) => {
-        const unit = unitOf(l, machine);
-        const [x, y] = [unit.x + l.role[0], unit.y + l.role[1]];
+      {regions.map((region) => {
+        const box = regionOf(l, region);
+        const y = box.y + box.h - 11;
+        const [app] = wayOf(l, "app", primary(region));
         return (
-          <g key={machine}>
-            <rect className="unit" {...rect(unit)} rx={3} />
-            <rect className="ear" {...rect({ ...unit, w: 6 })} rx={3} />
-            <circle
-              className="led"
-              data-on={!talks(machine) || undefined}
-              data-busy={talks(machine) || undefined}
-              cx={x - 11}
-              cy={y - 4.5}
-              r={3.5}
-            />
-            <text
-              className="role"
-              data-leads={machine[1] === "0" || undefined}
-              {...{ x, y }}
-            >
-              {machine[1] === "0" ? "primary" : "replica"}
+          <g key={region}>
+            <Ground box={box} />
+            <text className="place" x={app![0]} y={app![1] - 9}>
+              app
             </text>
-            <Tile box={inside(unit, l.tile)} read={has.includes(machine)}>
-              {`row ${has.includes(machine) ? row : row - 1}`}
-            </Tile>
-            <Port box={inside(unit, l.port)} />
+            <text
+              className="title"
+              data-ink=""
+              x={middle(box) - 11}
+              y={y}
+              textAnchor="middle"
+            >
+              Region {region}
+            </text>
+            {[primary(region), ...replicas(region)].every((machine) =>
+              has.includes(machine),
+            ) && <Check x={middle(box) + 33} y={y - 5} />}
           </g>
         );
       })}
-      <Spot box={spot || null} />
-      {trips.map(({ key, points, at, text }) => (
-        <Packet key={key} {...{ points, at, text }} w={26} />
+      {/* Any region can take a write, so the pipelines have no direction. */}
+      {(["AB", "BC", "AC"] as const).map(([from, to]) => (
+        <path
+          key={`${from}${to}`}
+          className="wire"
+          d={pathOf(wayOf(l, primary(from as Region), primary(to as Region)))}
+        />
+      ))}
+      <Flows
+        lines={[
+          ...regions.flatMap((region) => [
+            { points: wayOf(l, "app", primary(region)) },
+            ...replicas(region).map((to) => ({
+              points: wayOf(l, primary(region), to),
+            })),
+          ]),
+          ...machines.map((machine) => ({
+            points: wayOf(l, sourceOf(machine), machine),
+            drawn: true,
+            events: on(machine),
+            trace: true,
+            lit: has.includes(machine) ? 1 : 0,
+          })),
+        ]}
+      />
+      {machines.map((machine) => {
+        const box = boxOf(l, machine);
+        const there = has.includes(machine) ? written(machine) : 0;
+        return (
+          <g key={machine}>
+            <System
+              kind="database"
+              small
+              name={leads(machine) ? "primary" : "replica"}
+              box={box}
+            />
+            {/* The new row is written over the last one. */}
+            {[row - 1, row]
+              .filter((n) => (n === row ? there > 0 : there < 1))
+              .map((n) => (
+                <Part key={n} to={n === row ? there : 1}>
+                  <Tile box={rowOf(box)} read={n === row}>
+                    {l.short ? `${n}` : `row ${n}`}
+                  </Tile>
+                </Part>
+              ))}
+          </g>
+        );
+      })}
+      {[0, 1].map((i) => (
+        <Spots key={i} focus={focus?.split(" ")[i] ?? null} boxes={boxes} />
       ))}
     </>
   );
@@ -285,10 +348,10 @@ function Nine({ l, state }: { l: Racks; state: Copies }) {
 export function Regions() {
   const { write, ...live } = useRegions();
   return (
-    <Stage<Spread, Copies, Racks>
+    <Stage<Spread, Copies, Map>
       label="Three regions, each with one primary and two replicas. A row that is written in one region is copied to all nine servers."
       live={live}
-      layouts={{ wide: wideRacks, narrow: narrowRacks }}
+      layouts={{ wide: wideMap, narrow: narrowMap }}
       draw={(l) => <Nine l={l} state={live.state} />}
     >
       <Choice
@@ -301,223 +364,279 @@ export function Regions() {
   );
 }
 
-/* ---- One server, to scale ---- */
+/* ---- How many reads need the drive ---- */
 
-/** The whole dataset, 14.8 TiB, in squares as large as the cache, 100 GiB. */
-const squares = Math.round((14.8 * 1024) / 100);
-const asked = 1000;
-/** How many reads it takes for a page to arrive. */
-const travels = 100;
-/** The squares that a page comes from, and when. They are anywhere. */
-const misses = [111, 40, 137, 2, 80, 147, 29, 76, 125, 69, 151, 82, 74].map(
-  (square, i) => ({ at: 30 + i * 66, square }),
-);
-
-interface Reads extends Live<"pool" | "drive"> {
-  reads: number;
+type Source = "query" | "hits" | "misses";
+interface Reads extends Live<Source> {
+  elapsed: number;
 }
-const small = "98.7% of reads come from a cache smaller than 1% of the data.";
+function atRead(elapsed: number) {
+  function caption(focus: Source | null, says: string) {
+    return { elapsed, focus, says };
+  }
+  if (elapsed >= duration)
+    return caption(
+      "hits",
+      "The cache serves 987 of 1,000 reads (98.7%). Only 13 go to disk.",
+    );
+  if (elapsed >= lastMiss)
+    return caption("misses", "Only 13 of the 1,000 page reads need the drive.");
+  if (elapsed > 8350)
+    return caption(
+      null,
+      "Each dot in motion groups several reads. Each mark below is one read.",
+    );
+  if (elapsed > 3680)
+    return caption(
+      null,
+      "On a miss, InnoDB fetches the page from disk into the cache.",
+    );
+  if (elapsed > 1240)
+    return caption(
+      "hits",
+      "If the page is in memory, MySQL can use it right away.",
+    );
+  return caption("query", "Incoming queries make MySQL look up pages.");
+}
 const read: Reads = {
+  ...atRead(duration),
   lines: [],
   flights: [],
   busy: false,
-  focus: "pool",
-  reads: asked,
-  says: small,
 };
-
 function useReads() {
-  const { state, set, run, stop } = useServer<"pool" | "drive", Reads>(read);
-
-  const ask = (first: boolean) =>
-    run(async ({ look, over }) => {
-      set({ reads: 0 });
-      if (first) {
-        const all = `The data on the drive fills ${squares} squares of 100 GiB.`;
-        await look("drive", all, 2600);
-        await look("pool", "The cache in memory is one square.", 2400);
-      }
-      const middle = 0.45;
-      set({ focus: null, says: "Queries read 1,000 pages of the data." });
-      const go = (from: number, to: number) =>
-        over((to - from) * 10_000, (at) =>
-          set({ reads: asked * (from + (to - from) * at) }),
-        );
-      await go(0, middle);
-      set({ says: "Nearly all of them are in that one square." });
-      await go(middle, 1);
-      await look("drive", "Only 13 of 1,000 came from the drive.", 2600);
-      await look("pool", small, 0);
+  const { state, set, run, stop } = useServer<Source, Reads>(read);
+  const play = () =>
+    void run(async ({ over }) => {
+      set(atRead(0));
+      await over(duration, (t) => set(atRead(t * duration)));
     });
-
-  const again = () => {
-    stop();
-    const says = "This is one of the servers. Each square is 100 GiB.";
-    set({ ...read, reads: 0, focus: null, says });
+  return {
+    state,
+    play,
+    stop,
+    again: () => {
+      stop();
+      set(atRead(0));
+    },
   };
-  return { state, ask, again, play: () => void ask(true), stop };
 }
 
-interface Scale {
-  width: number;
-  height: number;
-  ram: Box;
-  pool: Box;
-  cpu: Box;
-  ssd: Box;
-  data: Box;
-  controller?: Box;
-  /** The first square of a chip, seen from the chip, and the space to the next. */
-  first: Point;
-  size: number;
-  step: number;
-  across: number;
-}
-const wideScale: Scale = {
-  width: 644,
-  height: 400,
-  ram: { x: 16, y: 16, w: 450, h: 94 },
-  pool: { x: 40, y: 27, w: 402, h: 58 },
-  cpu: { x: 512, y: 32, w: 100, h: 50 },
-  ssd: { x: 16, y: 140, w: 604, h: 246 },
-  data: { x: 40, y: 151, w: 473, h: 224 },
-  controller: { x: 524, y: 236, w: 82, h: 54 },
-  first: [10, 28],
-  size: 20,
-  step: 24,
-  across: 19,
-};
-const narrowScale: Scale = {
-  width: 342,
-  height: 366,
-  ram: { x: 8, y: 10, w: 244, h: 86 },
-  pool: { x: 25, y: 19, w: 210, h: 52 },
-  cpu: { x: 276, y: 26, w: 54, h: 42 },
-  ssd: { x: 8, y: 126, w: 320, h: 230 },
-  data: { x: 25, y: 135, w: 288, h: 212 },
-  first: [9, 28],
-  size: 14,
-  step: 17,
-  across: 16,
-};
-const squareOf = (l: Scale, chip: Box, i: number): Box => ({
-  x: chip.x + l.first[0] + (i % l.across) * l.step,
-  y: chip.y + l.first[1] + Math.floor(i / l.across) * l.step,
-  w: l.size,
-  h: l.size,
+const wideScale = { width: 644, height: 522, inset: 52, columns: 100 };
+const narrowScale = { width: 342, height: 582, inset: 0, columns: 50 };
+type Scale = typeof narrowScale;
+
+/** The same marks in two arrangements. Each one is a single page read.
+ * A miss is a square, so the rare reads stand out without color, too. */
+const ReadGrid = memo(function ReadGrid({
+  l,
+  checked,
+  hits,
+  disk,
+}: {
+  l: Scale;
+  checked: number;
+  hits: number;
+  disk: number;
+}) {
+  const { width, columns } = l;
+  const gap = 6;
+  const left = (width - columns * gap) / 2 + 3;
+  const rows = requests / columns;
+  const y = 393;
+  const marks = (isDisk: boolean, n: number) => {
+    let path = "";
+    for (let i = 0; i < checked && n > 0; i++) {
+      if (fromDisk(i) !== isDisk) continue;
+      path += `M${left + (i % columns) * gap} ${y + 47 + Math.floor(i / columns) * gap}h.01`;
+      n--;
+    }
+    return path;
+  };
+  const done = hits + disk;
+  return (
+    <>
+      <Screen
+        box={{ x: 0, y, w: width, h: l.height - y }}
+        title="Page reads"
+        note={`${done.toLocaleString("en-US")} / 1,000`}
+      />
+      <path
+        stroke="var(--pieces-missing-edge)"
+        opacity={0.45}
+        strokeDasharray="0.01 5.99"
+        strokeWidth={3.6}
+        strokeLinecap="round"
+        d={Array.from(
+          { length: rows },
+          (_, i) => `M${left} ${y + 47 + i * gap}h${(columns - 1) * gap + 1}`,
+        ).join("")}
+      />
+      <path
+        data-hits={hits}
+        stroke="var(--pieces-follow)"
+        strokeWidth={3.8}
+        strokeLinecap="round"
+        d={marks(false, hits)}
+      />
+      <path
+        data-misses={disk}
+        stroke="var(--pieces-second)"
+        strokeWidth={5.5}
+        strokeLinecap="square"
+        d={marks(true, disk)}
+      />
+      <circle
+        cx={left + 4}
+        cy={l.height - 17}
+        r={4}
+        fill="var(--pieces-follow)"
+      />
+      <text className="tick" data-hot x={left + 15} y={l.height - 13}>
+        {hits} cache hits
+      </text>
+      <rect
+        x={width - left - 125}
+        y={l.height - 21}
+        width={8}
+        height={8}
+        fill="var(--pieces-second)"
+      />
+      <text
+        className="tick"
+        data-second
+        textAnchor="end"
+        x={width - left}
+        y={l.height - 13}
+      >
+        {disk} {disk === 1 ? "disk read" : "disk reads"}
+      </text>
+    </>
+  );
 });
-/** From a square on the drive to the processor. */
-function wayUp(l: Scale, square: number): Point[] {
-  const start = centerOf(squareOf(l, l.data, square));
-  const cpu = centerOf(l.cpu);
-  if (l.controller) {
-    const [x, y] = centerOf(l.controller);
-    return [start, [l.data.x + l.data.w + 5, start[1]], [x, y], cpu];
+/** Query and result share the top lane. Every lookup checks the buffer pool.
+ * Only the misses take the blue detour. */
+function Lookups({ l, state }: { l: Scale; state: Reads }) {
+  const { width, inset } = l;
+  const { elapsed, focus } = state;
+  const { hits, disk, checked, events, arrived } = readCounts(elapsed);
+  const app = { x: inset + 17, y: 28, w: 70, h: 42 };
+  const cpu = { x: width - inset - 147, y: 23, w: 126, h: 50 };
+  const ram = { x: inset + 9, y: 143, w: width - 2 * inset - 18, h: 89 };
+  const pool = { x: ram.x + 17, y: ram.y + 10, w: ram.w - 34, h: 55 };
+  const drive = { x: ram.x, y: 298, w: ram.w - 6, h: 74 };
+  const file = { x: pool.x, y: drive.y + 10, w: pool.w, h: 54 };
+  const a = app.x + app.w - 5;
+  const b = cpu.x - 6;
+  const x = cpu.x + 18;
+  const back = cpu.x + 108;
+  function lane(route: Route, from: Point, to: Point, second = false): Line {
+    return {
+      points: [from, to],
+      second,
+      bare: true,
+      trace: true,
+      lit: arrived(route) ? 1 : 0,
+      events: events(route, ending).map((p) =>
+        eventAt(elapsed - p.start, p.duration),
+      ),
+    };
   }
-  const lane = (l.ram.y + l.ram.h + l.ssd.y) / 2;
-  return [start, [start[0], lane], [cpu[0], lane], cpu];
-}
-
-function ToScale({ l, state: { reads, focus } }: { l: Scale; state: Reads }) {
-  const pool = squareOf(l, l.pool, 0);
-  const cpu = centerOf(l.cpu);
-  const [x, y] = centerOf(pool);
-  const across: Point[] = [
-    [x, y],
-    [l.cpu.x, y],
-  ];
-  /** How far each page is that is on its way now. */
-  const flying = (from: number) => {
-    const at = (reads - from) / travels;
-    return at > 0 && at < 1 ? at : null;
-  };
-  const hits = Array.from({ length: 90 }, (_, i) => flying(i * 10));
-  const slow = misses.filter(({ at }) => reads > at);
-  const tally = (chip: Box, n: number) => {
-    const right = chip.x + chip.w - 20;
+  const tally = (chip: Box, n: number, isDisk: boolean) => {
+    const right = chip.x + chip.w - 22;
     return (
       <>
-        <text className="tally" x={right - 41} y={chip.y + 21} textAnchor="end">
+        <text className="aside" x={chip.x + 12} y={chip.y + 39}>
+          {isDisk ? "14.8 TiB" : "100 GiB"}
+        </text>
+        <text
+          className="tally"
+          data-hot={!isDisk || undefined}
+          data-second={isDisk || undefined}
+          x={right}
+          y={chip.y + 22}
+          textAnchor="end"
+        >
           {n}
         </text>
-        <text className="aside" x={right} y={chip.y + 21} textAnchor="end">
-          reads
+        <text className="tick" x={right} y={chip.y + 41} textAnchor="end">
+          {isDisk ? (n === 1 ? "disk read" : "disk reads") : "cache hits"}
         </text>
       </>
     );
   };
+  const countBox = (chip: Box) => ({
+    x: chip.x + chip.w - 101,
+    y: chip.y + 7,
+    w: 87,
+    h: 39,
+  });
   return (
     <>
-      <Ground box={{ x: 0, y: 0, w: l.width, h: l.height }} />
-      {[-6, 0, 6].map((off) => (
-        <g key={off}>
-          <path className="trace" d={`M${l.pool.x} ${y + off}H${l.cpu.x}`} />
-          <path
-            className="trace"
-            d={`M${cpu[0] + off} ${cpu[1]}V${l.controller?.y ?? l.ssd.y}`}
-          />
-        </g>
-      ))}
-      <Memory box={l.ram} />
-      <Chip box={l.pool} name="Cache, 100 GiB" />
-      {tally(l.pool, Math.round((reads / asked) * (asked - misses.length)))}
-      <Tile box={pool} read />
-      {!hits.some((at) => at !== null) && (
-        <text className="aside" x={pool.x + pool.w + 9} y={y + 4.5}>
-          Recent rows, index pages
-        </text>
-      )}
-      <Drive box={l.ssd} />
-      <Chip box={l.data} name="Data, 14.8 TiB" />
-      {tally(l.data, slow.filter(({ at }) => reads >= at + travels).length)}
-      {Array.from({ length: squares }, (_, i) => (
-        <Tile
-          key={i}
-          box={squareOf(l, l.data, i)}
-          read={slow.some(({ square }) => square === i)}
-          plain
-        />
-      ))}
-      {l.controller && (
-        <>
-          <rect className="lid" {...rect(l.controller)} rx={3} />
-          <text
-            className="etched"
-            x={middle(l.controller)}
-            y={l.controller.y + l.controller.h / 2 + 4}
-          >
-            controller
-          </text>
-        </>
-      )}
-      {hits.map((at, i) => {
-        if (at === null) return null;
-        const [cx, cy] = placeOn(across, at);
-        return <circle key={i} className="grain" {...{ cx, cy }} r={5} />;
-      })}
-      {slow.map(({ at: from, square }) => {
-        const at = flying(from);
-        if (at === null) return null;
-        const [cx, cy] = placeOn(wayUp(l, square), at);
-        return <circle key={from} className="grain" {...{ cx, cy }} r={6} />;
-      })}
-      <Processor box={l.cpu} name="mysqld" />
-      <Spot box={focus && { pool: l.pool, drive: l.data }[focus]} />
+      <Ground box={{ x: 0, y: 0, w: width, h: 382 }} />
+      <Flows
+        lines={[
+          lane("query", [a, 39], [b - 2.5, 39]),
+          lane("rows", [b, 59], [a + 2.5, 59]),
+          lane("check", [x, 79], [x, ram.y - 2.5]),
+          lane("page", [back, ram.y], [back, 81.5]),
+          lane("miss", [x, ram.y + ram.h], [x, drive.y - 2.5], true),
+          lane("fetch", [back, drive.y], [back, ram.y + ram.h + 2.5], true),
+        ]}
+      />
+      <Connector work="app" name="App" box={app} />
+      <text className="etched" x={(a + b) / 2} y={25}>
+        SELECT
+      </text>
+      <text className="role" textAnchor="middle" x={(a + b) / 2} y={81}>
+        Rows
+      </text>
+      <Processor
+        name="mysqld"
+        box={cpu}
+        hot={elapsed > 690 && elapsed < duration}
+      />
+      <text className="role" x={x - 18} y={115} textAnchor="end">
+        Check cache
+      </text>
+      <text className="role" x={middle(cpu)} y={115} textAnchor="middle">
+        Page
+      </text>
+      <Memory box={ram} />
+      <Chip box={pool} name="InnoDB buffer pool" />
+      {tally(pool, hits, false)}
+      <text className="role" x={x - 18} y={269} textAnchor="end">
+        Cache miss
+      </text>
+      <text className="role" x={middle(cpu)} y={269} textAnchor="middle">
+        Page
+      </text>
+      <Drive box={drive} />
+      <Chip box={file} name="Data on disk" />
+      {tally(file, disk, true)}
+      <ReadGrid l={l} checked={checked} hits={hits} disk={disk} />
+      <Spots
+        focus={focus}
+        boxes={{
+          query: { x: cpu.x - 6, y: 17, w: cpu.w + 12, h: 62 },
+          hits: countBox(pool),
+          misses: countBox(file),
+        }}
+      />
     </>
   );
 }
 
-/** What the cache answers, and what the drive answers. */
 export function HitRate() {
-  const { ask, ...live } = useReads();
+  const live = useReads();
   return (
-    <Stage<"pool" | "drive", Reads, Scale>
-      label={`One server. Its cache is one square of 100 GiB, and its data is ${squares} of them. Of 1,000 page reads, 987 are answered by the cache and 13 by the drive.`}
+    <Stage<Source, Reads, Scale>
+      label="Queries reach mysqld. Each mark represents a page read. The 100 GiB buffer pool supplies 987 of the 1,000 reads. InnoDB fetches the other 13 pages from disk."
       live={live}
       layouts={{ wide: wideScale, narrow: narrowScale }}
-      draw={(l) => <ToScale l={l} state={live.state} />}
+      draw={(l) => <Lookups l={l} state={live.state} />}
     >
-      <Button working={live.state.busy} onClick={() => void ask(false)}>
+      <Button replays working={live.state.busy} onClick={live.play}>
         Read 1,000 pages
       </Button>
     </Stage>
@@ -526,204 +645,222 @@ export function HitRate() {
 
 /* ---- One lookup ---- */
 
-type Age = "This week" | "Last year";
-const ages: readonly Age[] = ["This week", "Last year"];
-const levels = ["1 page", "1,000 pages", "1 million pages", "1 billion pages"];
-/** The rows are in the order of their IDs, so the new ones are at the end. */
-const wanted: Record<Age, number> = { "This week": 7, "Last year": 2 };
-/** The pages of rows that are in memory, because someone reads them often. */
-const kept = [6, 7];
-
+const ages = ["This week", "Last year"] as const;
+type Age = (typeof ages)[number];
+const levels = ["Root", "Branch", "Branch", "Leaf"];
+const sizes = ["1", "1,000", "1 million", "1 billion"];
 type Step = `level ${number}`;
 interface Found extends Live<Step> {
   age: Age;
-  /** How many pages it has read. */
   read: number;
+  pulse: number;
+}
+
+/** A single primary-key path. Both examples visit four pages. Only the
+ * last page can differ in where the lookup finds it. */
+function lookup(age: Age, level: number, pulse = 0) {
+  const recent = age === "This week";
+  const steps = [
+    "Read the root of the index from memory.",
+    "The root selects one of 1,000 branch pages.",
+    "That branch selects one of a million pages.",
+    recent
+      ? "The leaf with this week’s row is in memory."
+      : "The leaf with last year’s row needs a disk read.",
+  ];
+  const read = level + Number(level === 0 || pulse >= 1);
+  const focus: Step | null =
+    level === 0 || pulse >= 1 ? `level ${level}` : null;
+  const says =
+    read === 4
+      ? recent
+        ? "Four pages from memory, none from disk."
+        : "Three pages in memory, one from disk. It can take about ten times as long."
+      : steps[level]!;
+  return { age, read, pulse, focus, says };
 }
 const found: Found = {
+  ...lookup("Last year", 3, 2),
   lines: [],
   flights: [],
   busy: false,
-  focus: "level 3",
-  age: "Last year",
-  read: 4,
-  says: "Three pages from memory and one from the drive: about ten times as long.",
 };
 
 function useLookup() {
-  const { state, set, run, later, stop } = useServer<Step, Found>(found);
-
-  const look = (age: Age) =>
-    run(async (tools) => {
-      const step = (level: number, says: string, ms: number) => {
-        set({ read: level + 1 });
-        return tools.look(`level ${level}`, says, ms);
-      };
-      set({ age, read: 0, focus: null });
-      const from = age === "This week" ? "of this week" : "of last year";
-      await step(
-        0,
-        `A query wants one row ${from}. It starts at the top.`,
-        2400,
+  const { state, set, run, stop } = useServer<Step, Found>(found);
+  const walk = async ({ pause, over }: Tools<Step>, age: Age) => {
+    set(lookup(age, 0));
+    await pause(1380);
+    for (const level of [1, 2, 3]) {
+      const ms = level === 3 && age === "Last year" ? 1850 : 1110;
+      await over(ms + ending, (t) =>
+        set(lookup(age, level, eventAt(t * (ms + ending), ms))),
       );
-      await step(1, "That page says which of 1,000 pages is next.", 2200);
-      await step(2, "The next one says which of a million.", 2200);
-      if (kept.includes(wanted[age]))
-        await step(3, "Even the row is in memory, because it is new.", 2400);
-      else await step(3, "The row is old, so its page is on the drive.", 2400);
-      set({
-        says:
-          age === "This week"
-            ? "It read four pages of a billion, and none from the drive."
-            : found.says,
-      });
-    });
-
-  const again = () => {
-    stop();
-    const says = "This is the index of a table with billions of rows.";
-    set({ ...found, age: "This week", read: 0, focus: null, says });
+      await pause(275);
+    }
   };
-  const play = async () => {
-    await look("This week");
-    later(2200, () => void look("Last year"));
+  return {
+    state,
+    stop,
+    again: () => {
+      stop();
+      set(lookup("This week", 0));
+    },
+    play: () =>
+      void run(async (tools) => {
+        await walk(tools, "This week");
+        await tools.pause(1500);
+        await walk(tools, "Last year");
+      }),
+    look: (age: Age) => run((tools) => walk(tools, age)),
   };
-  return { state, look, again, play: () => void play(), stop };
 }
 
-interface Tree {
-  width: number;
-  height: number;
-  ram: Box;
-  top: Box;
-  ssd: Box;
-  rows: Box;
-  /** The size of a page, and the space from one page of rows to the next. */
-  page: Pick<Box, "w" | "h">;
-  first: number;
-  step: number;
-  /** The top of each level, and of the pages of rows that are in memory. */
-  tops: readonly number[];
-  copies: number;
-  /** Where the names of the levels end. */
-  names: number;
-}
-const wideTree: Tree = {
-  width: 644,
-  height: 330,
-  ram: { x: 16, y: 14, w: 612, h: 218 },
-  top: { x: 40, y: 24, w: 564, h: 182 },
-  ssd: { x: 16, y: 250, w: 604, h: 66 },
-  rows: { x: 40, y: 260, w: 556, h: 46 },
-  page: { w: 36, h: 24 },
-  first: 58,
-  step: 54,
-  tops: [36, 80, 124, 271],
-  copies: 170,
-  names: 584,
-};
-const narrowTree: Tree = {
+const narrowTree = {
   width: 342,
-  height: 330,
-  ram: { x: 8, y: 10, w: 326, h: 222 },
-  top: { x: 22, y: 20, w: 298, h: 186 },
-  ssd: { x: 8, y: 250, w: 320, h: 66 },
-  rows: { x: 25, y: 260, w: 288, h: 46 },
-  page: { w: 18, h: 22 },
-  first: 33,
-  step: 22,
-  tops: [34, 78, 122, 272],
-  copies: 170,
-  names: 304,
+  height: 423,
+  tree: 72,
+  count: 186,
+  source: 281,
+  spacing: 28,
 };
-/** One page of a level. Each lies above the middle of what it points to. */
-function pageOf(l: Tree, level: number, i: number, y = l.tops[level]!): Box {
-  const under = 2 ** (3 - level);
-  const x = l.first + (i * under + (under - 1) / 2) * l.step;
-  return { x, y, ...l.page };
-}
-/** A page of rows, from memory if it is there. */
-const rowsOf = (l: Tree, i: number) =>
-  pageOf(l, 3, i, kept.includes(i) ? l.copies : l.tops[3]);
-
+const wideTree = {
+  ...narrowTree,
+  width: 644,
+  tree: 159,
+  count: 356,
+  source: 534,
+  spacing: 55,
+};
+type Tree = typeof narrowTree;
+/** Show a few alternatives beside each chosen page. Only the selected
+ * branch expands. The middle column gives the size of the whole level. */
 function Depth4({ l, state }: { l: Tree; state: Found }) {
-  const { age, read, focus } = state;
-  const goal = wanted[age];
-  /** The page that this lookup reads on a level. */
-  const stepOn = (level: number) => goal >> (3 - level);
-  const boxOf = (level: number) =>
-    level < 3 ? pageOf(l, level, stepOn(level)) : rowsOf(l, goal);
-  const branches = [1, 2, 3].flatMap((level) =>
-    Array.from({ length: 2 ** level }, (_, i) => {
-      const from = pageOf(l, level - 1, i >> 1);
-      const to = level < 3 ? pageOf(l, level, i) : rowsOf(l, i);
-      const turn = from.y + from.h + 10;
-      return {
-        key: `${level} ${i}`,
-        hot: read > level && stepOn(level) === i,
-        d: pathOf([
-          [middle(from), from.y + from.h],
-          [middle(from), turn],
-          [middle(to), turn],
-          [middle(to), to.y],
-        ]),
-      };
-    }),
-  );
+  const { age, read, focus, pulse } = state;
+  const recent = age === "This week";
+  const { width, tree, count, source, spacing } = l;
+  const page = (level: number, i: number): Box => {
+    const selected = i === 0;
+    const w = selected ? 66 : 20;
+    const direction = recent ? 1 : -1;
+    const x =
+      level === 0
+        ? tree
+        : tree +
+          direction * (selected ? spacing : i === 1 ? -22 : -22 - spacing);
+    return { x: x - w / 2, y: 84 + level * 74, w, h: 32 };
+  };
+  const lines: Line[] = [];
+  const skipped: Point[][] = [];
+  for (const level of [1, 2, 3]) {
+    const parent = page(level - 1, 0);
+    const from: Point = [middle(parent), parent.y + parent.h];
+    for (const i of [0, 1, 2]) {
+      const child = page(level, i);
+      const route = fallOf(
+        from,
+        [middle(child), child.y - (i === 0 ? 2 : 0)],
+        5,
+      );
+      if (i > 0) {
+        skipped.push(route);
+        continue;
+      }
+      const active =
+        read === level || (read === level + 1 && focus === `level ${level}`);
+      lines.push({
+        points: route,
+        second: !recent && level === 3,
+        lit: read > level ? 1 : 0,
+        trace: true,
+        bare: true,
+        events: active && pulse > 0 && pulse < 2 ? [pulse] : [],
+      });
+    }
+  }
+  const disk = Number(!recent && read === 4);
   return (
-    <>
-      <Ground box={{ x: 0, y: 0, w: l.width, h: l.height }} />
-      <Memory box={l.ram} />
-      <Drive box={l.ssd} />
-      <Chip box={l.top} name="Memory" />
-      <Chip box={l.rows} />
-      {branches
-        .sort((a, b) => Number(a.hot) - Number(b.hot))
-        .map(({ key, hot, d }) => (
-          <path
-            key={key}
-            className="branch"
-            data-hot={hot || undefined}
-            d={d}
-          />
-        ))}
-      {levels.map((name, level) => (
-        <g key={name}>
-          {Array.from({ length: 2 ** level }, (_, i) => (
-            <Tile
-              key={i}
-              box={pageOf(l, level, i)}
-              plain
-              read={
-                read > level &&
-                stepOn(level) === i &&
-                !(level === 3 && kept.includes(i))
-              }
-            />
-          ))}
-          <text
-            className="aside"
-            x={l.names}
-            y={l.tops[level]! + l.page.h / 2 + 4.5}
-            textAnchor="end"
-          >
-            {name}
-          </text>
-        </g>
+    <g data-busy={state.busy || undefined}>
+      <Screen
+        box={{ x: 0, y: 0, w: width, h: l.height }}
+        title="Primary-key lookup"
+        note={age}
+      />
+      {(
+        [
+          [tree, "B+ tree"],
+          [count, "Pages in level"],
+          [source, "Read from"],
+        ] as const
+      ).map(([x, title]) => (
+        <text key={title} textAnchor="middle" className="tick" x={x} y={61}>
+          {title}
+        </text>
       ))}
-      {kept.map((i) => (
-        <Tile key={i} box={rowsOf(l, i)} read={read > 3 && goal === i} plain />
+      {skipped.map((points, i) => (
+        <path key={i} className="branch" d={pathOf(points)} />
       ))}
+      <Flows lines={lines} />
+      {levels.map((name, level) => {
+        const b = page(level, 0);
+        const seen = level < read;
+        const cold = !recent && level === 3;
+        const y = b.y + 20;
+        return (
+          <g key={level} data-level={level}>
+            {level > 0 &&
+              [1, 2].map((i) => <Tile key={i} plain box={page(level, i)} />)}
+            <Tile box={b} read={seen} second={seen && cold}>
+              {name}
+            </Tile>
+            <text
+              x={count}
+              y={y}
+              textAnchor="middle"
+              className="typed"
+              data-small
+            >
+              {sizes[level]}
+            </text>
+            <text
+              x={source + (seen ? 10 : 0)}
+              y={y}
+              className="tick"
+              textAnchor="middle"
+              data-hot={(seen && !cold) || undefined}
+              data-second={(seen && cold) || undefined}
+              data-source
+            >
+              {seen ? (cold ? "Disk" : "Memory") : "—"}
+            </text>
+            {seen && <Check small x={source - 24} y={y - 4} />}
+            <Spots boxes={{ [`level ${level}`]: close(b) }} focus={focus} />
+          </g>
+        );
+      })}
+      <path className="rule" d={`M16 365H${width - 16}`} />
+      <text className="title" x={16} y={399}>
+        {read} {read === 1 ? "page" : "pages"} read
+      </text>
       <text
-        className="aside"
-        x={l.names}
-        y={l.copies + l.page.h / 2 + 4.5}
+        className="tick"
+        data-hot
+        x={width / 2 + 6}
+        y={399}
+        textAnchor="middle"
+      >
+        {read - disk} in memory
+      </text>
+      <text
+        className="tick"
+        data-second
+        x={width - 16}
+        y={399}
         textAnchor="end"
       >
-        new rows
+        {disk} from disk
       </text>
-      <Spot box={focus && boxOf(Number(focus.at(-1)))} />
-    </>
+    </g>
   );
 }
 
@@ -732,7 +869,7 @@ export function Depth() {
   const { look, ...live } = useLookup();
   return (
     <Stage<Step, Found, Tree>
-      label="A lookup reads one page at the top of an index, one of a thousand, and one of a million, all in memory. The page with the row, one of a billion, is in memory if the row is new, and on the drive if it is old."
+      label={`In this example a lookup reads the root, one of a thousand pages and one of a million. All three are in memory. The fourth page, one of a billion, holds the row. ${live.state.age === "This week" ? "This week’s row is in memory too." : "Last year’s row needs a disk read."}`}
       live={live}
       layouts={{ wide: wideTree, narrow: narrowTree }}
       draw={(l) => <Depth4 l={l} state={live.state} />}

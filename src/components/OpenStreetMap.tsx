@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { createPortal, flushSync } from "react-dom";
 import type { Map as LeafletMap, TileEvent, TileLayer } from "leaflet";
@@ -25,43 +25,31 @@ interface PictureRequest {
   answer: number | "loaded" | "failed" | null;
 }
 interface Traffic {
+  /** Only the requests since this pan or zoom began. This stays bounded as
+   * the reader travels. Leaflet may already have all the tiles it needs. */
   requests: readonly PictureRequest[];
-  /** How many there were before and after the last movement of the map. */
-  before: number;
-  after: number;
-  zoomed: boolean;
-  says: string;
+  from: number | null;
+  zoom: number | null;
 }
-const NO_TRAFFIC: Traffic = {
-  requests: [],
-  before: 0,
-  after: 0,
-  zoomed: false,
-  says: "The map is made of small square pictures.",
-};
-/** How many of the last requests can be read below the map. */
-const LINES = 4;
-
+const NO_TRAFFIC: Traffic = { requests: [], from: null, zoom: null };
 const pathOf = (url: string) =>
   new URL(url).pathname.slice(1).replace(/\.png$/, "");
 const addressOf = ({ tile }: TileEvent) =>
   pathOf((tile as HTMLImageElement).src);
 
-/** What is on its way, and what came into view with the last movement. */
-const newIn = ({ requests, before, zoomed }: Traffic) =>
-  requests.filter(
-    ({ answer }, i) =>
-      answer === null || (before > 0 && !zoomed && i >= before),
-  );
-
-function sentenceFor(asked: number, isFirst: boolean, zoomed: boolean) {
-  if (isFirst)
-    return `${asked} squares fill the map, so the browser asked for ${asked} pictures.`;
-  if (asked === 0)
-    return "No new square came into view, so the browser asked for nothing.";
-  if (zoomed)
-    return `Every zoom level has its own pictures, so the browser asked for ${asked} more.`;
-  return `${asked} new ${asked === 1 ? "square" : "squares"} came into view, so the browser asked for ${asked} more.`;
+function sentenceFor({ from, zoom, requests }: Traffic) {
+  if (zoom === null)
+    return "The map is made of small square pictures called tiles.";
+  if (!requests.length)
+    return "Leaflet already has every tile in view. It asked for nothing new.";
+  if (from === null)
+    return "Zoom or drag the map. Choose a request to find its tile.";
+  if (from !== zoom)
+    return "Each zoom level has its own tiles. Look at the first number in each path.";
+  const n = requests.length;
+  return n === 1
+    ? "Only one new tile came into view. Leaflet reused the rest."
+    : "Leaflet requested the tiles that came into view along the edge.";
 }
 
 /** A place on the map, in pixels from its top left corner. */
@@ -168,6 +156,8 @@ export function OpenStreetMap({
   const [isReady, setIsReady] = useState(false);
   const [traffic, setTraffic] = useState(NO_TRAFFIC);
   const [showsSquares, setShowsSquares] = useState(false);
+  const group = useId();
+  const [picked, setPicked] = useState<string | null>(null);
   const [grid, setGrid] = useState<Grid | null>(null);
   const [lat, lng] = center;
 
@@ -178,8 +168,6 @@ export function OpenStreetMap({
     let creationVersion = 0;
     let map: LeafletMap | null = null;
     let pendingFrame = 0;
-    /** The real status of every picture. The map server lets any page read it. */
-    const statuses = new Map<string, number>();
     const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     const cancelPendingFrame = () => {
@@ -189,15 +177,18 @@ export function OpenStreetMap({
       }
     };
 
-    const answer = (address: string, how: "loaded" | "failed") =>
+    const answer = (address: string, how: PictureRequest["answer"]) => {
+      if (disposed) return;
       setTraffic((traffic) => ({
         ...traffic,
-        requests: traffic.requests.map((request) =>
-          request.address === address
-            ? { ...request, answer: statuses.get(address) ?? how }
-            : request,
+        requests: traffic.requests.map((row) =>
+          row.address === address &&
+          (typeof how === "number" || typeof row.answer !== "number")
+            ? { ...row, answer: how }
+            : row,
         ),
       }));
+    };
     const timing =
       typeof PerformanceObserver === "undefined"
         ? null
@@ -205,10 +196,12 @@ export function OpenStreetMap({
             for (const entry of list.getEntries()) {
               const { name, responseStatus } =
                 entry as PerformanceResourceTiming;
-              if (!responseStatus || !name.includes(OPENSTREETMAP_HOST))
+              if (
+                !responseStatus ||
+                !name.startsWith(`https://${OPENSTREETMAP_HOST}/`)
+              )
                 continue;
-              statuses.set(pathOf(name), responseStatus);
-              answer(pathOf(name), "loaded");
+              answer(pathOf(name), responseStatus);
             }
           });
     timing?.observe({ type: "resource" });
@@ -225,39 +218,41 @@ export function OpenStreetMap({
             squares: squaresOf(map, tiles, [lat, lng]),
           }),
         );
-      let moving = false;
-      let zooming = false;
-      let zoom = map.getZoom();
+      let moving = false,
+        zooming = false;
+      // On a high-density display Leaflet may use a more detailed tile
+      // than the map zoom suggests. Use the zoom in the actual URL.
+      const level = () => map.getZoom() + (tiles.options.zoomOffset ?? 0);
+      let previous: number | null = null;
+      let settled = true;
       const rest = () => {
-        const zoomed = map.getZoom() !== zoom;
-        // A window that gets another size can end a move that never began.
-        const moved = moving;
-        zoom = map.getZoom();
+        if (moving && settled) {
+          setPicked(null);
+          setTraffic({ requests: [], from: previous, zoom: level() });
+        }
+        previous = level();
         moving = zooming = false;
+        settled = true;
         measure();
-        setTraffic((traffic) => {
-          const { requests, after } = traffic;
-          const asked = requests.length - after;
-          if (!moved && asked === 0) return traffic;
-          const says = sentenceFor(asked, after === 0, zoomed);
-          return {
-            requests,
-            before: after,
-            after: requests.length,
-            zoomed,
-            says,
-          };
-        });
       };
       tiles.on({
-        tileloadstart: (event: TileEvent) =>
-          setTraffic((traffic) => ({
-            ...traffic,
+        tileloadstart: (event: TileEvent) => {
+          const address = addressOf(event);
+          const zoom = Number(address.split("/")[0]);
+          const fresh = settled;
+          const from = previous;
+          if (fresh) setPicked(null);
+          settled = false;
+
+          setTraffic((current) => ({
             requests: [
-              ...traffic.requests,
-              { address: addressOf(event), answer: null },
+              ...(fresh ? [] : current.requests),
+              { address, answer: null },
             ],
-          })),
+            from,
+            zoom,
+          }));
+        },
         tileload: (event: TileEvent) => answer(addressOf(event), "loaded"),
         tileerror: (event: TileEvent) => answer(addressOf(event), "failed"),
       });
@@ -411,9 +406,21 @@ export function OpenStreetMap({
     "--osm-map-height": `${height}px`,
   } as CSSProperties;
 
-  const fresh = new Set(newIn(traffic).map(({ address }) => address));
-  const lines = traffic.requests.slice(-LINES);
-
+  const { requests, from, zoom: level } = traffic;
+  const looking = new Set(grid?.squares.map((s) => s.address));
+  const fresh = new Set(requests.map((r) => r.address));
+  const rows: readonly PictureRequest[] = requests.length
+    ? requests
+    : (grid?.squares.map(({ address }) => ({
+        address,
+        answer: "loaded" as const,
+      })) ?? []);
+  const chosen =
+    picked && looking.has(picked)
+      ? picked
+      : rows.find((row) => looking.has(row.address))?.address;
+  const selected = rows.findIndex((r) => r.address === chosen);
+  const title = from !== null && from !== level ? `${from} → ${level}` : level;
   return (
     <figure
       className="osm-map-frame pieces-picture"
@@ -428,8 +435,7 @@ export function OpenStreetMap({
           aria-label="Map"
           className="osm-map"
         />
-        {showsSquares &&
-          grid &&
+        {grid &&
           createPortal(
             <div
               aria-hidden="true"
@@ -439,29 +445,33 @@ export function OpenStreetMap({
               }}
             >
               {grid.squares.map(
-                ({ address, left, top, right, bottom, label }) => (
-                  <div
-                    key={address}
-                    data-new={fresh.has(address) || undefined}
-                    style={{
-                      left,
-                      top,
-                      width: right - left,
-                      height: bottom - top,
-                    }}
-                  >
-                    {label && (
-                      <span
-                        style={{
-                          left: label.left - left,
-                          top: label.top - top,
-                        }}
-                      >
-                        {label.text}
-                      </span>
-                    )}
-                  </div>
-                ),
+                ({ address, left, top, right, bottom, label }) =>
+                  (showsSquares || chosen === address) && (
+                    <div
+                      key={address + ":" + left}
+                      data-address={address}
+                      data-selected={chosen === address || undefined}
+                      data-new={fresh.has(address) || undefined}
+                      data-edge={!label || undefined}
+                      style={{
+                        left,
+                        top,
+                        width: right - left,
+                        height: bottom - top,
+                      }}
+                    >
+                      {label && (
+                        <span
+                          style={{
+                            left: label.left - left,
+                            top: label.top - top,
+                          }}
+                        >
+                          {label.text}
+                        </span>
+                      )}
+                    </div>
+                  ),
               )}
             </div>,
             grid.layer,
@@ -475,32 +485,50 @@ export function OpenStreetMap({
           </p>
         )}
       </div>
-      <div className="pieces-session osm-requests" aria-hidden="true">
-        <b>{OPENSTREETMAP_HOST}/zoom/column/row.png</b>
-        {Array.from({ length: LINES }, (_, i) => {
-          const request = lines[i];
-          return (
-            <div
-              key={i}
-              data-new={(request && fresh.has(request.address)) || undefined}
-              data-pending={request?.answer === null || undefined}
+      <div className="osm-requests">
+        <div className="osm-summary">
+          <b>Zoom {title ?? "…"}</b>
+          <span>
+            {selected >= 0 && requests.length > 1
+              ? `${selected + 1} of ${requests.length} requests`
+              : `${requests.length} ${requests.length === 1 ? "request" : "requests"}`}
+          </span>
+        </div>
+        <div
+          key={rows[0]?.address}
+          className="osm-list"
+          role="radiogroup"
+          aria-label="Show a tile on the map"
+        >
+          {rows.map(({ address, answer }, i) => (
+            <label
+              key={address + ":" + i}
+              data-selected={chosen === address || undefined}
+              data-pending={answer === null || undefined}
             >
-              {request && (
-                <>
-                  <span>{`GET /${request.address}.png`}</span>
-                  <span>{request.answer ?? "(pending)"}</span>
-                </>
-              )}
-            </div>
-          );
-        })}
+              <input
+                type="radio"
+                name={group}
+                checked={chosen === address}
+                value={address}
+                disabled={!looking.has(address)}
+                onChange={() => setPicked(address)}
+              />
+              <span>
+                {requests.length ? "GET /" : "/"}
+                {address}.png
+              </span>
+              <span>{requests.length ? (answer ?? "waiting") : "reused"}</span>
+            </label>
+          ))}
+        </div>
       </div>
       <p className="pieces-now" aria-live="polite">
-        {traffic.says}
+        {sentenceFor(traffic)}
       </p>
       <div className="pieces-controls">
         <Switch
-          label="Show the squares"
+          label="Show the tile grid"
           on={showsSquares}
           onChange={setShowsSquares}
         />

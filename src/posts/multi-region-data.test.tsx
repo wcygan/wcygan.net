@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { motionClock } from "./test-clock";
 import { Regions } from "./multi-region-data";
 
 /** jsdom has no `matchMedia`, so nothing moves and every change is there at once. */
@@ -11,86 +12,78 @@ const choose = (label: string) =>
     )!;
     fireEvent.click(option.querySelector("input")!);
   });
-const texts = (what: string, within: ParentNode) =>
-  [...within.querySelectorAll(what)].map((t) => t.textContent);
-const drawing = () => document.querySelector("svg.pieces-wide")!;
-/** What a region says about itself, and which version it has. */
-const region = (name: string) => {
-  const group = [...drawing().querySelectorAll("g")].find(
-    (g) => g.querySelector(":scope > .name")?.textContent === name,
-  )!;
-  const row = group.querySelector<SVGGElement>(".row")!;
-  return {
-    note: texts(":scope > .name", group)[1],
-    version: row.textContent,
-    read: "hot" in row.dataset,
-  };
-};
-/** What Seattle and New York asked, and what they got. */
-const sessions = () => texts(".typed", drawing());
-/** Every part of the way of a request. The ones to old data are blue. */
-const ways = () => ({
-  all: drawing().querySelectorAll("path.lit").length,
-  old: drawing().querySelectorAll("path.lit[data-second]").length,
-});
+const all = (selector: string) => [
+  ...document.querySelectorAll<SVGElement>(`svg.pieces-wide ${selector}`),
+];
+const replies = (user: string) =>
+  all(`[data-user=${user}] .typed[data-answer]`).map((t) =>
+    t.textContent?.replace(/\s+/g, " "),
+  );
+const server = (code: string) => all(`[data-region=${code}]`)[0]!.dataset;
 const says = () => document.querySelector(".pieces-now")!.textContent;
-const everything = () => [sessions(), ways(), says(), drawing().innerHTML];
 
-describe("three regions and two people", () => {
+describe("three people on one account", () => {
   beforeEach(() => void render(<Regions />));
-  afterEach(cleanup);
-
-  it("opens with both of them at home, on the same version", () => {
-    expect(sessions()).toEqual([
-      "GET /accounts/42",
-      "version 19",
-      "PUT /accounts/42",
-      "version 19",
-    ]);
-    expect(region("Virginia")).toEqual({
-      note: "home",
-      version: "version 19",
-      read: true,
-    });
-    expect(region("Oregon")).toEqual({
-      note: "1 behind",
-      version: "version 18",
-      read: false,
-    });
-    // Seattle goes through Oregon, and New York straight to Virginia.
-    expect(ways()).toEqual({ all: 3, old: 0 });
-    expect(says()).toContain("the home of account 42");
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
-  it("gives Seattle old data from the nearest region", async () => {
-    await choose("Nearest region");
-    expect(sessions()[1]).toBe("version 18");
-    expect(sessions()[3]).toBe("version 19");
-    expect(region("Oregon").read).toBe(true);
-    expect(region("Virginia")).toMatchObject({ note: undefined, read: true });
-    expect(ways()).toEqual({ all: 2, old: 1 });
-    expect(says()).toContain("Seattle misses New York’s change");
+  it("keeps the replies as received even after the slower replica catches up", () => {
+    expect(replies("newYork")).toEqual(["Virginia v19"]);
+    expect(replies("seattle")).toEqual(["Texas v19", "Virginia v19"]);
+    expect(replies("denver")).toEqual(["Oregon v18", "Virginia v19"]);
+    expect(server("VA").status).toBe("owner");
+    expect(server("OR").version).toBe("19");
+    expect(all(".check")).toHaveLength(4);
+    expect(says()).toContain("Oregon caught up later");
   });
-
-  it("moves both of them to Texas when Virginia is down", async () => {
+  it("compares the nearest replica with the owner", async () => {
+    await choose("Nearest first");
+    expect(replies("seattle")).toEqual(["Oregon v18", "Virginia v19"]);
+    expect(replies("denver")).toEqual(["Texas v19", "Virginia v19"]);
+    expect(says()).toContain("Seattle got 18");
+  });
+  it("moves the entire account to Texas, the only up-to-date replica", async () => {
     await choose("Virginia is down");
-    expect(sessions().filter((_, i) => i % 2)).toEqual([
-      "version 19",
-      "version 19",
-    ]);
-    expect(region("Virginia")).toMatchObject({ note: "down", read: false });
-    expect(region("Texas")).toMatchObject({ note: "home", read: true });
-    expect(region("Oregon").read).toBe(false);
-    expect(ways()).toEqual({ all: 3, old: 0 });
-    expect(says()).toContain("Oregon is one version behind");
+    for (const who of ["seattle", "denver", "newYork"])
+      expect(replies(who).at(-1)).toBe("Texas v19");
+    expect(server("VA").status).toBe("down");
+    expect(server("TX").status).toBe("owner");
+    expect(server("OR")).toMatchObject({ status: "1 behind", version: "18" });
+    expect(all(".wire[data-off]")).toHaveLength(2);
+    expect(says()).toContain("All three");
   });
-
-  it("can go back and forth", async () => {
-    const before = everything();
-    for (const label of ["Virginia is down", "Nearest region", "Home region"])
-      await choose(label);
-    expect(everything()).toEqual(before);
+  it("can draw either replica first without losing the comparison", async () => {
+    const draw = vi.spyOn(Math, "random").mockReturnValue(0.3);
+    await choose("Nearest first");
+    await choose("Random first");
+    expect(replies("seattle")[0]).toBe("Oregon v18");
+    draw.mockReturnValue(0.9);
     await choose("Virginia is down");
-    expect(region("Texas").note).toBe("home");
+    await choose("Random first");
+    expect(replies("seattle")[0]).toBe("Texas v19");
+    expect(server("VA").status).toBe("owner");
+  });
+  it("answers the writer before replication and repeats the reads while the slower copy is in flight", async () => {
+    const advance = motionClock();
+    await choose("Nearest first");
+    await advance(2800);
+    expect(replies("newYork")).toEqual(["Virginia v19"]);
+    expect(server("VA").version).toBe("19");
+    expect(server("TX").version).toBe("18");
+    expect(server("OR").version).toBe("18");
+    expect(all(".event[data-second]")).toHaveLength(2);
+    await advance(5100);
+    expect(replies("seattle")).toEqual(["Oregon v18"]);
+    expect(replies("denver")).toEqual(["Texas v19"]);
+    expect(all(".event[data-second]")).toHaveLength(1);
+    await advance(5800);
+    expect(replies("seattle")).toEqual(["Oregon v18", "Virginia v19"]);
+    expect(server("OR").version).toBe("18");
+    await advance(2000);
+    expect(server("OR").version).toBe("19");
+    expect(all(".event")).toHaveLength(0);
   });
 });

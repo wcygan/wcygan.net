@@ -8,26 +8,27 @@ const press = (control: string) =>
   act(async () => void fireEvent.click(document.querySelector(control)!));
 const drawing = () => document.querySelector("svg.pieces-wide")!;
 const says = () => document.querySelector(".pieces-now")!.textContent;
-/** The arrows from cloudflared up to Cloudflare. */
-const connections = () => drawing().querySelectorAll('path[fill="#5aa9ff"]');
+/** Every line that is used, among them the ones from cloudflared up to Cloudflare. */
+const lines = () => drawing().querySelectorAll(".wire:not([data-off])");
 
 describe("the way into the basement", () => {
   beforeEach(() => void render(<Tunnel />));
   afterEach(cleanup);
 
   const works = () => {
-    expect(connections()).toHaveLength(4);
+    // Four connections, and the ways to Cloudflare, to Envoy and to echo.
+    expect(lines()).toHaveLength(4 + 3);
     expect(drawing().textContent).toContain("4 connections");
-    // Browser, Cloudflare, cloudflared, Envoy and echo: four steps between them.
-    expect(drawing().querySelectorAll(".lit")).toHaveLength(4);
     expect(drawing().textContent).toContain('"method": "GET"');
+    expect(drawing().querySelectorAll(".check")).toHaveLength(1);
     expect(says()).toContain("a connection that was opened from the inside");
   };
   const fails = () => {
-    expect(connections()).toHaveLength(0);
-    expect(drawing().textContent).toContain("0 connections");
-    expect(drawing().querySelectorAll(".lit")).toHaveLength(1);
+    // Only the ways to Cloudflare and to echo are left.
+    expect(lines()).toHaveLength(2);
+    expect(drawing().textContent).toContain("no connections");
     expect(drawing().textContent).toContain("Error 1033");
+    expect(drawing().querySelectorAll(".check")).toHaveLength(0);
     expect(says()).toContain("no way into the basement");
   };
 

@@ -59,6 +59,13 @@ describe("a search on a map of sentences", () => {
     await search(text);
     const all = found();
     expect(all[0]!.says).toBe(closest);
+    const label = document.querySelector("figure")!.ariaLabel;
+    expect(label).toContain(text);
+    expect(label).toContain(closest);
+    expect(label).toContain(all[0]!.score.toFixed(2));
+    expect(document.querySelectorAll(".pieces-server svg .lit")).toHaveLength(
+      2,
+    );
     expect(Math.min(...all.map(({ far }) => far))).toBe(all[0]!.far);
     expect(map().querySelector(".tick[data-hot]")!.textContent).toBe(
       all[0]!.score.toFixed(2),

@@ -13,7 +13,7 @@ import { Tunnel } from "./anton";
 
 This is Anton, my Kubernetes cluster. Each computer is a [MINISFORUM MS‑01](https://www.minisforum.com/collections/station-mini-series/products/minisforum-ms-01) with an i9-13900H, 96 GB of memory and a 500 GB drive. One of them can fail, and the other two carry on.
 
-`cloudflared` runs in the basement and [connects out to Cloudflare](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/), so nothing at home has to accept connections from the internet. A request comes in over a connection that is already open:
+In the basement, `cloudflared` opens [four connections to Cloudflare](https://developers.cloudflare.com/tunnel/configuration/). Cloudflare sends requests back over those connections, so I don't have to open a port on my router.
 
 <Tunnel />
 

@@ -2,7 +2,7 @@
 title: Conflict-Free Replicated Data Types
 date: "2026-09-20T12:00:00-05:00"
 description: Independent updates that converge without coordination
-idea: Keep the larger number in each place, and every copy agrees.
+idea: One server shows four page views and the other shows six. Together they’ve seen seven.
 relatedReading: Database Internals
 tags: [Distributed Systems]
 ---
@@ -11,16 +11,16 @@ import { Sources } from "~/pieces";
 import { databaseInternals } from "~/lib/database-internals";
 import { Counter } from "./conflict-free-replicated-data-types";
 
-[Conflict-free replicated data types (CRDTs)](https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type) let copies of shared data accept updates independently. Once every copy has received the same updates, they agree.
+Server A counts two page views and server B counts one. They share their counts, so both show three.
 
-A grow-only counter, or [G-Counter](<https://en.wikipedia.org/wiki/Conflict-free_replicated_data_type#G-Counter_(Grow-only_Counter)>), is a simple example. Each copy keeps one number per machine, and a machine only ever adds to its own. The total is their sum. When one copy hears from another, it [keeps the larger number in each place](https://inria.hal.science/inria-00555588/document#page=18).
+Then they lose touch. A sees one more view and B sees three. Adding their totals would count the first three views twice.
 
-Below, two machines count page views while they are apart. Then each sends the other both of its numbers.
+A [grow-only counter](https://inria.hal.science/inria-00555588/document#page=18) keeps a separate count for each server. Only A can add to A’s count, and only B can add to B’s.
 
 <Counter />
 
-Adding the two totals instead, 4 and 6, would count the first three views twice.
+To merge, keep the larger count for each server, then add those counts. That gives **3 + 4 = 7** views. Receiving the same counts again changes nothing.
 
-The order of the merges doesn't matter, and merging the same copy twice changes nothing, because the larger number stays the larger number. The price is that this counter can only go up. Counting down needs another design, such as a PN-Counter.
+This counter is a [conflict-free replicated data type](https://jakelazaroff.com/words/an-interactive-intro-to-crdts/) (CRDT). Each copy can change independently. Once they’ve seen the same updates, they agree.
 
 <Sources items={[databaseInternals(11)]} />

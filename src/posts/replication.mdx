@@ -11,14 +11,16 @@ import { Sources } from "~/pieces";
 import { databaseInternals } from "~/lib/database-internals";
 import { Lag } from "./replication";
 
-Databases can record changes in an ordered [log](/commit-log). The primary records a write in its log, and sends a copy of that entry to each replica. A replica that applies the same entries in the same order ends up with the same data.
+You change user 42’s plan from `free` to `pro`. MySQL replies `Query OK`. A moment later, the replica still says `free`.
 
-Replication lag is the delay between a write committing on the primary and becoming visible to reads on a replica. It builds up in two places: writes are still traveling, or they have arrived and are waiting to be applied. In MySQL, they wait in the replica's [relay log](https://dev.mysql.com/doc/refman/9.7/en/replica-logs-relaylog.html).
+**Replication lag** is the time between a write committing on the primary and the change becoming visible on the replica.
+
+The timestamps mark the order of events. The primary acknowledges the write at `t1` and returns `pro` at `t2`. At `t3`, the replica has the write in its log. Its table still says `free`.
 
 <Lag />
 
-[MySQL Group Replication](https://dev.mysql.com/doc/refman/9.7/en/group-replication-summary.html) adds coordination: the group agrees on the order of transactions before a write commits. Replicas can still be catching up when a write finishes, so reads may return older data. [Stronger consistency settings](https://dev.mysql.com/doc/refman/9.7/en/group-replication-consistency-guarantees.html) can make transactions wait until the replica has caught up.
+MySQL [replicates a write in two steps](https://dev.mysql.com/doc/refman/9.7/en/replication-threads.html). First, the replica copies the change from the primary’s binary log into its own [relay log](https://dev.mysql.com/doc/refman/9.7/en/replica-logs-relaylog.html). Then a worker applies it to the table.
 
-A replica that was disconnected briefly can get the messages it missed from another member's [cache](https://dev.mysql.com/doc/refman/9.7/en/group-replication-performance-xcom-cache.html). After a longer absence, it has to rejoin the group and [recover the missing data](https://dev.mysql.com/doc/refman/9.7/en/group-replication-distributed-recovery.html) first.
+Once the worker updates the row, the same query on the replica returns `pro`.
 
 <Sources items={[databaseInternals(11)]} />

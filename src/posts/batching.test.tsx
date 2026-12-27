@@ -6,7 +6,8 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { motionClock } from "./test-clock";
 import { Idle } from "./batching";
 
 /** jsdom has no `matchMedia`, so nothing moves and every change is there at once. */
@@ -24,7 +25,32 @@ const allowed = () => Number(drawn(".bar rect").getAttribute("width"));
 
 describe("a day at a provider", () => {
   beforeEach(() => void render(<Idle />));
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+  const times = (mode: string) =>
+    [
+      ...document.querySelectorAll(
+        `svg.pieces-wide [data-mode=${mode}] [data-when]`,
+      ),
+    ].map((el) => el.textContent);
+  it("distinguishes accepting a job from receiving its answers", async () => {
+    const advance = motionClock();
+    await choose("Right away");
+    await choose("Within 24 hours");
+    await advance(2700);
+    expect(times("sync")).toEqual(["12:00:02", "Running", "Waiting"]);
+    expect(times("batch")).toEqual(Array(3).fill("Queued"));
+    expect(texts()).toContain("ID after 1 s");
+    await advance(4800);
+    expect(times("sync")).toEqual(["12:00:02", "12:00:04", "12:00:06"]);
+    expect(times("batch")).toEqual(Array(3).fill("Queued"));
+    await advance(8000);
+    expect(times("batch")).toEqual(Array(3).fill("Running"));
+    await advance(5000);
+    expect(times("batch")).toEqual(Array(3).fill("03:30:04"));
+  });
 
   it("is the day that DeepSeek published", () => {
     const corners = drawn('[data-kind="used"]')
@@ -42,20 +68,24 @@ describe("a day at a provider", () => {
     const used = corners.slice(1, -1).map(([, y]) => Math.round(machines(y)));
     expect([Math.max(...used), Math.min(...used)]).toEqual([278, 68]);
   });
-  it("gives tickets that can wait the whole day, for half the price", async () => {
+  it("changes the deadline without changing DeepSeek’s measured load", async () => {
+    const curve = drawn('[data-kind="used"]').getAttribute("d");
+    const day = allowed();
+    expect(texts()).toEqual(
+      expect.arrayContaining(["278", "210", "68", "other work"]),
+    );
+    expect(document.querySelectorAll("svg.pieces-wide .glass")).toHaveLength(2);
     for (const _ of [1, 2]) {
-      expect(texts()).toEqual(
-        expect.arrayContaining(["$20", "created_at", "expires_at", "free"]),
-      );
-      expect(says()).toContain("costs half");
-      const day = allowed();
       await choose("Right away");
-      expect(texts()).toContain("$40");
-      expect(texts()).not.toContain("expires_at");
+      expect(texts()).toContain("Due at noon");
+      expect(times("batch")).toEqual(Array(3).fill("Queued"));
+      expect(says()).toContain("peak demand");
       expect(allowed()).toBeLessThan(day / 50);
-      expect(says()).toContain("can’t wait");
       await choose("Within 24 hours");
       expect(allowed()).toBe(day);
+      expect(texts()).toContain("24-hour window");
+      expect(says()).toContain("can wait");
+      expect(drawn('[data-kind="used"]').getAttribute("d")).toBe(curve);
     }
   });
 });

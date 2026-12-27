@@ -11,14 +11,12 @@ imageCaption: "Partying in Széchenyi."
 
 import { Pool } from "./connection-pooling";
 
-Some microservice at work had a `SELECT * FROM table;` hidden inside it on an infrequently used codepath. The service eventually received a traffic surge, and that [full table scan](https://en.wikipedia.org/wiki/Full_table_scan) took 30+ seconds against a very large table. The same query began hogging all of the connections in the pool, which led to service disruption.
+A service at work had a `SELECT * FROM table;` tucked away in a code path we rarely used. When traffic spiked, each [full table scan](https://dev.mysql.com/doc/refman/8.4/en/table-scan-avoidance.html) took more than 30 seconds. Enough requests hit that path at once to tie up every connection in the pool.
 
-A connection pool keeps a fixed number of open database connections. A request borrows one, sends its query, and gives the connection back when it is done. This saves opening a new connection for each request, but it only works while queries give their connections back quickly.
+A [connection pool](https://dev.mysql.com/doc/connector-j/en/connector-j-usagenotes-j2ee-concepts-connection-pooling.html) lets requests reuse open database connections. Each request borrows one and returns it when the query finishes.
 
-This pool has four connections. The slow query is orange, and quick lookups by ID are blue:
+In this example, a request [times out](https://github.com/brettwooldridge/HikariCP#frequently-used) if it waits 15 seconds for a connection.
 
 <Pool />
 
-The lookups that wait don't show up in MySQL's [process list](https://dev.mysql.com/doc/refman/8.4/en/show-processlist.html). They are still in the service, because they have no connection yet.
-
-A bigger pool would let more of these scans run at once. MySQL also [dedicates a thread to each connection](https://dev.mysql.com/doc/refman/8.4/en/connection-interfaces.html), and once the number of running queries passes the number of CPU cores, they compete for CPU time.
+MySQL’s [process list](https://dev.mysql.com/doc/refman/8.4/en/show-processlist.html) shows the four scans. The lookups that timed out never appear there. They spent all 15 seconds waiting in the service.

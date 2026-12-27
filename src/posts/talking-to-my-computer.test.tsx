@@ -7,8 +7,10 @@ import { Voice } from "./talking-to-my-computer";
 const press = (control: string) =>
   act(async () => void fireEvent.click(document.querySelector(control)!));
 const says = () => document.querySelector(".pieces-now")!.textContent;
-const written = () =>
-  document.querySelector("svg.pieces-wide .typed")!.textContent;
+const all = (what: string) => [
+  ...document.querySelectorAll(`svg.pieces-wide ${what}`),
+];
+const written = () => all(".typed")[0]!.textContent;
 
 describe("a sentence that is spoken", () => {
   beforeEach(() => void render(<Voice />));
@@ -16,6 +18,10 @@ describe("a sentence that is spoken", () => {
 
   it("opens with the whole sentence at the cursor", () => {
     expect(written()).toBe("Spoken, not typed.");
+    // From the key to Handy, to Whisper, and to the cursor.
+    expect(all(".wire[data-lit]")).toHaveLength(3);
+    // Whisper has nothing left to do.
+    expect(all(".full")).toHaveLength(0);
     expect(says()).toContain("Nothing appears while you speak.");
   });
   it("has only what was said before an early stop", async () => {

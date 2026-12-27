@@ -13,9 +13,9 @@ import { Race } from "./optimistic-locking";
 
 At LinkedIn, my team uses [Temporal workflows](/durable-execution) to orchestrate order placement. Some steps can run in parallel, which creates a [race condition](https://en.wikipedia.org/wiki/Race_condition) when they update the same order.
 
-In this simplified example, two steps read the same order. One adds the receipt, the other activates the plan, and each saves the whole order back. Without a check, the second save overwrites the first with old data.
+Suppose two steps read version 7 of order 42. One adds a receipt and the other activates the plan. Each saves the whole order, so the second step can erase the receipt.
 
-[Optimistic locking](https://en.wikipedia.org/wiki/Optimistic_concurrency_control) stores a version with the row, and only saves if the version is still the one that was read:
+[Optimistic locking](https://www.prisma.io/docs/orm/v6/prisma-client/queries/transactions#optimistic-concurrency-control) checks the version in the same statement that saves the order.
 
 ```sql {4,6}
 UPDATE orders
@@ -26,7 +26,7 @@ WHERE id = 42
   AND version = :version;
 ```
 
-If one row changed, the order was saved. If zero rows changed, another step saved first, so this step has to read the order again and redo its change.
+The first save advances the version to 8. The second still asks for 7, so it changes **zero rows**. That step can read version 8 and apply its change again.
 
 <Race />
 

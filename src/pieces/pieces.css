@@ -23,11 +23,30 @@
   --pieces-second: #5aa9ff;
   --pieces-second-edge: #2f7fd4;
 
+  --pieces-gold: #ffcb35;
+  --pieces-gold-edge: #906007;
   --pieces-missing: #d8d3c5;
   --pieces-missing-edge: #8b8982;
   --pieces-area: #f1efe8;
   --pieces-code: #2c2b27;
   --pieces-code-follow: #322119;
+
+  --pieces-database: #3275b4;
+  --pieces-database-ground: #edf6ff;
+  --pieces-connector: #258865;
+  --pieces-connector-ground: #ebf8f2;
+  --pieces-queue: #785ab5;
+  --pieces-queue-ground: #f5f2fe;
+  --pieces-cache: #b65283;
+  --pieces-cache-ground: #fef0f5;
+  --pieces-search: #a77f19;
+  --pieces-search-ground: #f9f4e9;
+  --pieces-lake: #118098;
+  --pieces-lake-ground: #e8f7fa;
+  --pieces-model: #69579b;
+  --pieces-model-ground: #f6f3fc;
+  --pieces-service: #6f6a5c;
+  --pieces-service-ground: #f7f5ef;
 
   --pieces-space-heading: 12px;
   --pieces-space-text: 20px;
@@ -112,6 +131,9 @@
   .pieces-controls {
     gap: 12px;
   }
+  .pieces-controls:has(> .pieces-button:nth-child(3)) .pieces-button {
+    padding-inline: 8px;
+  }
 }
 
 /* ---- Models that work, in 3D ---- */
@@ -190,6 +212,9 @@
   font: 400 13px/20px var(--pieces-mono);
   white-space: pre;
 }
+.pieces-server:has(.spot) .pieces-session {
+  transition: box-shadow 260ms ease-out;
+}
 .pieces-session[data-focus] {
   box-shadow:
     0 0 0 1.5px #fdfdfc,
@@ -217,9 +242,25 @@
     opacity: 0;
   }
 }
+@keyframes pieces-come {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pieces-appear {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+}
 .pieces-server svg {
   .board {
     fill: #e9e6dd;
+  }
+  .board[data-none] {
+    fill: none;
+    stroke: var(--pieces-missing-edge);
+    stroke-dasharray: 6 6;
   }
   .trace {
     fill: none;
@@ -287,9 +328,11 @@
     fill: transparent;
     transition: fill 300ms ease-out;
   }
+  /* It changes when half of its ground has, so it can be read all the time. */
   .row text {
     fill: #fdfdfc;
     font: 400 13px var(--pieces-mono);
+    transition: fill 20ms linear 90ms;
   }
   .row[data-small] text {
     font-size: 12px;
@@ -334,10 +377,6 @@
     stroke: #6b6962;
     stroke-width: 1.5;
   }
-  .branch[data-hot] {
-    stroke: var(--pieces-follow);
-    stroke-width: 3;
-  }
   .count text {
     fill: var(--pieces-quiet);
     font: 400 13px var(--pieces-sans);
@@ -354,11 +393,154 @@
   .place[data-note] {
     font-weight: 400;
   }
+  /* A service, in the color of what it is for. See `systems.tsx`. */
+  .system {
+    --line: var(--pieces-database);
+    --ground: var(--pieces-database-ground);
+  }
+  .system[data-kind="connector"] {
+    --line: var(--pieces-connector);
+    --ground: var(--pieces-connector-ground);
+  }
+  .system[data-kind="queue"] {
+    --line: var(--pieces-queue);
+    --ground: var(--pieces-queue-ground);
+  }
+  .system[data-kind="cache"] {
+    --line: var(--pieces-cache);
+    --ground: var(--pieces-cache-ground);
+  }
+  .system[data-kind="search"] {
+    --line: var(--pieces-search);
+    --ground: var(--pieces-search-ground);
+  }
+  .system[data-kind="lake"] {
+    --line: var(--pieces-lake);
+    --ground: var(--pieces-lake-ground);
+  }
+  .system[data-kind="model"] {
+    --line: var(--pieces-model);
+    --ground: var(--pieces-model-ground);
+  }
+  .system[data-kind="service"] {
+    --line: var(--pieces-service);
+    --ground: var(--pieces-service-ground);
+  }
+  .system path {
+    fill: none;
+    stroke: var(--line);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .system .body {
+    fill: var(--ground);
+  }
+  .system .icon {
+    stroke-width: 1.6;
+  }
+  .system text {
+    fill: var(--pieces-ink);
+    font: 600 13px var(--pieces-sans);
+  }
+  .system[data-small] text {
+    font: 500 12px var(--pieces-sans);
+  }
+  .system text[data-note] {
+    fill: var(--pieces-quiet);
+    font-weight: 400;
+  }
+  .system .opening {
+    fill: color-mix(in oklab, var(--line) 16%, var(--ground));
+  }
+  .system .light {
+    fill: color-mix(in oklab, var(--pieces-follow) 42%, var(--ground));
+  }
+  .system .full .body {
+    fill: var(--pieces-follow);
+  }
+  .system .full .icon {
+    stroke: var(--pieces-ink);
+  }
+  .system[data-down] .body {
+    fill: var(--pieces-page);
+    stroke-dasharray: 5 6;
+  }
   /* A connection between two programs. */
   .wire {
     fill: none;
+    stroke: #8b8982;
+    stroke-width: 2.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: stroke 300ms ease-out;
+  }
+  .wire[data-off] {
     stroke: #a5a298;
-    stroke-width: 2;
+    stroke-dasharray: 4 6;
+  }
+  .wire[data-lit] {
+    stroke: var(--pieces-follow);
+    stroke-width: 3;
+  }
+  .wire[data-lit][data-second] {
+    stroke: var(--pieces-second-edge);
+  }
+  /* Someone who waits for a turn, or has it now. */
+  .request {
+    animation: pieces-come 300ms ease-out;
+  }
+  .request rect {
+    fill: var(--pieces-follow);
+  }
+  .request[data-second] rect {
+    fill: var(--pieces-second);
+  }
+  .request text {
+    fill: var(--pieces-ink);
+    font: 500 12px var(--pieces-sans);
+    text-anchor: middle;
+  }
+  .request text[data-note] {
+    fill: #fdfdfc;
+    font: 400 12px var(--pieces-mono);
+    text-anchor: end;
+  }
+  /* Between two parts of one table. */
+  .cut {
+    stroke: var(--pieces-database-ground);
+    stroke-width: 3;
+  }
+  /* An event on its way along a line, and its tail. */
+  .event circle {
+    fill: var(--pieces-follow);
+    stroke: var(--pieces-follow-edge);
+    stroke-width: 2.5;
+    paint-order: stroke;
+  }
+  .event path {
+    fill: none;
+    stroke: var(--pieces-follow);
+    stroke-linejoin: round;
+    opacity: 0.22;
+  }
+  .event[data-second] circle {
+    fill: var(--pieces-second);
+    stroke: var(--pieces-second-edge);
+  }
+  .event[data-second] path {
+    stroke: var(--pieces-second-edge);
+  }
+  /* Where to look, in a picture where events move. */
+  .spot {
+    opacity: 0;
+    transition: opacity 260ms ease-out;
+  }
+  .spot[data-on] {
+    opacity: 1;
+  }
+  .spot :is(.halo, .focus) {
+    transition: none;
   }
   /* How far someone has read, at the edge of a list. */
   .mark {
@@ -379,28 +561,8 @@
     stroke: #fdfdfc;
     stroke-width: 1.5;
   }
-  /* A rack, with a switch at the top and servers below it. */
-  .rack {
-    fill: #2c2b27;
-  }
-  .unit {
-    fill: #dcd9cf;
-    transition: fill 260ms ease-out;
-  }
   .switch {
     fill: #45443f;
-  }
-  .ear {
-    fill: #a5a298;
-  }
-  .vent {
-    stroke: #a5a298;
-    stroke-width: 3;
-    stroke-dasharray: 3 3;
-  }
-  .host {
-    fill: var(--pieces-ink);
-    font: 600 16px var(--pieces-sans);
   }
   .role {
     fill: #45443f;
@@ -409,65 +571,171 @@
   .role[data-leads] {
     font-weight: 600;
   }
-  .patch {
-    fill: none;
-    stroke: #8b8982;
-    stroke-width: 2.5;
-  }
-  /* A heartbeat, and how long a server has waited for the next one. */
+  /* A heartbeat, or another message that is too small for words. */
   .pulse {
     fill: #3f9b63;
     stroke: #fdfdfc;
     stroke-width: 1.5;
   }
-  .timer {
-    fill: #b9b5a9;
+  .pulse[data-hot] {
+    fill: var(--pieces-follow);
+    stroke: var(--pieces-ink);
   }
-  .timer[data-run] {
-    fill: #45443f;
+  /* Nodes that talk to each other, often on a ring. */
+  .node circle {
+    fill: var(--pieces-connector-ground);
+    stroke: var(--pieces-connector);
+    stroke-width: 1.5;
+    transition: fill 300ms ease-out;
   }
-  .unit[data-off],
-  [data-off] .unit {
+  .node text {
+    fill: var(--pieces-ink);
+    font: 400 12.5px var(--pieces-sans);
+    text-anchor: middle;
+  }
+  .node .letter {
+    font: 600 18px var(--pieces-sans);
+  }
+  .node .number {
+    font: 500 12px var(--pieces-mono);
+  }
+  .node .letter[data-small] {
+    font-size: 15px;
+  }
+  .node[data-hot] circle {
+    fill: var(--pieces-follow);
+    stroke: var(--pieces-follow-edge);
+  }
+  .node[data-second] circle {
+    fill: var(--pieces-second);
+    stroke: var(--pieces-second-edge);
+  }
+  .node[data-leads] circle {
+    fill: color-mix(in oklab, var(--pieces-gold) 32%, var(--pieces-page));
+    stroke: var(--pieces-gold-edge);
+    stroke-width: 2.5;
+  }
+  .node[data-off] circle {
+    fill: var(--pieces-cache-ground);
+    stroke: var(--pieces-cache);
+    stroke-width: 2;
+    stroke-dasharray: 4 4;
+  }
+  .node[data-off] text {
+    fill: var(--pieces-quiet);
+  }
+  .countdown {
+    fill: none;
+    stroke: var(--pieces-connector);
+    stroke-width: 4;
+  }
+  .heading {
+    fill: var(--pieces-ink);
+    font: 600 18px var(--pieces-sans);
+  }
+  /* Above or below a column. */
+  .column {
+    fill: var(--pieces-quiet);
+    font: 400 13px var(--pieces-mono);
+    text-anchor: middle;
+  }
+  .column[data-strong] {
+    fill: var(--pieces-ink);
+    font-weight: 500;
+    font-size: 15px;
+  }
+  /* How far something reaches. */
+  .span {
+    fill: none;
+    stroke: var(--pieces-ink);
+    stroke-width: 2;
+  }
+  /* A line of text on a page, and a page that is too small for text. */
+  .entry rect {
+    fill: transparent;
+    transition: fill 300ms ease-out;
+  }
+  .entry text {
+    fill: var(--pieces-ink);
+    font: 400 12px var(--pieces-mono);
+  }
+  .entry[data-hot] rect {
+    fill: var(--pieces-follow);
+  }
+  .entry[data-dim] text {
+    fill: var(--pieces-quiet);
+  }
+  .mini {
+    stroke: #b9b5a9;
+    stroke-width: 2.5;
+  }
+  .index-page[data-hot] ~ .mini {
+    stroke: #a53c0c;
+  }
+  .cone {
+    fill: #d8d3c5;
+  }
+  .unit-page {
     fill: #8b8982;
   }
-  [data-off] .ear {
-    fill: #6b6962;
+  .unit-page[data-hot] {
+    fill: var(--pieces-follow);
   }
-  [data-off] .role {
+  /* A page in a B-tree, with its keys or the rows on it. */
+  .index-page rect {
+    fill: var(--pieces-page);
+    stroke: var(--pieces-missing-edge);
+    transition:
+      fill 300ms ease-out,
+      stroke 300ms ease-out;
+  }
+  .index-page text {
     fill: var(--pieces-ink);
+    font: 400 12px var(--pieces-mono);
+    text-anchor: middle;
+    white-space: pre;
   }
-  .screen {
-    fill: #1b1b19;
+  .index-page[data-read] rect {
+    fill: var(--pieces-board);
+    stroke: var(--pieces-follow-edge);
+    stroke-width: 1.5;
   }
-  .reading {
-    fill: #fdfdfc;
-    font: 400 13px var(--pieces-mono);
+  .index-page[data-hot] rect {
+    fill: var(--pieces-follow);
+    stroke: var(--pieces-follow-edge);
   }
-  .reading[data-hot] {
-    fill: #ff9a70;
-  }
-  .reading[data-second] {
-    fill: #8cc3ff;
-  }
-  .cable {
-    fill: none;
-    stroke: #8b8982;
-    stroke-width: 9;
-  }
-  .port {
-    fill: #45443f;
-    stroke: #c9c6bd;
+  .lit[data-past] {
+    stroke: #6b6962;
     stroke-width: 2;
+  }
+  .lit[data-refused] {
+    stroke: #8b8982;
+    stroke-width: 2;
+    stroke-dasharray: 5 5;
+  }
+  /* One machine, while time runs down. It is dashed while the machine is off. */
+  .life {
+    stroke: #8b8982;
+    stroke-width: 2;
+  }
+  .life[data-off] {
+    stroke-dasharray: 5 6;
+  }
+  /* A word on a line, which stops before it. */
+  .said {
+    fill: var(--pieces-ink);
+    font: 500 12.5px var(--pieces-mono);
+    text-anchor: middle;
+    paint-order: stroke;
+    stroke: #e9e6dd;
+    stroke-width: 7px;
+    stroke-linejoin: round;
   }
   .led {
     fill: #5d5b54;
   }
   .led[data-on] {
     fill: #3f9b63;
-  }
-  .led[data-busy] {
-    fill: #3f9b63;
-    animation: pieces-blink 160ms steps(2, jump-none) infinite;
   }
   /* A screen with a trace, a chart or a log. It is as dark as a session. */
   .glass {
@@ -494,6 +762,20 @@
   .tally {
     fill: #fdfdfc;
     font: 500 18px var(--pieces-mono);
+  }
+  /* Something has worked. The mark comes in when it does. */
+  .check circle {
+    fill: #3f9b63;
+  }
+  .check path {
+    fill: none;
+    stroke: #fdfdfc;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .check > g {
+    animation: pieces-appear 260ms var(--pieces-out);
   }
   :is(.aside, .tick, .tally, .title)[data-hot] {
     fill: #ff9a70;
@@ -588,19 +870,6 @@
     stroke: #e02d2d;
     stroke-width: 3.5;
   }
-  .flight rect {
-    fill: var(--pieces-follow);
-    stroke: var(--pieces-follow-edge);
-  }
-  .flight[data-second] rect {
-    fill: var(--pieces-second);
-    stroke: var(--pieces-second-edge);
-  }
-  .flight text {
-    fill: var(--pieces-ink);
-    font: 500 13px var(--pieces-mono);
-    text-anchor: middle;
-  }
   .powered :is(rect, text) {
     transition: fill 260ms ease-out;
   }
@@ -632,13 +901,13 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .pieces-session i,
-  .pieces-server svg :is(.led, .cursor) {
+  .pieces-server svg :is(.led, .cursor, .check > g, .request) {
     animation: none;
   }
   .pieces-server svg .powered :is(rect, text),
   .pieces-server
     svg
-    :is(.row rect, .tile rect, .bar rect, .lid, .halo, .focus) {
+    :is(.row *, .tile rect, .bar rect, .lid, .halo, .focus, .spot, .wire) {
     transition: none;
   }
 }
@@ -954,6 +1223,10 @@
   width: min(100%, 320px);
   color: var(--pieces-quiet);
   font: 400 14px/1.4 var(--pieces-sans);
+}
+.pieces-button + .pieces-slider {
+  flex: 1 1 150px;
+  max-width: 320px;
 }
 .pieces-slider output {
   grid-area: 1 / 2;

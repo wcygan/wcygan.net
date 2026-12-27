@@ -71,29 +71,81 @@ state in `room`, so the picture keeps its size. A button that changes its text h
 
 Draw what an engineer looks at: tables, logs, code, terminals, timelines, and named
 services with messages between them. Use their real names, data and states. No
-metaphor, no toy. Copy the post that is closest:
+metaphor, no toy.
 
-| To show                                | Use                                      | Copy                   |
-| -------------------------------------- | ---------------------------------------- | ---------------------- |
-| services that pass something on        | `Ground`, `Table`, `Log`, `Wire`         | `/change-data-capture` |
-| a write that comes to another server   | the same, with a `Session` above         | `/replication`         |
-| two people at the same data            | a `Table` between two `Typed` statements | `/optimistic-locking`  |
-| machines that agree, or lose contact   | `Rack` and `Unit` from `rack.tsx`        | `/consensus`           |
-| what takes how long, and what waits    | `Screen`, `Ruler`, `Bar` in `screen.tsx` | `/fanout`              |
-| what is in memory, and what is on disk | `Board`, `Memory`, `Drive`               | `/commit-log`          |
+First see how good articles on the same subject draw it, and use that form. Readers
+know it already, and it shows what matters there. Then copy the post that is closest:
 
-- **Only what the lesson needs.** Memory, drives and processors are for the posts about
-  memory and disk: `/commit-log`, `/database-indexing` and `/the-big-database-at-work`.
-  Anywhere else they are decoration, and hide the parts that matter.
+| To show                                | Use                                             | Copy                                      |
+| -------------------------------------- | ----------------------------------------------- | ----------------------------------------- |
+| services that pass something on        | `System`, `Connector`, `Table`, `Log`, `Flows`  | `/change-data-capture`                    |
+| a write that comes to another server   | `System`, `Log`, `Table`, `Flows`               | `/replication`                            |
+| a request that goes in and comes back  | `Connector`, `System`, `Flows`                  | `/anton`                                  |
+| one table in parts, or on many servers | `System`, `Table`, `Flows` with `lit`           | `/sharding-versus-partitioning`           |
+| who waits, and for how long            | `System`, `Table`, tiles that move up           | `/connection-pooling`                     |
+| two writers and a single row           | `ConcurrentWrites` in `sequence.tsx`            | `/optimistic-locking`, `/ticket-claiming` |
+| candidates waiting for votes           | a ring of `Node` with timers, `Flows` on arcs   | `/leader-election`                        |
+| logs that have to agree                | `System`, a row of `Tile` for each log, `Flows` | `/consensus`                              |
+| copies that merge after a change       | two `System` with `Flows` both ways             | `/conflict-free-replicated-data-types`    |
+| two-phase commit and row locks         | `System`, `Flows` and a `Bar` for each lock     | `/distributed-transactions`               |
+| news spreading from peer to peer       | small `System`, `Flows`, a count over time      | `/gossip-protocols`                       |
+| a timer between heartbeats             | `System`, `Flows`, a graph with `Levels`        | `/failure-detectors`                      |
+| a model asking a program for a result  | `System`, `Flows`, a transcript on a `Screen`   | `/llm-tool-calling`                       |
+| how a search gets to its row           | two trees of pages, with `Flows`                | `/database-indexing`                      |
+| many servers that copy each other      | small `System`, `Tile`, `Flows` with `trace`    | `/the-big-database-at-work`               |
+| what a program did, written down       | `System` with rows of code, `Flows`             | `/durable-execution`                      |
+| places that are far from each other    | `System` on a map, `Flows`                      | `/multi-region-data`                      |
+| a screen that shows another machine    | `Screen`, `Row`, `Flows` in both directions     | `/remote-workspace`                       |
+| calls and their spans on a trace       | `roundTrip`, `Flows`, `Ruler`, `Bar`            | `/fanout`, `/n-plus-one-sql-query`        |
+| what is in memory, and what is on disk | `Board`, `Memory`, `Drive`                      | `/commit-log`                             |
+
+- **Only what the lesson needs.** Memory, drives and processors are only for a lesson about
+  memory and disk, as in `/commit-log` and the last two pictures of
+  `/the-big-database-at-work`. Anywhere else they are decoration, and hide the parts that
+  matter. `Node` is in `nodes.tsx`, and most of the rest is in `server.tsx`.
+- **A service looks like what it is for.** `System` in `systems.tsx` gives a database, a
+  queue, a lake, a cache, search, a model and a program of your own each their own shape, icon and
+  color. `Connector` is a small program on a path. Use `work="app"` for an
+  application that sends requests and receives replies. Keep color on the
+  outline and ground so the orange event stands out.
+- **One kind of line.** `Wire` goes from border to border, and its arrow ends there. A line
+  leaves a queue in the middle of its open end, which `mouthOf` finds. Where one service
+  feeds several, all the ways begin at that point, and `curveOf` makes them part smoothly,
+  like a fork. `fallOf` does it from top to bottom, and `bendOf` makes a corner round.
+- **Something moves only where something travels:** a write, an event, a request. Where the
+  lesson is a shape or a state, nothing flies. The line that is used fills with orange, as in
+  `/sharding-versus-partitioning`, or a row changes, as in `/connection-pooling`.
+- **An event moves like one thing.** `Flows` draws the lines and the events on them. An event
+  is small as it comes out, goes in at the border of the next service, and brings its tail in
+  after it. A list makes room for it just before, and its line is written then, from the left,
+  with `Part`. Several services that read the same event get it at the same time. With
+  `trace` the line stays orange behind it, to show how far something has come.
+  When a trace and a drawing show the same call, give them one clock. Pass
+  the span's start and end to `roundTrip` in `systems.tsx`. Use its two lines
+  in `Flows` to carry the request and reply. A result counts when it arrives.
+  For a sequence diagram, `signal` describes one horizontal message between two
+  lifelines. Give it the position from `eventAt(elapsed, ms)`. At 1 the message
+  arrives and the receiver can act. At 2 the tail has disappeared.
+- **What has worked gets a green check mark.** `Check` in `screen.tsx` comes at the moment
+  when it is done. In a row that gets a red box, make it `small`, or the box cuts it.
 - **One step at a time.** `useServer` runs them in order. `type` and `print` write in the
   session, `send` moves something along its way, and `look` puts the red box around one
   place, with one short sentence. A reader has to read it and find the box before the next.
-- **The red box is around exactly what the sentence is about.** While something is on its
-  way, that is the whole table. Once it is there, it is the line. `lineOf` and `close`
-  give the box of a line, and `roomy` rows leave space for it.
+- **Put the red box around what the sentence names.** With `Flows`, use `Spots`.
+  Mark the source, let the box disappear while the message travels, then mark
+  the result at the destination. `lineOf` and `close` give the box of a line,
+  and `roomy` rows leave space for it. The box reaches 8 pixels beyond what it is
+  around, and 5 with `close`, so the next words have to be further away than that. Where
+  rows are too close together, as in `/database-indexing`, put it around the whole page
+  and let the row change its color.
 - **It starts with its end.** The server renders a finished moment that makes sense alone,
-  and `Stage` plays the steps once, when the reader reaches the picture. With reduced
-  motion, and in tests, every step is there at once.
+  and `Stage` usually plays the steps once, when the reader reaches the picture.
+  With reduced motion the reader sees the outcome of each choice right away.
+- **A stream keeps its place.** In `/change-data-capture`, `Stage` gets a
+  `stream` callback. It starts the clock when at least half the figure is in
+  view. It pauses the clock when the reader scrolls away or hides the tab.
+  With reduced motion it shows one complete change. Keep the description
+  useful without announcing every new row to a screen reader.
 - **A press always works,** also in the middle of something else. A new run stops the one
   before it, and `aside` holds it for a moment. Only a button that plays the same steps
   again waits until they are over. It has `replays`, and is gone with reduced motion.

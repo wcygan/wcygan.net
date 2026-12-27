@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { idleToesTheme } from "~/lib/syntax/idle-toes-theme";
 import {
   code,
+  gold,
   ground,
   lineIn,
   materials,
@@ -10,6 +11,7 @@ import {
   page,
   radius,
   rhythm,
+  systems,
   textIn,
   type Paint,
 } from "./tokens";
@@ -49,11 +51,19 @@ describe("one set of values", () => {
           ];
         }),
       ),
+      gold: gold.face,
+      "gold-edge": gold.edge,
       missing: missing.face,
       "missing-edge": missing.edge,
       area: ground.area,
       code: code.ground,
       "code-follow": code.follow,
+      ...Object.fromEntries(
+        Object.entries(systems).flatMap(([kind, { line, ground }]) => [
+          [kind, line],
+          [`${kind}-ground`, ground],
+        ]),
+      ),
     };
     const colors = [...css.matchAll(/--pieces-([\w-]+): (#\w{6});/g)];
     expect(colors.length).toBeGreaterThan(15);
@@ -139,5 +149,14 @@ describe("contrast", () => {
       ).toBeGreaterThanOrEqual(3);
     }
     expect(contrast(missing.edge, page.ground)).toBeGreaterThanOrEqual(3);
+  });
+  it("keeps the outline and the name of a service visible", () => {
+    for (const [kind, { line, ground }] of Object.entries(systems)) {
+      for (const on of [page.ground, ground])
+        expect(contrast(line, on), `${kind} on ${on}`).toBeGreaterThanOrEqual(
+          3,
+        );
+      expect(contrast(page.ink, ground), kind).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

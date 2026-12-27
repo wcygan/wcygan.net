@@ -95,6 +95,30 @@ export function Levels({
   });
 }
 
+/** A green check mark, beside something that has worked. Its middle is at `x`, `y`.
+ * A small one fits in a row, with a red box around it. */
+export function Check({
+  x,
+  y,
+  small = false,
+}: {
+  x: number;
+  y: number;
+  small?: boolean;
+}) {
+  return (
+    <g
+      className="check"
+      transform={`translate(${x} ${y})${small ? " scale(0.75)" : ""}`}
+    >
+      <g>
+        <circle r={8} />
+        <path d="M-3.6 0.2L-1.1 2.8L3.7 -2.5" />
+      </g>
+    </g>
+  );
+}
+
 /** Something that takes time. It is as long as it takes. */
 export function Bar({
   box,

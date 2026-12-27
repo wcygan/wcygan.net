@@ -13,7 +13,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import net from "node:net";
-import { ground, materials, page } from "../src/pieces/tokens.ts";
+import {
+  gold,
+  ground,
+  materials,
+  page,
+  systems,
+} from "../src/pieces/tokens.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const diagramsDir = resolve(root, "src/diagrams");
@@ -36,7 +42,7 @@ const CHROME_CANDIDATES = [
 // This script is the sole owner of how Mermaid's diagrams look: the same faces,
 // edges and lines as the pictures in `src/pieces`. Labels are SVG text and not
 // HTML, so an <img> draws them the same way in every browser.
-const { record, board } = materials;
+const { record, board, follow, second } = materials;
 const fontFamily = "Inter, system-ui, sans-serif";
 const mermaidConfig = {
   startOnLoad: false,
@@ -46,7 +52,17 @@ const mermaidConfig = {
   // Sequence diagrams read this one, and not the size in the theme.
   fontSize: 14,
   htmlLabels: false,
+  gitGraph: {
+    diagramPadding: 6,
+    // Removes the extra room Mermaid leaves for angled labels.
+    rotateCommitLabel: false,
+    showCommitLabel: false,
+  },
   themeVariables: {
+    git0: systems.database.line,
+    git1: systems.queue.line,
+    gitBranchLabel0: page.ground,
+    gitBranchLabel1: page.ground,
     fontFamily,
     fontSize: "14px",
     background: page.ground,
@@ -76,8 +92,15 @@ const mermaidConfig = {
     .node .label tspan, text.actor tspan { font-weight: 600; }
     text.actor tspan { dominant-baseline: central; }
     .edgeLabel rect { opacity: 1; fill: ${page.ground}; }
-    .flowchart-link, .messageLine0, .messageLine1 { stroke-width: 1.25px; }
-    .actor-line { stroke-width: 1px; }
+    .flowchart-link { stroke-width: 1.5px; }
+    .node.change rect, rect.actor[name="Browser"] { fill: ${second.face}; stroke: ${second.edge}; }
+    .node.decision polygon { fill: ${gold.face}; stroke: ${gold.edge}; }
+    .node.success rect { fill: color-mix(in srgb, ${systems.connector.line} 64%, white); stroke: ${systems.connector.line}; }
+    .node.retry rect, rect.actor[name="Server"] { fill: ${follow.face}; stroke: ${follow.edge}; }
+    .actor-line { stroke-width: 1px; stroke-dasharray: 5 3; }
+    .messageLine0, .messageLine1 { stroke-width: 2px; }
+    .messageLine0 { stroke: ${second.edge}; }
+    .messageLine1 { stroke: ${follow.edge}; }
   `,
   flowchart: {
     useMaxWidth: true,

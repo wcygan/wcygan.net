@@ -2,7 +2,7 @@
 title: Street Maps
 date: May 15, 2026
 description: Embedding OpenStreetMap in a static blog post
-idea: A real map can live inside a static page.
+idea: Each zoom level has its own set of map tiles.
 tags: [OpenStreetMap, Leaflet, Maps]
 ---
 
@@ -10,6 +10,8 @@ import { OpenStreetMap } from "~/components/OpenStreetMap";
 
 <OpenStreetMap />
 
-This is Alexanderplatz in Berlin. [Leaflet](https://leafletjs.com/) draws the map in your browser, from [small square pictures](https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames) that [OpenStreetMap](https://www.openstreetmap.org/) sends. The browser asks only for the ones that show. The rest of the page was built ahead of time.
+This is Alexanderplatz in Berlin. [Leaflet](https://leafletjs.com/) builds the map out of square images called [tiles](https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames). Each request to [OpenStreetMap](https://www.openstreetmap.org/) names the zoom level, column and row of one PNG.
+
+Drag the map and Leaflet can reuse tiles it already has. Zoom in and the same streets need a new set of tiles. Your browser may serve some of them from its cache.
 
 [One component](https://github.com/wcygan/wcygan.net/blob/main/src/components/OpenStreetMap.tsx) holds all of the code.

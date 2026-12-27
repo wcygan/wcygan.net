@@ -1,133 +1,111 @@
 import { Choice } from "~/pieces";
-import { Bar, Screen } from "~/pieces/screen";
+import { Check, Screen } from "~/pieces/screen";
 import {
   middle,
   rect,
-  Spot,
+  Spots,
   Stage,
   useServer,
   type Box,
   type Live,
 } from "~/pieces/server";
+import { effectsOf, Flows, mover, System, type Going } from "~/pieces/systems";
 
-/**
- * One question to a model that can ask for a folder. Time runs down. On the left
- * is everything your code sends, gets and does, and on the right is when the
- * model writes. The file names are from `tests/fixtures/llm-tool-calling`, and
- * “Blocked by user” is what Pi tells its model.
- */
+// The example folder is in tests/fixtures/llm-tool-calling.
 const names = [
   "DemoReplayButton.tsx",
   "NPlusOneQueryDemos.tsx",
   "TableOfContents.tsx",
 ];
 
-/** What is on the left, from top to bottom. */
-type Block = "question" | "request" | "allow" | "read" | "result" | "answer";
-/** What appears bit by bit, in this order. */
-type Part =
+type Step =
   | "question"
-  | "sent"
-  | "request"
-  | "allow"
-  | "read"
+  | "call"
+  | "decide"
+  | "reading"
   | "result"
-  | "back"
-  | "answer";
-type Place = Block | "stopped";
+  | "answer"
+  | "done";
+type Way = "code" | "model";
+type Place = Way | "question" | "call" | "read" | "result" | "answer";
 interface State extends Live<Place> {
+  step: Step;
   allowed: boolean;
-  /** How much there is of each part, from 0 to 1. */
-  seen: Readonly<Record<Part, number>>;
+  events: readonly Going<Way>[];
 }
-const none: State["seen"] = {
-  question: 0,
-  sent: 0,
-  request: 0,
-  allow: 0,
-  read: 0,
-  result: 0,
-  back: 0,
-  answer: 0,
-};
-const all = Object.fromEntries(
-  Object.keys(none).map((part) => [part, 1]),
-) as State["seen"];
-
 const fresh = (allowed: boolean): State => ({
   allowed,
-  seen: none,
+  step: "question",
+  events: [],
   lines: [],
   flights: [],
   busy: false,
-  focus: null,
-  says: "A model can only write text. It can’t open a folder.",
+  focus: "question",
+  says: "Your code sends the question and a description of the tool.",
 });
 const done: State = {
   ...fresh(true),
-  seen: all,
+  step: "done",
   focus: "result",
-  says: "The model only asked. Your code read the folder and sent the names.",
+  says: "Your code read the folder. The model saw the three names.",
 };
-
 function useConversation() {
-  const { state, now, set, run, stop } = useServer<Place, State>(done);
-
+  const { state, set, run, stop } = useServer<Place, State>(done);
+  const move = mover<Place, Way, State>(set, { model: 1400, code: 1400 });
   const ask = (allowed: boolean) =>
-    run(async ({ look, pause, over }) => {
-      const show = (part: Part, ms: number) =>
-        over(ms, (at) => set({ seen: { ...now.current.seen, [part]: at } }));
-      set(fresh(allowed));
-      await pause(1300);
-      set({ focus: "question", says: "Your code sends it a question." });
-      await show("question", 1300);
-      await show("sent", 900);
-      await pause(500);
-
-      set({
-        focus: "request",
-        says: "The model writes a request, and that is only text.",
+    run(async (tools) => {
+      const { look, pause } = tools;
+      set({ ...fresh(allowed), busy: true });
+      await pause(1850);
+      await move(tools, null, ["code", "model"], {
+        to: "model",
+        there: { step: "call" },
       });
-      await show("request", 2600);
-      await pause(900);
-      await look("stopped", "Then it stops, and waits for your code.", 1900);
-
-      set({
-        focus: "allow",
-        says: `Your code decides what happens now. Here, it says ${allowed ? "yes" : "no"}.`,
-      });
-      await pause(900);
-      await show("allow", 500);
-      await pause(1300);
+      await look(
+        "call",
+        "The model asks to run list_directory on src/components.",
+        2450,
+      );
+      await move(
+        tools,
+        "The model sends the call and stops.",
+        ["model", "code"],
+        { to: "code", there: { step: "decide" } },
+      );
+      await look(
+        "code",
+        allowed ? "Your code allows the call." : "Your code blocks the call.",
+        1650,
+      );
       if (allowed) {
-        set({ focus: "read", says: "It reads the folder itself." });
-        await show("read", 900);
-        await pause(700);
+        set({ step: "reading" });
+        await look("read", "Your code opens the folder.", 1700);
       }
-      set({
-        focus: "result",
-        says: allowed
-          ? "There are three files in it."
-          : "It doesn’t open the folder. The model gets only these words.",
+      set({ step: "result" });
+      await look(
+        "result",
+        allowed ? "It finds three files." : "The folder stays closed.",
+        1800,
+      );
+      await move(
+        tools,
+        allowed
+          ? "The file names go back to the model."
+          : "The model gets the refusal.",
+        ["code", "model"],
+        { to: "model", there: { step: "answer" } },
+      );
+      await move(tools, "The model sends its answer.", ["model", "code"], {
+        to: "code",
+        there: { step: "done" },
       });
-      await show("result", allowed ? 1500 : 600);
-      await pause(allowed ? 900 : 1700);
-      set({
-        says: allowed
-          ? "Your code sends the three names to the model."
-          : "Even a no goes back to the model.",
-      });
-      await show("back", 1100);
-      await pause(700);
-
-      set({
-        focus: "answer",
-        says: allowed
-          ? "Now the model can answer."
-          : "Now the model can go on, without the names.",
-      });
-      await show("answer", 2500);
-      await pause(1100);
+      await look(
+        "answer",
+        allowed
+          ? "The model can now describe the files."
+          : "The model can explain why the folder is off limits.",
+        1700,
+      );
       await look(
         "result",
         allowed
@@ -136,349 +114,186 @@ function useConversation() {
         0,
       );
     });
-
-  const again = () => {
-    stop();
-    set(fresh(true));
+  return {
+    state,
+    ask,
+    stop,
+    again: () => {
+      stop();
+      set(fresh(true));
+    },
+    play: () => void ask(true),
   };
-  return { state, ask, again, play: () => void ask(true), stop };
 }
 
 interface Layout {
   width: number;
   height: number;
-  code: Box;
-  model: Box;
-  /** On a phone, the text is smaller and has shorter lines. */
+  head: number;
   small: boolean;
-  step: number;
-  question: readonly string[];
-  request: readonly string[];
-  answers: Record<"yes" | "no", readonly string[]>;
 }
-const wide: Layout = {
-  width: 644,
-  height: 344,
-  code: { x: 0, y: 0, w: 456, h: 344 },
-  model: { x: 488, y: 0, w: 156, h: 344 },
-  small: false,
-  step: 21,
-  question: ["What files are in src/components?"],
-  request: [
-    '{"name": "list_directory",',
-    ' "arguments": {"path": "src/components"}}',
-  ],
-  answers: {
-    yes: [
-      "There are three files: a replay button, the N+1",
-      "query demos and a table of contents.",
-    ],
-    no: ["I can’t tell you, because the request was blocked."],
-  },
-};
-const narrow: Layout = {
-  width: 342,
-  height: 376,
-  code: { x: 0, y: 0, w: 244, h: 376 },
-  model: { x: 260, y: 0, w: 82, h: 376 },
-  small: true,
-  step: 19,
-  question: ["What files are in", "src/components?"],
-  request: [
-    '{"name": "list_directory",',
-    ' "arguments": {',
-    '   "path": "src/components"}}',
-  ],
-  answers: {
-    yes: [
-      "There are three files: a",
-      "replay button, the N+1 query",
-      "demos and a table of contents.",
-    ],
-    no: ["I can’t tell you, because", "the request was blocked."],
-  },
-};
-
-const bottom = (box: Box) => box.y + box.h;
-/** The last line of a block. */
-const lastOf = (l: Layout, box: Box): Box => ({
-  ...box,
-  y: bottom(box) - l.step,
-  h: l.step,
-});
-
-/** Puts everything below each other. A no takes less time, so it ends higher. */
-function blocksOf(l: Layout, allowed: boolean): Record<Block, Box> {
-  const gap = l.small ? 16 : 18;
-  let y = 44;
-  const box = (lines: number, after = gap): Box => {
-    const here = { x: 10, y, w: l.code.w - 20, h: lines * l.step };
-    y += here.h + after;
-    return here;
+const wide = { width: 644, height: 386, head: 160, small: false };
+const narrow = { width: 342, height: 420, head: 109, small: true };
+function Conversation({ l, state }: { l: Layout; state: State }) {
+  const { step, allowed, focus, events } = state;
+  const { width, height, head, small } = l;
+  const code: Box = { x: 8, y: 8, w: head, h: 63 };
+  const model: Box = { ...code, x: width - 8 - head };
+  const right = code.x + head;
+  const { on } = effectsOf(events);
+  const call = step !== "question";
+  const asked = call && step !== "call";
+  const result = asked && step !== "decide" && step !== "reading";
+  const answered = step === "answer" || step === "done";
+  const labels: Record<Step, readonly [string, string]> = {
+    question: ["asking", "ready"],
+    call: ["waiting", "asks for files"],
+    decide: [allowed ? "allowed" : "blocked", "waiting"],
+    reading: ["reading", "waiting"],
+    result: [allowed ? "three files" : "blocked", "waiting"],
+    answer: ["waiting", "answering"],
+    done: ["has answer", "done"],
   };
-  return {
-    question: box(l.question.length),
-    request: box(l.request.length),
-    allow: box(1, 6),
-    read: box(allowed ? 1 : 0, allowed ? 10 : 4),
-    result: box(allowed ? names.length : 1),
-    answer: box(l.answers[allowed ? "yes" : "no"].length),
-  };
-}
-
-/** When the model writes, and when it is stopped. */
-function modelOf(l: Layout, blocks: Record<Block, Box>) {
-  const inset = l.small ? 8 : 14;
-  const span = (top: number, end: number): Box => ({
-    x: l.model.x + inset,
-    y: top,
-    w: l.model.w - 2 * inset,
-    h: end - top,
+  const [local, remote] = labels[step];
+  const padding = small ? 18 : 24;
+  const x = padding + 6;
+  const request = small
+    ? ['{"name": "list_directory",', ' "arguments": {"path":"src/components"}}']
+    : ['{"name": "list_directory", "arguments": {"path": "src/components"}}'];
+  const area = (y: number, h: number): Box => ({
+    x: padding,
+    y,
+    w: width - 2 * padding,
+    h,
   });
-  const back = lastOf(l, blocks.result).y + 2;
-  return {
-    first: span(blocks.question.y, bottom(blocks.request)),
-    stopped: span(blocks.allow.y - 4, back - 8),
-    last: span(back, bottom(blocks.answer)),
-  };
-}
-
-function Text({
-  l,
-  box,
-  lines,
-  at = 1,
-  hot,
-  dim,
-}: {
-  l: Layout;
-  box: Box;
-  lines: readonly string[];
-  /** How much of it has been written. */
-  at?: number;
-  hot?: boolean;
-  /** What your code does for itself. The model never sees it. */
-  dim?: boolean;
-}) {
-  const size = l.small || dim ? 7.2 : 7.8;
-  const total = lines.join("").length;
-  const written = Math.round(at * total);
-  const starts = lines.map((_, i) => lines.slice(0, i).join("").length);
-  const line = starts.findLastIndex((start) => start <= written);
-  const y = (i: number) => box.y + i * l.step + (l.small ? 13.5 : 15);
-  return (
-    <g
-      className={dim ? undefined : "row"}
-      data-small={l.small || undefined}
-      data-hot={(hot && at > 0) || undefined}
-    >
-      {hot && at > 0 && (
-        <rect {...rect({ ...box, y: box.y - 5, h: box.h + 10 })} rx={4} />
-      )}
-      {lines.map((text, i) => (
-        <text
-          key={text}
-          className={dim ? "tick" : undefined}
-          x={box.x + 7}
-          y={y(i)}
-        >
-          {text
-            .slice(0, Math.max(written - starts[i]!, 0))
-            .replaceAll(" ", "\u00a0")}
-        </text>
-      ))}
-      {at > 0 && at < 1 && (
-        <rect
-          className="cursor"
-          x={box.x + 8 + (written - starts[line]!) * size}
-          y={y(line) - (l.small ? 10.5 : 12)}
-          width={size}
-          height={l.small ? 13 : 15}
-        />
-      )}
-    </g>
-  );
-}
-
-/** What goes from one side to the other. */
-function Arrow({
-  from,
-  to,
-  y,
-  at,
-  hot,
-}: {
-  from: number;
-  to: number;
-  y: number;
-  at: number;
-  hot?: boolean;
-}) {
-  if (!at) return null;
-  const way = Math.sign(to - from);
-  const tip = from + (to - from) * at;
-  return (
-    <path
-      className={hot ? "lit" : "wire"}
-      d={`M${from} ${y}H${tip}M${tip - 7 * way} ${y - 5}L${tip} ${y}l${-7 * way} 5`}
-    />
-  );
-}
-
-function Pictured({ l, state }: { l: Layout; state: State }) {
-  const { seen, allowed, focus } = state;
-  const { small } = l;
-  const blocks = blocksOf(l, allowed);
-  const model = modelOf(l, blocks);
-  const answer = l.answers[allowed ? "yes" : "no"];
-  const found = allowed ? names : ["Blocked by user"];
-  const allow = "Allow list_directory? ";
-  const char = small ? 7.2 : 7.8;
-  /** Where a line of text ends. */
-  const end = (text: string) => blocks.question.x + 16 + text.length * char;
-  const middleOf = (box: Box) => box.y + box.h / 2;
-  const right = blocks.request.x + blocks.request.w;
-  /** A bar begins when something arrives, and grows as the model writes. */
-  const grown = (box: Box, arrived: number, written: number): Box => ({
-    ...box,
-    h: arrived < 1 ? 0 : 26 + (box.h - 26) * written,
-  });
-  const bars = [
-    { box: grown(model.first, seen.sent, seen.request), hot: true },
-    { box: grown(model.last, seen.back, seen.answer), hot: false },
-  ];
-  /** The red box goes between the lines, and around the orange. */
-  const spot = (place: Place): Box => {
-    if (place === "stopped") return model.stopped;
-    const { x, y, w, h } = blocks[place];
-    return place === "request"
-      ? { x, y: y - 3, w, h: h + 6 }
-      : { x, y: y + 3, w, h: h - 6 };
-  };
+  const question = area(98, 23);
+  const json = area(162, small ? 49 : 31);
+  const read = area(json.y + json.h + 18, 23);
+  const files = area(read.y + 31, allowed ? 62 : 23);
+  const answer = area(height - (small ? 56 : 41), small ? 42 : 26);
+  const reply = allowed
+    ? small
+      ? ["A replay button, the N+1 query demos", "and a table of contents."]
+      : ["A replay button, the N+1 query demos and a table of contents."]
+    : ["Access to the folder was denied."];
   return (
     <>
-      <Screen box={l.code} title="Your code" />
-      <Screen box={l.model} title={small ? undefined : "The model"} />
-      {small && (
-        <text className="title" x={middle(l.model)} y={26} textAnchor="middle">
-          Model
+      <Flows
+        lines={[
+          {
+            points: [
+              [right, 32],
+              [model.x, 32],
+            ],
+            lit: call ? 1 : 0,
+            events: on("model"),
+            trace: true,
+          },
+          {
+            points: [
+              [model.x, 49],
+              [right, 49],
+            ],
+            lit: asked ? 1 : 0,
+            events: on("code"),
+            trace: true,
+          },
+        ]}
+      />
+      <System box={code} name="Your code" kind="service" />
+      <System box={model} name="Model" kind="model" />
+      <g textAnchor="middle">
+        <text className="role" x={middle(code)} y={54}>
+          {local}
+        </text>
+        <text className="role" x={middle(model)} y={54}>
+          {remote}
+        </text>
+        <text className="role" x={width / 2} y={21}>
+          {result ? "result" : "question"}
+        </text>
+        <text className="role" x={width / 2} y={70}>
+          {answered ? "answer" : "tool call"}
+        </text>
+      </g>
+      <Screen box={{ x: 0, y: 87, w: width, h: height - 87 }} />
+      <text className="title" x={x} y={question.y + 17}>
+        What files are in src/components?
+      </text>
+      <text className="aside" x={x} y={148}>
+        {call ? "Tool call" : "Available tool"}
+      </text>
+      {call ? (
+        <g className="row" data-hot data-small={small || undefined}>
+          <rect {...rect(json)} rx={5} />
+          {request.map((line, i) => (
+            <text key={line} x={x} y={json.y + 20 + i * 18}>
+              {line}
+            </text>
+          ))}
+        </g>
+      ) : (
+        <text className="title" data-code x={x} y={json.y + 20}>
+          list_directory(path)
         </text>
       )}
-
-      <Text l={l} box={blocks.question} lines={l.question} at={seen.question} />
-      <Text
-        l={l}
-        box={blocks.request}
-        lines={l.request}
-        at={seen.request}
-        hot
-      />
-      {(seen.allow > 0 || focus === "allow") && (
-        <Text l={l} box={blocks.allow} lines={[allow]} dim />
-      )}
-      <Text
-        l={l}
-        box={{ ...blocks.allow, x: blocks.allow.x + allow.length * 7.2 }}
-        lines={[allowed ? "yes" : "no"]}
-        at={seen.allow}
-      />
-      {allowed && (
-        <Text
-          l={l}
-          box={blocks.read}
-          lines={['fs::read_dir("src/components")']}
-          at={seen.read}
-          dim
-        />
-      )}
-      {found.map((text, i) =>
-        seen.result * found.length >= i + 1 ? (
-          <Text
-            key={text}
-            l={l}
-            box={{ ...blocks.result, y: blocks.result.y + i * l.step }}
-            lines={[text]}
-          />
-        ) : null,
-      )}
-      <Text l={l} box={blocks.answer} lines={answer} at={seen.answer} />
-
-      {bars.map(({ box, hot }) =>
-        box.h > 0 ? (
-          <Bar key={String(hot)} box={box} hot={hot}>
-            <text
-              data-name=""
-              x={middle(box)}
-              y={box.y + 18}
-              textAnchor="middle"
-            >
-              writes
-            </text>
-          </Bar>
-        ) : null,
-      )}
-      {seen.request === 1 && (
+      <text className="aside" x={x} y={read.y + 16}>
+        Result
+      </text>
+      {allowed && (step === "reading" || result) && (
         <>
-          <rect
-            className="wire"
-            {...rect(model.stopped)}
-            rx={3}
-            strokeDasharray="4 5"
-          />
-          <text
-            className="aside"
-            x={middle(model.stopped)}
-            y={middleOf(model.stopped) + 5}
-            textAnchor="middle"
-          >
-            stopped
+          <text className="tick" x={x + 53} y={read.y + 16}>
+            fs::read_dir("src/components")
           </text>
+          {result && <Check x={width - x - 7} y={read.y + 11} />}
         </>
       )}
-
-      <Arrow
-        from={end(l.question.at(-1)!)}
-        to={model.first.x - 4}
-        y={middleOf(lastOf(l, blocks.question))}
-        at={seen.sent}
+      {result &&
+        (allowed ? names : ["Blocked by user"]).map((name, i) => (
+          <g className="row" key={name}>
+            <text x={x} y={files.y + 16 + i * 20}>
+              {name}
+            </text>
+          </g>
+        ))}
+      <text className="aside" x={x} y={answer.y - 14}>
+        Answer
+      </text>
+      {answered &&
+        reply.map((line, i) => (
+          <text key={line} className="title" x={x} y={answer.y + 17 + 19 * i}>
+            {line}
+          </text>
+        ))}
+      <Spots
+        focus={focus}
+        boxes={{
+          code,
+          model,
+          question,
+          call: json,
+          read,
+          result: files,
+          answer,
+        }}
       />
-      <Arrow
-        from={model.first.x}
-        to={right + 4}
-        y={middleOf(blocks.request)}
-        at={Math.min(seen.request * 6, 1)}
-        hot
-      />
-      <Arrow
-        from={end(found.at(-1)!)}
-        to={model.last.x - 4}
-        y={middleOf(lastOf(l, blocks.result)) + 1}
-        at={seen.back}
-      />
-      <Arrow
-        from={model.last.x}
-        to={small ? right - 4 : end(answer[0]!)}
-        y={blocks.answer.y + l.step / 2}
-        at={Math.min(seen.answer * 6, 1)}
-      />
-      <Spot box={focus && spot(focus)} />
     </>
   );
 }
 
-/** What your code and the model do, one after the other, for one question. */
 export function ToolCall() {
   const { ask, ...live } = useConversation();
+  const { allowed } = live.state;
   return (
     <Stage<Place, State, Layout>
-      label="Your code asks which files are in src/components. The model writes a request with the name list_directory and the path src/components, and stops. Your code reads the folder and sends back three file names. Then the model writes its answer."
+      label={`Your code asks which files are in src/components. The model requests list_directory with that path and stops. ${allowed ? "Your code opens the folder and returns three file names. The model describes the files." : "Your code blocks the request. The model gets only the refusal."}`}
       live={live}
       layouts={{ wide, narrow }}
-      draw={(l) => <Pictured l={l} state={live.state} />}
+      draw={(l) => <Conversation l={l} state={live.state} />}
     >
       <Choice
         label="When the model asks, your code"
-        value={live.state.allowed ? "yes" : "no"}
+        value={allowed ? "yes" : "no"}
         options={[
           { value: "yes", label: "says yes" },
           { value: "no", label: "says no" },

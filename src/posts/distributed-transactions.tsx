@@ -1,526 +1,366 @@
 import { Button, Switch } from "~/pieces";
-import { lengthOf, Screen, Typed, type Line } from "~/pieces/screen";
+import { Bar, Check, Playhead, Screen } from "~/pieces/screen";
 import {
   close,
-  entryOf,
-  Ground,
-  Log,
-  Packet,
-  pathOf,
-  Row,
-  Spot,
+  middle,
+  Spots,
   Stage,
-  Table,
   Tile,
-  Trail,
   useServer,
-  Wire,
   type Box,
   type Live,
-  type Point,
-  type Tools,
 } from "~/pieces/server";
+import { eventAt, Flows, System, wayOf } from "~/pieces/systems";
+import { at, flight, payment, type Bank, type Transfer } from "./payment";
 
-type Database = "a" | "b";
-/** What a database knows about payment 9, and the account that it changes. */
-interface Half {
-  /** As MySQL calls it. Before the payment, there is none. */
-  state: "" | "ACTIVE" | "PREPARED" | "COMMITTED";
-  balance: number;
-  locked: boolean;
+type Place = "lock" | "prepared" | "log" | "stop" | "A" | "B" | "both" | "next";
+interface State extends Live<Place>, Transfer {}
+
+function frame(transfer: Transfer) {
+  const { ms, interrupted, resumed } = transfer;
+  const { waiting, paid, stopped } = payment(transfer);
+  function step(focus: Place | null, says: string) {
+    return { ...transfer, focus, says };
+  }
+  if (paid)
+    return step(
+      "next",
+      interrupted
+        ? "A released the lock. The waiting payment went through."
+        : "The second payment went through without waiting.",
+    );
+  if (ms >= at.recover)
+    return step("A", "A commits the $50 debit and releases its lock.");
+  if (resumed)
+    return ms < at.recover - flight
+      ? step("log", "On restart, the coordinator finds COMMIT in its log.")
+      : step(null, "The coordinator sends A the missing decision.");
+  if (waiting)
+    return step(
+      "lock",
+      "A still holds the row lock. The next payment has to wait.",
+    );
+  if (stopped)
+    return step(
+      "stop",
+      "The coordinator stops after B commits. A is still prepared.",
+    );
+  if (ms >= at.commit)
+    return step("both", "Both databases commit and release their locks.");
+  if (ms >= at.commit - flight)
+    return step(
+      null,
+      interrupted
+        ? "Only B receives the decision to commit."
+        : "The coordinator tells both databases to commit.",
+    );
+  if (ms >= at.log)
+    return step("log", "The coordinator saves its decision to commit.");
+  if (ms >= at.yes - flight)
+    return step(null, "Both databases vote yes. Their rows stay locked.");
+  if (ms >= at.prepare) return step("prepared", "Both databases are prepared.");
+  if (ms >= at.prepare - flight)
+    return step(null, "The coordinator asks both databases to prepare.");
+  if (ms >= at.update)
+    return step("both", "Each database locks the row it changes.");
+  return step(null, "Payment 9 moves $50 from A to B.");
 }
-const payment = 9;
-const parts = { a: -50, b: 50 };
-const accounts = { a: 1, b: 2 };
-const signed = (amount: number) =>
-  `${amount < 0 ? "−" : "+"}$${Math.abs(amount)}`;
-
-type Place =
-  | "coordinator"
-  | "log"
-  | "decision"
-  | "promise"
-  | Database
-  | "account a"
-  | "account b"
-  | "next";
-interface State extends Live<Place>, Record<Database, Half> {
-  /** The last payment in the log of the coordinator. */
-  logged: number;
-  /** Whether the coordinator runs. */
-  up: boolean;
-  /** Whether it stops after it has told B. */
-  stops: boolean;
-  /** How much of the next payment is typed, from 0 to 1. */
-  typed: number;
-  paid: boolean;
-}
-
-const fresh: State = {
-  lines: [],
-  flights: [],
-  busy: false,
-  focus: null,
-  says: "Payment 9 moves $50 from database A to database B.",
-  a: { state: "", balance: 800, locked: false },
-  b: { state: "", balance: 300, locked: false },
-  logged: payment - 1,
-  up: true,
-  stops: true,
-  typed: 0,
-  paid: false,
-};
-/** The next payment waits outside, halfway to its account. */
-const waiting = {
-  from: "next",
-  to: "a",
-  text: signed(-20),
-  at: 0.5,
-  second: true,
-} as const;
-/** What there is to see before anything moves. */
-const stuck: State = {
-  ...fresh,
-  a: { state: "PREPARED", balance: 800, locked: true },
-  b: { state: "COMMITTED", balance: 350, locked: false },
-  logged: payment,
-  up: false,
-  typed: 1,
-  flights: [waiting],
-  focus: "account a",
-  says: "A promised to commit, but was never told to. So its row stays locked.",
-};
 
 function usePayment() {
-  const { state, now, set, run, stop } = useServer<Place, State>(stuck);
-
-  const change = (database: Database, half: Partial<Half>) =>
-    set({
-      [database]: { ...now.current[database], ...half },
-    } as Partial<State>);
-  const commit = async ({ send }: Tools<Place>, database: Database) => {
-    await send("coordinator", database, "XA COMMIT", { ms: 1500, focus: null });
-    change(database, {
-      state: "COMMITTED",
-      balance: now.current[database].balance + parts[database],
-      locked: false,
-    });
-  };
-  /** The next payment takes $20 from the same account, unless that is locked. */
-  const arrive = async ({ over, send }: Tools<Place>) => {
-    const { typed, flights, a } = now.current;
-    if (typed < 1)
-      await over(1700 * (1 - typed), (at) =>
-        set({ typed: typed + (1 - typed) * at }),
-      );
-    const { from, to, text, at, second } = waiting;
-    const start = flights.find((flight) => flight.from === from)?.at ?? 0;
-    await send(from, to, text, {
-      ms: 900,
-      focus: null,
-      second,
-      part: [start, a.locked ? at : 1],
-    });
-    if (a.locked) return set({ flights: [waiting] });
-    set({ paid: true, a: { ...a, balance: a.balance - 20 } });
-  };
-
-  const pay = (stops: boolean) =>
-    run(async (tools) => {
-      const { look, send, pause, over } = tools;
-      const both = (work: (database: Database) => Promise<void>) =>
-        Promise.all([work("a"), pause(300).then(() => work("b"))]);
-
-      set({ ...fresh, stops, busy: true });
-      await look(
-        "coordinator",
-        "Each database gets its half of the payment, and locks its row.",
-        900,
-      );
-      await both(async (database) => {
-        await send("coordinator", database, signed(parts[database]), {
-          ms: 1500,
-          focus: null,
-        });
-        change(database, { state: "ACTIVE", locked: true });
-      });
-      await look(
-        "coordinator",
-        "Then the coordinator asks both to prepare.",
-        900,
-      );
-      await both(async (database) => {
-        await send("coordinator", database, "XA PREPARE", {
-          ms: 1500,
-          focus: null,
-        });
-        change(database, { state: "PREPARED" });
-      });
-      await look(
-        "promise",
-        "PREPARED is a promise: they can commit, whatever happens.",
-        2100,
-      );
-      await both((database) =>
-        send(database, "coordinator", "Query OK", { ms: 1300, focus: null }),
-      );
-      await look(
-        "log",
-        "Both said yes, so it writes the decision in its log.",
-        700,
-      );
-      await over(600, (at) => set({ logged: payment - 1 + at }));
-      set({ focus: "decision" });
-      await pause(1500);
-
-      if (!stops) {
-        await look("coordinator", "It tells both to commit, and both do.", 300);
-        await both((database) => commit(tools, database));
-        await look(
-          "account a",
-          "Nobody waits for an answer, so both rows are free.",
-        );
-        await look(
-          "next",
-          "The next payment takes $20 from the same account.",
-          300,
-        );
-        await arrive(tools);
-        await look(
-          "account a",
-          "The next payment took its $20 at once. Nothing was locked anymore.",
-          0,
-        );
-        return;
-      }
-      await look("account b", "It tells B to commit, and B has its $50.", 300);
-      await commit(tools, "b");
-      await pause(1500);
-      set({ up: false });
-      await look("coordinator", "Then it stops, before it has told A.", 2000);
-      await look(
-        "account a",
-        "A has promised, but it heard nothing. So its row stays locked.",
-        2400,
-      );
-      await look(
-        "next",
-        "The next payment needs that row, so it has to wait as well.",
-        400,
-      );
-      await arrive(tools);
-      await pause(1300);
-      await look(
-        "account a",
-        "A can’t decide alone. The answer is in the log of the coordinator.",
-        0,
-      );
-    });
-
-  /** The coordinator starts again, and finds what it had decided. */
-  const recover = () =>
-    run(async (tools) => {
-      const { look } = tools;
-      set({ stops: false, up: true });
-      await look(
-        "decision",
-        "The coordinator is back. Its log still has the decision.",
-        2300,
-      );
-      await look("account a", "So it tells A to commit too.", 300);
-      await commit(tools, "a");
-      await look(
-        "account a",
-        "A has committed, and its row is free again.",
-        2000,
-      );
-      await arrive(tools);
-      await look("account a", "The next payment went on, and took its $20.", 0);
-    });
-
-  const turn = (stops: boolean) =>
-    stops || now.current.up ? pay(stops) : recover();
-  const again = () => {
-    stop();
-    set(fresh);
-  };
-  return { state, pay, turn, again, play: () => void pay(true), stop };
-}
-
-interface Layout {
-  width: number;
-  height: number;
-  small: boolean;
-  coordinator: Box;
-  log: Box & { rows: number };
-  databases: Record<Database, Box>;
-  next: Box;
-  /** From the coordinator to each database, and from the next payment to A. */
-  ways: Record<Database | "next", readonly Point[]>;
-  /** The part of each way that is outside. */
-  wires: readonly (readonly Point[])[];
-}
-const wide: Layout = {
-  width: 644,
-  height: 284,
-  small: false,
-  coordinator: { x: 238, y: 0, w: 168, h: 164 },
-  log: { x: 248, y: 30, w: 148, h: 124, rows: 4 },
-  databases: {
-    a: { x: 0, y: 0, w: 200, h: 164 },
-    b: { x: 444, y: 0, w: 200, h: 164 },
-  },
-  next: { x: 0, y: 194, w: 644, h: 90 },
-  ways: {
-    a: [
-      [322, 66],
-      [100, 66],
-    ],
-    b: [
-      [322, 66],
-      [544, 66],
-    ],
-    next: [
-      [100, 225],
-      [100, 133],
-    ],
-  },
-  wires: [
-    [
-      [238, 66],
-      [200, 66],
-    ],
-    [
-      [406, 66],
-      [444, 66],
-    ],
-    [
-      [100, 194],
-      [100, 164],
-    ],
-  ],
-};
-const narrow: Layout = {
-  width: 342,
-  height: 446,
-  small: true,
-  coordinator: { x: 0, y: 0, w: 342, h: 108 },
-  log: { x: 8, y: 30, w: 326, h: 70, rows: 2 },
-  databases: {
-    a: { x: 0, y: 146, w: 165, h: 162 },
-    b: { x: 177, y: 146, w: 165, h: 162 },
-  },
-  next: { x: 0, y: 338, w: 342, h: 108 },
-  ways: {
-    a: [
-      [82, 80],
-      [82, 212],
-    ],
-    b: [
-      [260, 80],
-      [260, 212],
-    ],
-    next: [
-      [82, 367],
-      [82, 279],
-    ],
-  },
-  wires: [
-    [
-      [82, 108],
-      [82, 146],
-    ],
-    [
-      [260, 108],
-      [260, 146],
-    ],
-    [
-      [82, 338],
-      [82, 308],
-    ],
-  ],
-};
-
-/** The two sheets of a database: its transactions, and its accounts. */
-function sheetsOf(l: Layout, database: Database) {
-  const { x, y, w } = l.databases[database];
-  const edge = l.small ? 8 : 10;
-  const sheet = { x: x + edge, w: w - 2 * edge };
-  return {
-    transactions: { ...sheet, y: y + 30, h: 50 },
-    accounts: { ...sheet, y: y + 88, h: 66 },
-  };
-}
-/** The cells of an account: its number, its balance and its lock. */
-function cellsOf(l: Layout, database: Database) {
-  const { x, y, w } = sheetsOf(l, database).accounts;
-  const [id, lock] = l.small ? [22, 54] : [28, 62];
-  const cell = { y: y + 32, h: 26 };
-  const balance = w - 20 - id - lock;
-  return {
-    id: { ...cell, x: x + 6, w: id },
-    balance: { ...cell, x: x + 10 + id, w: balance },
-    lock: { ...cell, x: x + 14 + id + balance, w: lock },
-  };
-}
-function boxOf(l: Layout, place: Place): Box {
-  switch (place) {
-    case "coordinator":
-    case "log":
-    case "next":
-      return l[place];
-    case "decision":
-      return close(entryOf(l.log, l.log.rows, payment, payment));
-    case "promise": {
-      const { x, y, w } = sheetsOf(l, "a").transactions;
-      return close({ x: x + 3, y: y + 28, w: w - 6, h: 16 });
-    }
-    case "a":
-    case "b":
-      return l.databases[place];
-    default: {
-      const { id, lock } = cellsOf(l, place === "account a" ? "a" : "b");
-      return { ...id, w: lock.x + lock.w - id.x };
-    }
-  }
-}
-
-const statement = [
-  "UPDATE accounts SET balance = balance ",
-  "WHERE id = 1;",
-] as const;
-/** What the next payment has sent. A phone needs one more line. */
-function linesOf({ small }: Layout, paid: boolean): Line[] {
-  const [first, where] = statement;
-  const words = [first, { text: "- 20", second: true }];
-  return [
-    ...(small
-      ? [{ words }, { words: [where] }]
-      : [{ words: [...words, ` ${where}`] }]),
-    ...(paid ? [{ words: ["Query OK, 1 row affected"], answer: true }] : []),
-  ];
-}
-
-function Pictured({ l, state }: { l: Layout; state: State }) {
-  const { flights, focus, logged, up, typed, paid } = state;
-  const trips = flights.map(({ from, to, ...rest }) => {
-    const back = to === "coordinator";
-    const way = l.ways[(from === "next" ? from : back ? from : to) as Database];
-    return {
-      ...rest,
-      key: `${from} ${to}`,
-      points: back ? way.toReversed() : way,
-    };
+  const first = { ms: 0, interrupted: true, resumed: false };
+  const { state, run, set, stop } = useServer<Place, State>({
+    ...frame({ ...first, ms: at.stop }),
+    busy: false,
+    lines: [],
+    flights: [],
   });
-  const lines = linesOf(l, paid);
-  const all = lines.reduce((sum, line) => sum + lengthOf(line), 0);
+  const advance = (interrupted: boolean, resumed = false) =>
+    run(async ({ over }) => {
+      const start = resumed ? at.stop : 0;
+      const end = resumed ? at.next : at.stop;
+      const show = (ms: number) => set(frame({ ms, interrupted, resumed }));
+      show(start);
+      await over(end - start, (t) => show(start + (end - start) * t));
+    });
+  const restart = payment(state).waiting;
+  const on = state.interrupted && !state.resumed;
+  return {
+    state,
+    stop,
+    again: () => {
+      stop();
+      set(frame(first));
+    },
+    play: () => void advance(true),
+    restart,
+    on,
+    change: (checked: boolean) =>
+      void (!checked && restart ? advance(true, true) : advance(checked)),
+    press: () => void (restart ? advance(true, true) : advance(on)),
+  };
+}
+
+const narrow = { width: 342, height: 531, inset: 0, gap: 20 };
+const wide = { ...narrow, width: 644, inset: 40, gap: 76 };
+type Layout = typeof narrow;
+
+function Padlock({ x, y, locked }: { x: number; y: number; locked: boolean }) {
+  return (
+    <g
+      data-lock={locked || undefined}
+      transform={`translate(${x} ${y})`}
+      stroke="var(--pieces-ink)"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect
+        x={-6}
+        y={-2}
+        width={12}
+        height={10}
+        rx={2}
+        fill={locked ? "var(--pieces-follow)" : "var(--pieces-page)"}
+      />
+      <path
+        d={
+          locked ? "M-4 -2v-2a4 4 0 1 1 8 0v2M0 1v4" : "M-4 -2v-3a4 4 0 1 1 8 0"
+        }
+        fill="none"
+      />
+    </g>
+  );
+}
+
+function Account({ state, bank, box }: { state: State; bank: Bank; box: Box }) {
+  const data = payment(state);
+  const { locked, balance, status, committed, message } = data.part(bank);
+  const a = bank === "A";
+  const cx = middle(box);
+  const x = cx + (a ? -38 : 38);
+  const tile = { x: box.x + 15, y: box.y + 47, w: box.w - 30, h: 27 };
+  const row = { x: cx - 44, y: box.y + 108, w: 88, h: 20 };
+  const reply = message?.at === at.yes;
+  const progress = message
+    ? eventAt(state.ms - message.at + flight, flight)
+    : 0;
+  const top = 77,
+    bottom = box.y + 1;
+  const start = reply ? bottom : top;
+  const end = reply ? top : bottom;
+  const offset = reply ? -18 : 18;
+  const labelY = start + offset + (end - start - 2 * offset) * wayOf(progress);
+  const labelX = x + (a ? 60 : -60);
+  const missed = a && data.stopped;
+  return (
+    <g data-bank={bank}>
+      {message && (
+        <>
+          <Flows
+            lines={[
+              {
+                points: [
+                  [x, start],
+                  [x, end + (reply ? 2.5 : -2.5)],
+                ],
+                events: progress < 2 ? [progress] : [],
+                lit: progress >= 1 ? 1 : 0,
+                bare: true,
+                trace: true,
+                second: reply,
+                off: missed,
+              },
+            ]}
+          />
+          <text className="etched" data-command x={labelX} y={labelY + 4}>
+            {message.text}
+          </text>
+          {missed && (
+            <text
+              className="role"
+              textAnchor="middle"
+              x={labelX}
+              y={bottom - 20}
+            >
+              Waiting
+            </text>
+          )}
+        </>
+      )}
+      <System kind="database" name={`MySQL ${bank}`} box={box} />
+      <Tile
+        box={tile}
+        large
+        read={committed}
+        second={a && data.paid}
+      >{`$${balance}`}</Tile>
+      <text className="etched" data-state x={cx} y={box.y + 94}>
+        {status}
+      </text>
+      <Padlock x={cx - 33} y={row.y + 9} locked={locked} />
+      <text
+        className="role"
+        data-leads={locked || undefined}
+        x={cx + 8}
+        y={row.y + 14}
+        textAnchor="middle"
+      >
+        {locked ? "Locked" : "Unlocked"}
+      </text>
+      <Spots
+        focus={state.focus}
+        boxes={{
+          [bank]: row,
+          both: row,
+          ...(a ? { lock: row } : {}),
+          prepared: { ...row, y: box.y + 80, h: 17 },
+        }}
+      />
+    </g>
+  );
+}
+/** Lock bars end on receipt of the decision, even if its log entry was
+ * written much earlier. The shaded length is elapsed playback time. */
+function Locks({ width, state }: { width: number; state: State }) {
+  const x = (ms: number) =>
+    51 + ((width - 97) * (ms - at.update)) / (at.recover - at.update);
+  const start = x(at.update);
+  const now = Math.min(state.ms, state.interrupted ? at.recover : at.commit);
+  const { part, paid } = payment(state);
+  const marks: [number, string][] = [
+    [at.update, "Update"],
+    [at.prepare, "Prepare"],
+    [at.commit, state.interrupted ? "B commits" : "Commit"],
+  ];
+  if (state.interrupted && state.resumed) marks.push([at.recover, "A commits"]);
+  const next = { x: 10, y: 493, w: width - 20, h: 29 };
   return (
     <>
-      {l.wires.map((points) => (
-        <Wire key={pathOf(points)} points={points} />
-      ))}
-      {trips.map(({ key, points, at, second }) => (
-        <Trail key={key} {...{ points, at, second }} />
-      ))}
-      <Ground
-        box={l.coordinator}
-        name="Coordinator"
-        note={up ? undefined : "stopped"}
+      <Screen
+        box={{ x: 0, y: 334, w: width, h: 145 }}
+        title="Row locks for payment 9"
+        note="Time →"
       />
-      {(["a", "b"] as const).map((database) => (
-        <Ground
-          key={database}
-          box={l.databases[database]}
-          name={`Database ${database.toUpperCase()}`}
-          note={signed(parts[database])}
-        />
+      {marks.map(([ms, label]) => (
+        <g key={ms}>
+          <path className="rule" d={`M${x(ms)} 398v66`} />
+          <text className="tick" textAnchor="middle" x={x(ms)} y={389}>
+            {label}
+          </text>
+        </g>
       ))}
-
-      <g data-down={!up || undefined}>
-        <Log
-          box={l.log}
-          name="Log of decisions"
-          rows={l.log.rows}
-          last={logged}
-          textOf={(n) => `pay${n} COMMIT`}
-          hot={(n) => n === payment}
-        />
-      </g>
-      {(["a", "b"] as const).map((database) => {
-        const { transactions, accounts: table } = sheetsOf(l, database);
-        const { id, balance, lock } = cellsOf(l, database);
-        const half = state[database];
-        const done = half.state === "COMMITTED";
-        const later = database === "a" && paid;
+      {(["A", "B"] as const).map((bank, i) => {
+        const { committed, release } = part(bank);
+        const y = 403 + 34 * i;
+        const length = x(Math.min(now, release)) - start;
         return (
-          <g key={database}>
-            <Table box={transactions} name="XA transactions" />
-            {half.state && (
-              <Row
-                box={{ ...transactions, y: transactions.y + 4 }}
-                line={0}
-                text={`pay${payment} ${half.state}`}
-                hot={done}
-                small
-              />
+          <g key={bank} data-history={bank}>
+            <text className="title" x={19} y={y + 17}>
+              {bank}
+            </text>
+            {length > 0 && (
+              <Bar hot box={{ x: start, y, w: length, h: 24 }}>
+                {length > 56 && (
+                  <text x={start + 8} y={y + 16}>
+                    Locked
+                  </text>
+                )}
+              </Bar>
             )}
-            <Table box={table} name="accounts" />
-            <Tile box={id} large>
-              {String(accounts[database])}
-            </Tile>
-            <Tile box={balance} read={done && !later} second={later} large>
-              {`$${half.balance}`}
-            </Tile>
-            {half.locked && (
-              <Tile box={lock} plain>
-                locked
-              </Tile>
-            )}
+            {committed && <Check x={x(release) + 14} y={y + 12} />}
           </g>
         );
       })}
-
-      <Screen box={l.next} title="The next payment" note="from account 1 too" />
-      <Typed
-        x={l.next.x + 16}
-        y={l.next.y + 50}
-        small={l.small}
-        lines={lines}
-        typed={paid ? Infinity : Math.round(all * typed)}
-        cursor={typed > 0 && !paid}
-      />
-
-      <Spot box={focus && boxOf(l, focus)} />
-      {trips.map(({ key, points, at, text, second }) => (
-        <Packet
-          key={key}
-          {...{ points, at, text, second }}
-          w={text.length > 6 ? 92 : 56}
-        />
-      ))}
+      {now >= at.update &&
+        now < (state.interrupted ? at.recover : at.commit) && (
+          <Playhead x={x(now)} y={398} h={now > at.commit ? 34 : 68} />
+        )}
+      <text className="role" data-leads x={16} y={513}>
+        Payment 10
+      </text>
+      <text className="role" x={width / 2 - 4} y={513} textAnchor="middle">
+        $20 from A
+      </text>
+      <text
+        className="role"
+        data-next
+        textAnchor="end"
+        x={width - (paid ? 37 : 16)}
+        y={513}
+      >
+        {paid
+          ? "Paid"
+          : state.ms < at.stop
+            ? "Pending"
+            : state.ms < at.recover
+              ? "Waiting for A"
+              : "Paying"}
+      </text>
+      {paid && <Check x={width - 20} y={508} />}
+      <Spots focus={state.focus} boxes={{ next }} />
     </>
   );
 }
 
-/** One payment in two databases, and a coordinator that stops halfway. */
+function TransferView({ l, state }: { l: Layout; state: State }) {
+  const { width, inset, gap } = l;
+  const { stopped, recorded } = payment(state);
+  const box = { x: inset + 24, y: 8, w: width - 2 * (inset + 24), h: 69 };
+  const log = { x: width / 2 - 71, y: 39, w: 142, h: 26 };
+  const bankWidth = width / 2 - inset - gap / 2 - 1;
+  return (
+    <g data-busy={state.busy || undefined}>
+      <System box={box} name="Coordinator" kind="service" down={stopped} />
+      <text
+        className="role"
+        data-server
+        x={width - box.x - 14}
+        textAnchor="end"
+        y={29}
+      >
+        {stopped ? "stopped" : state.resumed ? "restarted" : "running"}
+      </text>
+      <Bar box={log} hot={recorded}>
+        <text textAnchor="middle" x={width / 2} y={log.y + 17}>
+          {recorded ? "Log · COMMIT" : "Decision log"}
+        </text>
+      </Bar>
+      {(["A", "B"] as const).map((bank) => (
+        <Account
+          key={bank}
+          bank={bank}
+          state={state}
+          box={{
+            x: bank === "A" ? inset + 1 : width - inset - 1 - bankWidth,
+            y: 177,
+            w: bankWidth,
+            h: 139,
+          }}
+        />
+      ))}
+      <Spots focus={state.focus} boxes={{ log: close(log), stop: box }} />
+      <Locks state={state} width={width} />
+    </g>
+  );
+}
+
 export function TwoPhases() {
-  const { pay, turn, ...live } = usePayment();
-  const { busy, stops } = live.state;
+  const { press, change, restart, on, ...live } = usePayment();
   return (
     <Stage<Place, State, Layout>
-      label="A coordinator with its log, two databases that each do half of a payment, and the next payment, which needs the same account"
+      label="A coordinator records a $50 transfer. Each row stays locked from update to commit. If the coordinator stops after notifying B, the payment waiting on A can only proceed after a restart."
       live={live}
       layouts={{ wide, narrow }}
-      draw={(l) => <Pictured l={l} state={live.state} />}
+      draw={(l) => <TransferView l={l} state={live.state} />}
     >
-      <Button working={busy} onClick={() => void pay(stops)}>
-        Move $50 from A to B
+      <Button
+        room="Move $50"
+        working={live.state.busy && !restart}
+        onClick={press}
+      >
+        {restart ? "Restart" : "Move $50"}
       </Button>
-      <Switch
-        label="Stop the coordinator halfway"
-        on={stops}
-        onChange={(on) => void turn(on)}
-      />
+      <Switch label="Stop after B" on={on} onChange={change} />
     </Stage>
   );
 }

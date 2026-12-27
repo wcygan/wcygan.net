@@ -2,6 +2,12 @@ import { useRef } from "react";
 import { Button } from "~/pieces";
 import {
   Board,
+  bendOf,
+  middle,
+  pathOf,
+  Spots,
+  type Point,
+  type Tools,
   Chip,
   more,
   prompt,
@@ -13,12 +19,37 @@ import {
   type Hardware,
   type Live,
 } from "~/pieces/server";
+import { Check } from "~/pieces/screen";
+import {
+  Connector,
+  effectsOf,
+  Flows,
+  mover,
+  type Going,
+} from "~/pieces/systems";
 
 type Plan = "free" | "pro";
 type Page = Readonly<Record<number, Plan>>;
-/** Where to look: one place, or all of the memory. */
-type Place = "sql" | "page" | "buffer" | "log" | "file" | "ram";
+type ChipName = "page" | "buffer" | "log" | "file";
+type Place = "sql" | ChipName | "ram";
+/** Each chip has one path. The controller links the processor and the drive. */
+type Path = ChipName | "controller";
+const duration: Record<Path, number> = {
+  page: 750,
+  buffer: 750,
+  controller: 430,
+  log: 590,
+  file: 590,
+};
 interface State extends Live<Place> {
+  /** One SQL statement on the client connection. A result exists only once mysqld has it. */
+  query: string | null;
+  reply: string | null;
+  travel: number | null;
+  events: readonly Going<Path>[];
+  used: readonly Path[];
+  /** The arrows on these paths point back toward the processor. */
+  reverse: readonly Path[];
   power: boolean;
   /** What is in memory. Nothing, until it is loaded from the drive. */
   page: Page | null;
@@ -34,6 +65,9 @@ const users = [42, 43];
 const old: Page = { 41: "free", 42: "free", 43: "free" };
 const fresh: State = {
   power: true,
+  query: null,
+  reply: null,
+  travel: null,
   page: old,
   buffer: null,
   log: [],
@@ -41,90 +75,156 @@ const fresh: State = {
   lines: [prompt],
   next: 0,
   flights: [],
+  events: [],
+  used: [],
+  reverse: [],
   busy: false,
   focus: null,
   says: "Everyone is on the free plan, in memory and on the drive.",
 };
 const update = (id: number) => [
   "START TRANSACTION;",
-  "UPDATE users SET plan = 'pro'",
+  "UPDATE users",
+  "SET plan = 'pro'",
   `WHERE id = ${id};`,
 ];
 const safe = "The change is safe in the log. The data file can catch up later.";
 const committed: State = {
   ...fresh,
+  query: "COMMIT",
+  reply: "Query OK",
   page: { ...old, 42: "pro" },
   log: [{ id: 42, needed: true }],
   lines: [
     prompt + update(42)[0],
+    "Query OK",
     prompt + update(42)[1],
     more + update(42)[2],
+    more + update(42)[3],
     "Query OK, 1 row affected",
     `${prompt}COMMIT;`,
     "Query OK",
     prompt,
   ],
   next: 2,
+  used: ["page", "buffer", "controller", "log"],
+  reverse: ["buffer"],
   focus: "file",
   says: safe,
 };
 
 /** The database. A cut in the power stops whatever it was doing. */
 function useDatabase() {
-  const { state, now, set, run, stop, later } = useServer<Place, State>(
-    committed,
-  );
+  const { state, now, set, run, stop } = useServer<Place, State>(committed);
 
-  const step = () =>
-    run(async ({ type, print, send, look }) => {
-      const { next } = now.current;
-      if (next === 4) {
-        await look("page", "MySQL writes the changed page when it has time.");
-        await send("page", "file", "page");
-        set({
-          file: now.current.page!,
-          log: now.current.log.map(({ id }) => ({ id, needed: false })),
-          next: 5,
-        });
-        await look("file", "The data file has caught up.");
-        await look("log", "Recovery no longer needs these entries.", 0);
-        return;
-      }
-      const id = users[next >> 1]!;
-      if (next % 2 === 0) {
-        const [begin, change, where] = update(id);
-        await look("sql", `The session moves user ${id} to the pro plan.`, 700);
-        await type(begin!);
-        print(prompt);
-        await type(change!);
-        print(more);
-        await type(where!, more);
-        await send("sql", "page", `${id} 'pro'`, { ms: 1300 });
-        set({ page: { ...now.current.page, [id]: "pro" }, next: next + 1 });
-        await look("page", "The row changes in memory first.");
-        set({ buffer: id });
-        await look("buffer", "An entry for the log is ready, in memory too.");
-        print("Query OK, 1 row affected", prompt);
-        await look("ram", "So far, the change is only in memory.", 0);
-      } else {
-        await look("sql", "Now the session commits.", 700);
-        await type("COMMIT;");
-        await look("buffer", "COMMIT sends the entry to the drive.", 1300);
-        await send("buffer", "log", `${id} 'pro'`);
-        set({
-          buffer: null,
-          log: [...now.current.log, { id, needed: true }],
-          next: next + 1,
-        });
-        print("Query OK", prompt);
-        await look(
-          "log",
-          "The entry is on the drive, so the commit is done.",
-          2200,
-        );
-        await look("file", safe, 0);
-      }
+  const move = mover<Place, Path, State>(set, duration);
+
+  /** A write goes through the controller. Reads take the same paths back. */
+  const transfer = (
+    tools: Tools<Place>,
+    from: "cpu" | ChipName,
+    to: ChipName,
+    there: Partial<State>,
+  ) => {
+    const paths: Path[] = from === "cpu" ? [to] : [from, "controller", to];
+    // Only the paths we take can change direction. A read from the file
+    // still points toward memory when the next read comes from the log.
+    const reverse = now.current.reverse.filter((path) => !paths.includes(path));
+    if (from !== "cpu") reverse.push(from);
+    if (to === "page" && from !== "cpu") reverse.push("controller");
+    set({ reverse });
+    let wait = 0;
+    let used = now.current.used;
+    const trips = paths.map((path, i) => {
+      if (!used.includes(path)) used = [...used, path];
+      const last = i === paths.length - 1;
+      const trip = {
+        to: path,
+        wait,
+        there: { used, ...(last ? { ...there, focus: to } : {}) },
+      };
+      wait += duration[path] + 150;
+      return trip;
     });
+    return move(tools, null, [to, null], ...trips);
+  };
+  /** Only a complete statement leaves the application, and the console
+   * prints its result only after the reply gets back. */
+  const trip = async (
+    { over }: Tools<Place>,
+    message: { query: string } | { reply: string },
+  ) => {
+    set({
+      ...message,
+      ...("query" in message ? { reply: null } : {}),
+      travel: 0,
+      focus: null,
+    });
+    await over(840, (travel) => set({ travel }));
+    set({ travel: null });
+  };
+  const step = async (tools: Tools<Place>) => {
+    const { type, print, look } = tools;
+    const { next } = now.current;
+    if (next === 4) {
+      set({ used: [], reverse: [] });
+      await look("page", "MySQL writes the changed page when it has time.");
+      await transfer(tools, "page", "file", {
+        file: now.current.page!,
+        log: now.current.log.map(({ id }) => ({ id, needed: false })),
+        next: 5,
+      });
+      await look("file", "The data file has caught up.");
+      await look("log", "Recovery no longer needs these entries.", 0);
+      return;
+    }
+    const id = users[next >> 1]!;
+    if (next % 2 === 0) {
+      set({ used: [], reverse: [] });
+      const [begin, change, plan, where] = update(id);
+      await look("sql", `The session moves user ${id} to the pro plan.`, 700);
+      await type(begin!);
+      await trip(tools, { query: "START" });
+      await trip(tools, { reply: "Query OK" });
+      print("Query OK", prompt);
+      set({ focus: "sql" });
+      await type(change!);
+      print(more);
+      await type(plan!, more);
+      print(more);
+      await type(where!, more);
+      await trip(tools, { query: `UPDATE ${id}` });
+      await transfer(tools, "cpu", "page", {
+        page: { ...now.current.page, [id]: "pro" },
+        next: next + 1,
+      });
+      await look("page", "The row changes in memory first.", 1200);
+      await transfer(tools, "cpu", "buffer", { buffer: id });
+      await look(
+        "buffer",
+        "The change goes into the log buffer in memory.",
+        1150,
+      );
+      await trip(tools, { reply: "1 row" });
+      print("Query OK, 1 row affected", prompt);
+      await look("ram", "So far, the change is only in memory.", 0);
+    } else {
+      await look("sql", "Now the session commits.", 700);
+      await type("COMMIT;");
+      await trip(tools, { query: "COMMIT" });
+      await look("buffer", "COMMIT sends the entry to the drive.", 1300);
+      await transfer(tools, "buffer", "log", {
+        buffer: null,
+        log: [...now.current.log, { id, needed: true }],
+        next: next + 1,
+      });
+      await look("log", "With the log entry on disk, MySQL can reply.", 950);
+      await trip(tools, { reply: "Query OK" });
+      print("Query OK", prompt);
+      await look("sql", "The app has MySQL’s reply.", 1050);
+      await look("file", safe, 0);
+    }
+  };
 
   const cut = () => {
     const { log, next, page } = now.current;
@@ -132,9 +232,15 @@ function useDatabase() {
     const lost = next % 2 === 1 && next < 4 && page;
     set({
       power: false,
+      query: null,
+      reply: null,
+      travel: null,
       page: null,
       buffer: null,
       flights: [],
+      events: [],
+      used: [],
+      reverse: [],
       lines: [...now.current.lines, "Lost connection to MySQL server"],
       // Whoever sent the lost change has to send it again.
       next: lost ? next - 1 : next,
@@ -156,20 +262,21 @@ function useDatabase() {
   };
 
   const start = () =>
-    run(async ({ type, print, send, look }) => {
+    run(async (tools) => {
+      const { type, print, look } = tools;
       const { file, log, next } = now.current;
       const waiting = log.filter(({ needed }) => needed);
       set({ power: true, lines: [""] });
       await look("file", "MySQL loads the page from the data file, as it was.");
-      await send("file", "page", "page");
-      set({ page: file });
+      await transfer(tools, "file", "page", { page: file });
       if (waiting.length) {
         await look("page", "The page is old. It doesn’t have the change yet.");
         await look("log", "So MySQL replays the log, in order.");
       }
       for (const { id } of waiting) {
-        await send("log", "page", `${id} 'pro'`);
-        set({ page: { ...now.current.page, [id]: "pro" } });
+        await transfer(tools, "log", "page", {
+          page: { ...now.current.page, [id]: "pro" },
+        });
         await look("page", `User ${id} is on the pro plan again.`, 1300);
       }
       const id = users[Math.min(next >> 1, 1)]!;
@@ -181,23 +288,29 @@ function useDatabase() {
         ? "Everything that was committed is back."
         : "There was nothing to replay.";
       await look("sql", end, 500);
-      await type(`SELECT plan FROM users WHERE id = ${asked};`);
-      print(now.current.page![asked]!, prompt);
+      await type("SELECT plan FROM users");
+      print(more);
+      await type(`WHERE id = ${asked};`, more);
+      await trip(tools, { query: `SELECT ${asked}` });
+      await look("page", end, 800);
+      const reply = now.current.page![asked]!;
+      await trip(tools, { reply });
+      print(reply, prompt);
+      set({ focus: "sql" });
     });
 
   const again = () => {
     stop();
     set(fresh);
   };
-  /** Shows the first transaction once, as the reader gets to it. */
-  const play = () => {
-    void step().then(() =>
-      later(2000, () => {
-        if (now.current.next === 1) void step();
-      }),
-    );
-  };
-  return { state, step, cut, start, again, play, stop };
+  /** The first transaction runs as one interruptible sequence. */
+  const play = () =>
+    void run(async (tools) => {
+      await step(tools);
+      await tools.pause(1200);
+      await step(tools);
+    });
+  return { state, step: () => run(step), cut, start, again, play, stop };
 }
 
 interface Layout extends Hardware {
@@ -210,33 +323,134 @@ interface Layout extends Hardware {
 }
 const wide: Layout = {
   width: 644,
-  height: 424,
-  ram: { x: 18, y: 18, w: 608, h: 136 },
-  page: { x: 40, y: 32, w: 196, h: 92 },
-  buffer: { x: 248, y: 32, w: 196, h: 92 },
+  height: 416,
+  ram: { x: 18, y: 14, w: 608, h: 136 },
+  page: { x: 101, y: 28, w: 211, h: 92 },
+  buffer: { x: 332, y: 28, w: 211, h: 92 },
   spare: [
-    { x: 462, y: 32, w: 64, h: 92 },
-    { x: 538, y: 32, w: 64, h: 92 },
+    { x: 34, y: 28, w: 52, h: 92 },
+    { x: 558, y: 28, w: 52, h: 92 },
   ],
-  cpu: { x: 282, y: 178, w: 80, h: 72 },
-  ssd: { x: 18, y: 274, w: 608, h: 128 },
-  controller: { x: 48, y: 292, w: 96, h: 92 },
-  log: { x: 158, y: 290, w: 210, h: 96 },
-  file: { x: 382, y: 290, w: 210, h: 96 },
+  cpu: { x: 280, y: 172, w: 84, h: 54 },
+  ssd: { x: 18, y: 250, w: 608, h: 152 },
+  controller: { x: 252, y: 262, w: 140, h: 32 },
+  file: { x: 66, y: 306, w: 238, h: 86 },
+  log: { x: 340, y: 306, w: 238, h: 86 },
 };
 const narrow: Layout = {
   width: 342,
-  height: 458,
-  ram: { x: 10, y: 10, w: 322, h: 136 },
-  page: { x: 22, y: 24, w: 144, h: 92 },
-  buffer: { x: 176, y: 24, w: 144, h: 92 },
+  height: 398,
+  ram: { x: 10, y: 10, w: 322, h: 132 },
+  page: { x: 22, y: 22, w: 142, h: 92 },
+  buffer: { x: 178, y: 22, w: 142, h: 92 },
   spare: [],
-  cpu: { x: 135, y: 166, w: 72, h: 64 },
-  ssd: { x: 10, y: 250, w: 322, h: 192 },
-  controller: { x: 40, y: 264, w: 264, h: 50 },
-  log: { x: 40, y: 330, w: 126, h: 96 },
-  file: { x: 178, y: 330, w: 126, h: 96 },
+  cpu: { x: 135, y: 164, w: 72, h: 52 },
+  ssd: { x: 10, y: 238, w: 322, h: 148 },
+  controller: { x: 116, y: 248, w: 110, h: 32 },
+  file: { x: 36, y: 288, w: 128, h: 88 },
+  log: { x: 178, y: 288, w: 128, h: 88 },
 };
+
+/** End each trace at the chip's edge. Nothing has to cross the labels. */
+function Connections({ l, state }: { l: Layout; state: State }) {
+  const { cpu, controller } = l;
+  const branch = (source: Box, chip: Box, up: boolean) => {
+    const x = middle(chip);
+    const left = x < middle(source);
+    // The app uses the lower two sockets to the left of mysqld.
+    const y = source.y + (left && up ? 7 : source.h / 2);
+    const socket = up ? 6 : 0;
+    return bendOf(
+      [
+        [left ? source.x - socket : source.x + source.w + socket, y],
+        [x, y],
+        [x, up ? chip.y + chip.h : chip.y],
+      ],
+      up ? 16 : 10,
+    );
+  };
+  const paths: Record<Path, Point[]> = {
+    page: branch(cpu, l.page, true),
+    buffer: branch(cpu, l.buffer, true),
+    controller: [
+      [middle(cpu), cpu.y + cpu.h + 6],
+      [middle(controller), controller.y],
+    ],
+    log: branch(controller, l.log, false),
+    file: branch(controller, l.file, false),
+  };
+  const { on } = effectsOf(state.events);
+  const lines = (Object.keys(paths) as Path[]).map((path) => {
+    const points = paths[path];
+    return {
+      points: state.reverse.includes(path) ? points.reverse() : points,
+      events: on(path),
+      drawn: true,
+      trace: true,
+      lit: state.used.includes(path) ? 1 : 0,
+    };
+  });
+  return (
+    <>
+      {lines.map(({ points }, i) => (
+        <path className="trace" d={pathOf(points)} key={i} />
+      ))}
+      <Flows lines={lines} />
+      <Client l={l} state={state} />
+    </>
+  );
+}
+
+/** The two directions share one connection. Keep the SQL and the reply
+ * next to their own arrows, clear of the paths to memory and disk. */
+function Client({ l, state }: { l: Layout; state: State }) {
+  const { query, reply, travel, power } = state;
+  const y = l.cpu.y + 37;
+  const app = { x: l.width === 342 ? 8 : 51, y: y - 16, w: 48, h: 32 };
+  const start = app.x + app.w - (11 * 7) / 16;
+  const end = l.cpu.x - 6;
+  const x = (start + end) / 2;
+  return (
+    <g data-client="">
+      <Flows
+        lines={[
+          {
+            points: [
+              [start, y - 7],
+              [end - 2, y - 7],
+            ],
+            off: !power,
+            trace: true,
+            bare: true,
+            lit: query && (travel === null || reply) ? 1 : 0,
+            events: travel !== null && !reply ? [travel] : [],
+          },
+          {
+            points: [
+              [end, y + 7],
+              [start + 2, y + 7],
+            ],
+            off: !power,
+            trace: true,
+            bare: true,
+            second: true,
+            lit: reply && travel === null ? 1 : 0,
+            events: travel !== null && reply ? [travel] : [],
+          },
+        ]}
+      />
+      <Connector box={app} work="app" name="App" />
+      <text x={x} y={y - 15} className="etched" data-query>
+        {query ?? (power ? "SQL" : "Offline")}
+      </text>
+      {power && (
+        <text x={x} y={y + 25} className="etched" data-reply>
+          {reply ?? (query ? "…" : "Reply")}
+        </text>
+      )}
+    </g>
+  );
+}
 
 function Server({
   layout: l,
@@ -247,14 +461,16 @@ function Server({
   state: State;
   className: string;
 }) {
-  const { power, page, buffer, log, file, flights, focus } = state;
+  const { power, page, buffer, log, file, events, focus } = state;
+  const path = effectsOf(events);
+  const written = (name: ChipName) =>
+    state.reverse.includes(name) ? 1 : path.written(name);
   return (
-    <Board<Place>
+    <Board
       hardware={l}
-      boxOf={(place) => (place === "sql" ? null : l[place])}
-      wired={["page", "buffer", "log", "file"]}
-      {...{ flights, focus, className }}
+      className={className}
       on={power}
+      connections={<Connections l={l} state={state} />}
       memory={
         <>
           <Chip box={l.page} name="Page of users" />
@@ -273,7 +489,13 @@ function Server({
               />
             ))}
           {buffer !== null && (
-            <Row box={l.buffer} line={0} text={`${buffer} 'pro'`} hot />
+            <Row
+              box={l.buffer}
+              written={written("buffer")}
+              line={0}
+              text={`${buffer} 'pro'`}
+              hot
+            />
           )}
         </>
       }
@@ -282,20 +504,34 @@ function Server({
           <Chip box={l.log} name="Redo log" />
           <Chip box={l.file} name="Data file" />
           {log.map(({ id, needed }, i) => (
-            <Row
-              key={id}
-              box={l.log}
-              line={i}
-              text={`${id} 'pro'`}
-              hot={needed}
-            />
+            <g key={id}>
+              <Row
+                box={l.log}
+                line={i}
+                text={`${id} 'pro'`}
+                hot={needed}
+                written={i === log.length - 1 ? written("log") : 1}
+              />
+              <Check x={l.log.x + l.log.w - 19} y={l.log.y + 33 + 21 * i} />
+            </g>
           ))}
           {Object.entries(file).map(([id, plan], i) => (
             <Row key={id} box={l.file} line={i} text={`${id} '${plan}'`} />
           ))}
         </>
       }
-    />
+    >
+      <Spots
+        boxes={{
+          ram: l.ram,
+          page: l.page,
+          buffer: l.buffer,
+          log: l.log,
+          file: l.file,
+        }}
+        focus={focus}
+      />
+    </Board>
   );
 }
 
@@ -304,6 +540,10 @@ export function Replay() {
   const { state, step, cut, start, again, play, stop } = useDatabase();
   const figure = useRef<HTMLElement>(null);
   const on = state.power;
+  const plans = (page: Page) =>
+    users.map((id) => id + " " + page[id]).join(", ");
+  const saved =
+    state.log.map((entry) => entry.id + " pro").join(", ") || "empty";
 
   usePlayOnce(figure, { again, play, stop });
 
@@ -311,7 +551,7 @@ export function Replay() {
     <figure
       ref={figure}
       className="pieces-picture pieces-server"
-      aria-label="A MySQL session, and what it changes in the server’s memory and on its drive"
+      aria-label={`App. ${state.query ?? ""} ${state.reply ?? ""}. MySQL. ${on ? (state.page ? "In memory, " + plans(state.page) : "Loading the page") : "Power off. Memory is empty"}. Redo log, ${saved}. Data file, ${plans(state.file)}.`}
       data-power={on ? "on" : "off"}
     >
       <Session

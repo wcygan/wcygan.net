@@ -22,11 +22,17 @@ export interface Pool {
   /** In the order in which they came. */
   waiting: readonly Query[];
   next: number;
+  elapsed: number;
+  timedOut: number;
+  /** The last two requests that never reached MySQL, and when they left. */
+  missed: readonly { query: Query; at: number }[];
   /** The longest wait of a lookup since the pool was last at rest. */
   longest: number;
 }
 
 export const length = 4;
+/** Maximum time to borrow a connection in this example, in seconds. */
+export const limit = 15;
 /** A lookup takes far less than this. It is slower here, so you can see it. */
 const takes: Readonly<Record<Kind, number>> = { lookup: 5, scan: 40 };
 
@@ -38,6 +44,9 @@ export const empty: Pool = {
   })),
   waiting: [],
   next: 1,
+  elapsed: 0,
+  timedOut: 0,
+  missed: [],
   longest: 0,
 };
 export const open = (pool: Pool) =>
@@ -74,13 +83,33 @@ export function add(pool: Pool, kind: Kind): Pool {
   });
 }
 
-/** Lets some seconds pass, in steps that are short enough to be fair. */
+/** Advance to the next release or deadline. A wait that reaches the
+ * limit expires before a connection freed at that instant can be lent. */
 export function advance(pool: Pool, seconds: number): Pool {
   let now = pool;
-  for (let left = seconds; left > 1e-9; left -= 0.5) {
-    const step = Math.min(left, 0.5);
+  let left = seconds;
+  while (left > 1e-9) {
+    const step = Math.min(
+      left,
+      ...now.connections.map(({ work }) =>
+        work ? work.takes - work.spent : Infinity,
+      ),
+      limit - (now.waiting[0]?.waited ?? -Infinity),
+    );
+    const elapsed = now.elapsed + step;
+    const queue = now.waiting.map((q) => ({ ...q, waited: q.waited + step }));
+    const failed = queue.filter((q) => q.waited >= limit - 1e-9);
     now = lend({
       ...now,
+      elapsed,
+      timedOut: now.timedOut + failed.length,
+      missed: failed.length
+        ? [
+            ...now.missed,
+            ...failed.map((query) => ({ query, at: elapsed })),
+          ].slice(-2)
+        : now.missed,
+      waiting: queue.slice(failed.length),
       connections: now.connections.map(({ id, work, idle }) => {
         if (!work) return { id, work, idle: idle + step };
         const spent = work.spent + step;
@@ -88,11 +117,8 @@ export function advance(pool: Pool, seconds: number): Pool {
           ? { id, work: null, idle: 0 }
           : { id, work: { ...work, spent }, idle: 0 };
       }),
-      waiting: now.waiting.map((query) => ({
-        ...query,
-        waited: query.waited + step,
-      })),
     });
+    left -= step;
   }
   return now;
 }

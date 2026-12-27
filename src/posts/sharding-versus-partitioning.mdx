@@ -12,15 +12,17 @@ imageCaption: "The global cuisine aisle of the grocery store."
 import { Sources } from "~/pieces";
 import { Split } from "./sharding-versus-partitioning";
 
-Both divide the rows by a key, such as an account ID, and that key decides which queries stay cheap. Here, a query asks for the orders of account 481:
+Suppose you want every order for account 481. If you split the orders by account ID, only one part can contain those rows.
 
 <Split />
 
-With partitioning, MySQL's optimizer works out which partitions cannot hold a matching row, and [skips them entirely](https://dev.mysql.com/doc/refman/8.4/en/partitioning-pruning.html). With sharding, a router such as [Vitess's VTGate](https://vitess.io/docs/concepts/vtgate/) sends the query to the shard that owns the row. A query that does not filter on the key usually has to visit every partition or every shard.
+With partitioning, MySQL [skips the other partitions](https://dev.mysql.com/doc/refman/8.4/en/partitioning-pruning.html) on the same server. With sharding, a router like [VTGate](https://vitess.io/docs/concepts/vtgate/) sends the query to the server that owns account 481.
 
-Each shard has its own disk and compute, so storage and write load can grow past what one node can handle. Real systems often [hash the key](https://planetscale.com/blog/database-sharding) first, so that new accounts don't all land on the last shard. The hard part is any operation that spans shards. For example, a transaction across shards needs a [distributed commit](/distributed-transactions) to stay atomic.
+Now ask for every late order. Any account could have one. MySQL has to check all three partitions, and the router has to ask all three shards.
 
-A large row count alone does not call for either one. [The big database at work](/the-big-database-at-work) holds roughly 20 billion rows, and it isn't partitioned or sharded.
+Sharding lets you spread storage and writes across machines. If a transaction updates two shards, they have to [agree on whether to commit](/distributed-transactions).
+
+[The big database at work](/the-big-database-at-work) holds roughly 20 billion rows. We haven’t needed either design.
 
 <Sources
   items={[

@@ -1,23 +1,22 @@
+import { Check } from "~/pieces/screen";
 import { Switch } from "~/pieces";
 import {
-  centerOf,
-  Ground,
+  bendOf,
+  close,
+  fallOf,
   middle,
   more,
-  Packet,
-  pathOf,
   prompt,
   Row,
-  Spot,
+  Spots,
   Stage,
   Table,
-  Tile,
-  Trail,
   useServer,
   type Box,
   type Live,
   type Point,
 } from "~/pieces/server";
+import { Connector, Flows, System } from "~/pieces/systems";
 
 /** The orders, in three parts. Both designs cut them at the same accounts. */
 const parts = [
@@ -32,36 +31,32 @@ const queries = {
   named: {
     lines: [`${prompt}SELECT * FROM orders`, `${more}WHERE account = 481;`],
     answer: "2 rows in set",
-    text: "481",
     matches: (row: string) => row.startsWith("481"),
     needs: [1],
-    says: "With the key, both designs read one part of three.",
+    says: "Each design reads the middle range and skips the other two.",
   },
   open: {
     lines: [`${prompt}SELECT * FROM orders`, `${more}WHERE status = 'late';`],
     answer: "3 rows in set",
-    text: "late",
     matches: (row: string) => row.endsWith("late"),
     needs: all,
-    says: "Without the key, both read everything: one server alone, or all three.",
+    says: "Both designs check all three ranges. Only the sharded query needs three servers.",
   },
 };
 
-type Place =
-  | "sql"
-  | "app"
-  | "server"
-  | "router"
-  | "parts"
-  | "servers"
-  | `part ${number}`
-  | `shard ${number}`;
+type Kind = "part" | "shard";
+/** Where the query goes. Each way is named after its end. */
+type Way = "server" | "router" | `shard ${number}`;
+type Place = "sql" | Way | `part ${number}` | "parts" | "servers";
 interface State extends Live<Place> {
   named: boolean;
+  /** How far the query is on each way, from 0 to 1. */
+  gone: Readonly<Partial<Record<Way, number>>>;
+  /** Only decide which ranges to skip once MySQL or the router has seen the query. */
+  plan: Record<Kind, boolean>;
+  scan: { kind: Kind; ns: readonly number[]; at: number } | null;
   /** The partitions, and the shards, that were read. */
-  read: Readonly<Record<"part" | "shard", readonly number[]>>;
-  /** Whether the query has reached the one server, and the router. */
-  asked: Readonly<Record<"server" | "router", boolean>>;
+  read: Readonly<Record<Kind, readonly number[]>>;
 }
 const done: State = {
   lines: [...queries.named.lines, queries.named.answer, prompt],
@@ -70,77 +65,100 @@ const done: State = {
   focus: null,
   says: queries.named.says,
   named: true,
+  gone: { server: 1, router: 1, "shard 1": 1 },
+  plan: { part: true, shard: true },
+  scan: null,
   read: { part: [1], shard: [1] },
-  asked: { server: true, router: true },
 };
 const fresh: State = {
   ...done,
   lines: [prompt],
   says: "The same orders, in two designs.",
+  gone: {},
+  plan: { part: false, shard: false },
   read: { part: [], shard: [] },
-  asked: { server: false, router: false },
 };
 
 function useQueries() {
   const { state, now, set, run, stop } = useServer<Place, State>(done);
 
   const ask = (named: boolean) =>
-    run(async ({ type, print, send, look, pause }) => {
+    run(async ({ type, print, look, pause, over }) => {
       const query = queries[named ? "named" : "open"];
-      const { text, needs } = query;
-      const mark = (kind: "part" | "shard", n: number) => {
+      const { needs } = query;
+      const go = (ms: number, ...ways: readonly Way[]) =>
+        over(ms, (at) => {
+          const far = Object.fromEntries(ways.map((way) => [way, at]));
+          set({ gone: { ...now.current.gone, ...far } });
+        });
+      const scan = async (kind: Kind, ns: readonly number[]) => {
+        await over(1350, (at) => set({ scan: { kind, ns, at } }));
         const { read } = now.current;
-        set({ read: { ...read, [kind]: [...read[kind], n] } });
+        set({ scan: null, read: { ...read, [kind]: [...read[kind], ...ns] } });
       };
       set({ ...fresh, named, busy: true });
       set({
         focus: "sql",
         says: named
-          ? "This query names an account, and the orders are divided by account."
-          : "This query doesn’t say which account.",
+          ? "Both designs group orders by account. This query names account 481."
+          : "A late order could belong to any account.",
       });
       for (const [i, line] of query.lines.entries()) {
         const start = i ? more : prompt;
         if (i) print(start);
         await type(line.slice(start.length), start);
       }
-      await pause(900);
-
-      set({ says: "Partitions: one server has all three parts." });
-      await send("sql", "server", text, { ms: 1500 });
-      set({ asked: { server: true, router: false } });
-      await pause(700);
+      await pause(540);
+      set({
+        focus: null,
+        says: "MySQL checks which partitions can contain a match.",
+      });
+      await go(1050, "server");
+      set({ plan: { part: true, shard: false } });
+      await look(
+        "server",
+        named
+          ? "Account 481 falls in p1. MySQL skips p0 and p2."
+          : "A late order can be in any partition. MySQL checks all three.",
+        1550,
+      );
       for (const n of needs) {
-        await send("server", `part ${n}`, text, { ms: named ? 1300 : 900 });
-        mark("part", n);
+        set({
+          focus: `part ${n}`,
+          says: `MySQL reads p${n}, the orders for accounts ${parts[n]!.range}.`,
+        });
+        await scan("part", [n]);
       }
       await look(
         named ? "part 1" : "parts",
         named
-          ? "It reads only p1. No other partition can have account 481."
-          : "It has to read every partition itself.",
-        2600,
+          ? "Both orders for account 481 are in p1."
+          : "Each partition has one late order.",
+        1560,
       );
-
-      set({ says: "Shards: a router stands in front of three servers." });
-      await send("app", "router", text, { ms: 1300 });
-      set({ asked: { server: true, router: true } });
-      await pause(700);
-      const servers = needs.map(async (n) => {
-        await send("router", `shard ${n}`, text, {
-          ms: 1700,
-          focus: named ? `shard ${n}` : "servers",
-        });
-        mark("shard", n);
+      set({
+        focus: null,
+        says: "With shards, the router decides which servers to ask.",
       });
-      await Promise.all(servers);
+      await go(1050, "router");
+      set({ plan: { part: true, shard: true } });
       await look(
-        named ? "shard 1" : "servers",
+        "router",
         named
-          ? "It asks only the second server. The others don’t do anything."
-          : "It has to ask every server.",
-        2600,
+          ? "Only Server 2 owns account 481. The router skips Servers 1 and 3."
+          : "The router sends the query to all three servers.",
+        1760,
       );
+      set({ focus: null });
+      await go(1100, ...needs.map((n): Way => `shard ${n}`));
+      set({
+        focus: named ? "shard 1" : "servers",
+        says: named
+          ? "Server 2 reads the orders for account 481."
+          : "All three servers look for late orders at the same time.",
+      });
+      await scan("shard", needs);
+      await pause(1150);
       print(query.answer, prompt);
       set({ focus: null, says: query.says });
     });
@@ -155,12 +173,15 @@ function useQueries() {
 interface Layout {
   width: number;
   height: number;
-  /** The one server, with its optimizer and its partitions. */
-  one: { server: Box; optimizer: Box; parts: readonly Box[] };
-  /** The router, and the three servers with a shard each. */
-  three: { router: Box; servers: readonly Box[]; shards: readonly Box[] };
-  /** How a query gets to the optimizer, and to the router. */
-  asks: readonly [Point, Point];
+  /** The one server, and its table with all partitions. */
+  server: Box;
+  table: Box;
+  router: Box;
+  /** The three servers, with a table each. */
+  servers: readonly Box[];
+  tables: readonly Box[];
+  /** How the query gets to the one server, and to the router. */
+  asks: Readonly<Record<"server" | "router", readonly Point[]>>;
   /** Where the names of the two designs are. */
   names: readonly [Point, Point];
 }
@@ -168,119 +189,143 @@ const across = (box: Box, step: number) =>
   all.map((n) => ({ ...box, x: box.x + n * step }));
 const wide: Layout = {
   width: 644,
-  height: 212,
-  one: {
-    server: { x: 0, y: 24, w: 310, h: 188 },
-    optimizer: { x: 113, y: 36, w: 84, h: 28 },
-    parts: across({ x: 8, y: 120, w: 94, h: 84 }, 100),
+  height: 288,
+  server: { x: 1, y: 114, w: 300, h: 173 },
+  table: { x: 10, y: 163, w: 282, h: 110 },
+  router: { x: 465.5, y: 24, w: 44, h: 42 },
+  servers: across({ x: 333, y: 114, w: 97, h: 173 }, 106),
+  tables: across({ x: 339, y: 163, w: 85, h: 110 }, 106),
+  asks: {
+    server: [
+      [151, -12],
+      [151, 114],
+    ],
+    router: [
+      [487.5, -12],
+      [487.5, 24],
+    ],
   },
-  three: {
-    router: { x: 447, y: 36, w: 84, h: 28 },
-    servers: across({ x: 334, y: 90, w: 98, h: 122 }, 106),
-    shards: across({ x: 340, y: 120, w: 86, h: 84 }, 106),
-  },
-  asks: [
-    [155, 0],
-    [489, 0],
-  ],
   names: [
-    [2, 14],
-    [336, 14],
+    [2, 16],
+    [334, 16],
   ],
 };
 const narrow: Layout = {
   width: 342,
-  height: 386,
-  one: {
-    server: { x: 0, y: 22, w: 342, h: 162 },
-    optimizer: { x: 129, y: 32, w: 84, h: 28 },
-    parts: across({ x: 8, y: 92, w: 104, h: 84 }, 111),
+  height: 466,
+  server: { x: 24, y: 24, w: 317, h: 173 },
+  table: { x: 34, y: 73, w: 297, h: 110 },
+  router: { x: 151, y: 214, w: 40, h: 40 },
+  servers: across({ x: 1, y: 292, w: 106, h: 173 }, 117),
+  tables: across({ x: 7, y: 341, w: 94, h: 110 }, 117),
+  asks: {
+    server: [
+      [182.5, -12],
+      [182.5, 24],
+    ],
+    router: bendOf([
+      [8, -12],
+      [8, 234],
+      [151, 234],
+    ]),
   },
-  three: {
-    router: { x: 129, y: 206, w: 84, h: 28 },
-    servers: across({ x: 0, y: 264, w: 108, h: 122 }, 117),
-    shards: across({ x: 6, y: 294, w: 96, h: 84 }, 117),
-  },
-  asks: [
-    [171, 0],
-    [342, 220],
-  ],
   names: [
-    [2, 13],
-    [2, 225],
+    [26, 13],
+    [26, 221],
   ],
 };
 
 function Designs({ l, state }: { l: Layout; state: State }) {
-  const { flights, focus, named, read, asked } = state;
-  const { one, three } = l;
-  const { matches } = queries[named ? "named" : "open"];
-  /** Down to the top of a sheet or a server. */
-  const down = (from: Box, box: Box): Point[] => {
-    const [x, y] = [middle(from), from.y + from.h];
-    const lane = (y + box.y) / 2;
-    return [
-      [x, y],
-      [x, lane],
-      [middle(box), lane],
-      [middle(box), box.y],
-    ];
+  const { focus, named, gone, read } = state;
+  const { server, table, router, servers, tables, asks } = l;
+  const { matches, needs } = queries[named ? "named" : "open"];
+  const at = (way: Way) => {
+    const t = gone[way];
+    return t && t < 1 ? [t] : [];
   };
-  const ways = {
-    part: one.parts.map((box) => down(one.optimizer, box)),
-    shard: three.servers.map((box) => down(three.router, box)),
+  const partitions = across({ ...table, w: table.w / 3 }, table.w / 3);
+  /** Down from the router, where all three have the same stem. */
+  const [x, y] = [middle(router), router.y + router.h];
+  const ways: Readonly<Record<Way, readonly Point[]>> = {
+    ...asks,
+    ...Object.fromEntries(
+      servers.map((box, n) => [
+        `shard ${n}`,
+        fallOf([x, y], [middle(box), box.y], 8),
+      ]),
+    ),
   };
-  const wayOf = (from: Place, to: Place): Point[] => {
-    if (from === "sql") return [l.asks[0], centerOf(one.optimizer)];
-    if (from === "app") return [l.asks[1], centerOf(three.router)];
-    const [kind, n] = to.split(" ") as ["part" | "shard", string];
-    return ways[kind][Number(n)]!;
-  };
-  const trips = flights.map(({ from, to, ...rest }) => ({
-    ...rest,
-    key: `${from} ${to}`,
-    points: wayOf(from, to),
-  }));
   const around = (boxes: readonly Box[]): Box => {
     const [a, b] = [boxes[0]!, boxes.at(-1)!];
     return { ...a, w: b.x + b.w - a.x };
   };
   const spots: Partial<Record<Place, Box>> = {
-    server: one.server,
-    router: three.router,
-    parts: around(one.parts),
-    servers: around(three.servers),
+    server,
+    router: close(router),
+    parts: table,
+    servers: around(servers),
+    ...Object.fromEntries([
+      ...partitions.map((box, n) => [`part ${n}`, close(box)]),
+      ...servers.map((box, n) => [`shard ${n}`, box]),
+    ]),
   };
-  const boxOf = (place: Place) => {
-    const [kind, n] = place.split(" ");
+  const rows = (kind: Kind, box: Box, n: number) => {
+    const planned = state.plan[kind];
+    const skipped = planned && !needs.includes(n);
+    const finished = read[kind].includes(n);
+    const scan = state.scan;
+    const progress =
+      scan?.kind === kind && scan.ns.includes(n) ? scan.at : null;
+    const status = !planned
+      ? ""
+      : skipped
+        ? "Skipped"
+        : finished
+          ? "Read"
+          : progress === null
+            ? "Selected"
+            : "Reading";
+    const cx = middle(box),
+      y = box.y + box.h - 13;
     return (
-      spots[place] ??
-      { part: one.parts, shard: three.servers }[kind!]?.[Number(n)] ??
-      null
+      <g data-range={kind} data-status={status}>
+        {parts[n]!.rows.map((row, line) => (
+          <Row
+            key={row}
+            {...{ box, line }}
+            text={row}
+            hot={
+              (finished ||
+                (progress !== null &&
+                  progress * parts[n]!.rows.length > line)) &&
+              matches(row)
+            }
+            dim={skipped}
+            small
+          />
+        ))}
+        <path className="rule" d={`M${box.x + 6} ${y - 12}h${box.w - 12}`} />
+        {progress !== null && (
+          <path
+            className="wire"
+            data-lit
+            d={`M${box.x + 6} ${y - 12}h${(box.w - 12) * progress}`}
+          />
+        )}
+        {finished && <Check x={cx - 18} y={y + 1} />}
+        <text
+          className={finished ? "typed" : "tick"}
+          data-hot={progress !== null || undefined}
+          data-small
+          x={cx + (finished ? 10 : 0)}
+          y={y + 5}
+          textAnchor="middle"
+        >
+          {status || "—"}
+        </text>
+      </g>
     );
   };
-  /** A part with its rows. Those that nobody has to read are pale. */
-  const content = (
-    kind: "part" | "shard",
-    box: Box,
-    name: string,
-    n: number,
-  ) => (
-    <g key={n}>
-      <Table box={box} name={name} />
-      {parts[n]!.rows.map((row, i) => (
-        <Row
-          key={row}
-          box={box}
-          line={i}
-          text={row}
-          hot={read[kind].includes(n) && matches(row)}
-          dim={read[kind].length > 0 && !read[kind].includes(n)}
-          small
-        />
-      ))}
-    </g>
-  );
   return (
     <>
       {["Partitions", "Shards"].map((name, i) => (
@@ -294,39 +339,45 @@ function Designs({ l, state }: { l: Layout; state: State }) {
           {name}
         </text>
       ))}
-      <Ground box={one.server} name="One server" />
-      {three.servers.map((box, n) => (
-        <Ground key={n} box={box} name={`Server ${n + 1}`} />
+      <Flows
+        lines={(Object.keys(ways) as Way[]).map((way) => ({
+          points: ways[way],
+          lit: gone[way],
+          events: at(way),
+          trace: true,
+          bare: true,
+          off:
+            state.plan.shard &&
+            way.startsWith("shard") &&
+            !needs.some((n) => way === `shard ${n}`),
+        }))}
+      />
+
+      <System kind="database" name="One server" box={server} />
+      <Table box={table} />
+      {partitions.map((box, n) => (
+        <g key={n}>
+          <Table box={box} name={`p${n} ${parts[n]!.range}`} />
+          {rows("part", box, n)}
+          {n > 0 && <path className="cut" d={`M${box.x} ${box.y}v${box.h}`} />}
+        </g>
       ))}
-      {(["part", "shard"] as const).map((kind) =>
-        // Those that the query took are on top.
-        [...all]
-          .sort((a, b) => +read[kind].includes(a) - +read[kind].includes(b))
-          .map((n) => (
-            <path
-              key={`${kind} ${n}`}
-              className={read[kind].includes(n) ? "lit" : "wire"}
-              d={pathOf(ways[kind][n]!)}
-            />
-          )),
-      )}
-      {trips.map(({ key, points, at }) => (
-        <Trail key={key} {...{ points, at }} />
+
+      <Connector
+        name="Router"
+        work="fork"
+        toward="down"
+        box={router}
+        label="right"
+      />
+      {servers.map((box, n) => (
+        <g key={n}>
+          <System kind="database" name={`Server ${n + 1}`} box={box} />
+          <Table box={tables[n]!} name={parts[n]!.range} />
+          {rows("shard", tables[n]!, n)}
+        </g>
       ))}
-      <Tile box={one.optimizer} read={asked.server}>
-        optimizer
-      </Tile>
-      {one.parts.map((box, n) =>
-        content("part", box, `p${n} ${parts[n]!.range}`, n),
-      )}
-      <Tile box={three.router} read={asked.router}>
-        router
-      </Tile>
-      {three.shards.map((box, n) => content("shard", box, parts[n]!.range, n))}
-      <Spot box={focus && boxOf(focus)} />
-      {trips.map(({ key, points, at, text }) => (
-        <Packet key={key} {...{ points, at, text }} w={44} />
-      ))}
+      <Spots focus={focus} boxes={spots as Record<string, Box>} />
     </>
   );
 }
@@ -336,7 +387,7 @@ export function Split() {
   const { ask, ...live } = useQueries();
   return (
     <Stage<Place, State, Layout>
-      label="The same orders in two designs. On the left, one server has three partitions. On the right, a router stands before three servers with one shard each."
+      label={`The same orders in two designs. One server holds three partitions. A router selects shards on three servers. ${live.state.named ? "Account 481 needs only partition p1 and the shard on Server 2." : "All three ranges can have late orders."}`}
       live={live}
       layouts={{ wide, narrow }}
       rows={4}

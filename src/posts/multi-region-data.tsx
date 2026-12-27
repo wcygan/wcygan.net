@@ -1,21 +1,22 @@
 import { Choice } from "~/pieces";
-import { around, Screen, Typed, type Text } from "~/pieces/screen";
+import { around, Check, Screen, Typed } from "~/pieces/screen";
 import {
-  Arrow,
-  centerOf,
+  bendOf,
+  close,
+  curveOf,
+  fallOf,
+  lineOf,
   middle,
-  Packet,
   Row,
-  Spot,
+  Spots,
   Stage,
   Table,
-  Trail,
   useServer,
   type Box,
   type Live,
   type Point,
-  type Tools,
 } from "~/pieces/server";
+import { eventAt, Flows, System, type Line } from "~/pieces/systems";
 
 /**
  * The lower 48 states, from Cape Flattery along the northern border and around,
@@ -50,288 +51,254 @@ const [[left, right], [top, bottom]] = sides as [Point, Point];
 
 const regions = ["OR", "TX", "VA"] as const;
 type Region = (typeof regions)[number];
-const people = ["seattle", "newYork"] as const;
+const readers = ["seattle", "denver"] as const;
+const people = [...readers, "newYork"] as const;
+type Reader = (typeof readers)[number];
 type Person = (typeof people)[number];
 const names: Record<Region | Person, string> = {
   OR: "Oregon",
   TX: "Texas",
   VA: "Virginia",
   seattle: "Seattle",
+  denver: "Denver",
   newYork: "New York",
 };
-/**
- * Where they are on the map. LinkedIn names Hillsboro in Oregon. For the other
- * two it names only the state.
- */
-const sites: Record<Region | Person, Point> = {
-  OR: project(45.5, -123),
-  TX: project(32.9, -97),
-  VA: project(39, -77.5),
-  seattle: project(47.6, -122.3),
-  newYork: project(40.7, -74),
-};
+type Rule = "random" | "near" | "down";
+type Place = Person | Region;
+type Replica = "TX" | "OR";
+type Stops = Readonly<Record<Reader, Replica>>;
+const near: Stops = { seattle: "OR", denver: "TX" };
+const example: Stops = { seattle: "TX", denver: "OR" };
 
-type Way = "near" | "home" | "down";
-/** The versions of account 42, soon after someone has changed it. */
-const old = 18;
-const newest = 19;
-const copies: Readonly<Record<Region, number>> = {
-  OR: old,
-  TX: newest,
-  VA: newest,
-};
-/** The region that everyone on the account is sent to. */
-const homes = { near: null, home: "VA", down: "TX" } as const;
-/** A request goes to the nearest region that works, and from there to the home. */
-function routeOf(way: Way, person: Person): readonly Region[] {
-  const [x, y] = sites[person];
-  const far = (region: Region) =>
-    Math.hypot(sites[region][0] - x, sites[region][1] - y);
-  const [near] = regions
-    .filter((region) => way !== "down" || region !== "VA")
-    .sort((a, b) => far(a) - far(b));
-  const home = homes[way] ?? near!;
-  return near === home ? [home] : [near!, home];
+/** Playback time, in milliseconds. The writer can get its reply before either
+ * replica has caught up. Keep the reply at the version the server actually read. */
+const saved = 1450;
+const copy = { TX: [1900, 4100], OR: [2200, 14300] } as const;
+const failure = 8730;
+const takeover = 9780;
+const end = 15100;
+function version(server: Region, t: number, rule: Rule) {
+  if (server === "VA") return t >= saved ? 19 : 18;
+  if (server === "OR" && rule === "down") return 18;
+  return t >= copy[server][1] ? 19 : 18;
 }
-/** Whether the way of someone ends where the account is behind. */
-const isBehind = (way: Way, person: Person) =>
-  copies[routeOf(way, person).at(-1)!] < newest;
-
-/** What someone asked for, how far it is, and which version came back. */
-interface Asked {
-  verb: "GET" | "PUT";
-  /** How much of it is typed, from 0 to 1. */
-  typed: number;
-  /** The regions that it has reached so far. */
-  through: readonly Region[];
-  got: number | null;
+interface Exchange {
+  to: Region;
+  send: number;
+  read: number;
+  reply: number;
+  received: number;
 }
-const path = " /accounts/42";
-const letters = path.length + 3;
+const write: Exchange = {
+  to: "VA",
+  send: 660,
+  read: saved,
+  reply: 1580,
+  received: 2380,
+};
+function read(to: Region, send: number): Exchange {
+  return {
+    to,
+    send,
+    read: send + 910,
+    reply: send + 1070,
+    received: send + 1980,
+  };
+}
 
-/** Two red boxes, to compare what is in them. */
-const pairs = { answers: people, versions: ["OR", "TX"] } as const;
-type Place = Region | `${Region} name` | Person | keyof typeof pairs;
 interface State extends Live<Place> {
-  way: Way;
-  versions: Readonly<Record<Region, number>>;
-  home: Region | null;
-  asked: Readonly<Record<Person, Asked | null>>;
+  rule: Rule;
+  elapsed: number;
+  first: Stops;
 }
-const done = (way: Way, person: Person, verb: Asked["verb"]): Asked => {
-  const through = routeOf(way, person);
-  return { verb, typed: 1, through, got: copies[through.at(-1)!] };
-};
-/** How each way ends. */
-const end = (way: Way): State => ({
-  lines: [],
-  flights: [],
-  busy: false,
-  way,
-  versions: copies,
-  home: homes[way],
-  asked: {
-    seattle: done(way, "seattle", "GET"),
-    // New York changed the account before Virginia went down.
-    newYork: done(way, "newYork", way === "down" ? "GET" : "PUT"),
-  },
-  focus: way === "down" ? "versions" : "answers",
-  says: {
-    near: "Each asks the nearest region, so Seattle misses New York’s change.",
-    home: "Both go to Virginia, the home of account 42, so both have version 19.",
-    down: "Everyone on account 42 moves to Texas, because Oregon is one version behind.",
-  }[way],
-});
-const fresh: State = {
-  ...end("home"),
-  versions: { OR: old, TX: old, VA: old },
-  asked: { seattle: null, newYork: null },
-  focus: null,
-  says: "Virginia is the home of account 42. The other regions have a copy.",
-};
+function requests(
+  { first, rule }: Pick<State, "first" | "rule">,
+  person: Person,
+) {
+  const owner = rule === "down" ? "TX" : "VA";
+  if (person === "newYork")
+    return rule === "down" ? [write, read(owner, 12000)] : [write];
+  const offset = person === "seattle" ? 0 : 1;
+  return [
+    read(first[person], 4270 + offset * 1400),
+    read(owner, 10100 + offset * 970),
+  ];
+}
+function moment(rule: Rule, first: Stops, elapsed: number) {
+  const down = rule === "down";
+  const stale = first.seattle === "OR" ? "Seattle" : "Denver";
+  const fresh = first.seattle === "OR" ? "Denver" : "Seattle";
+  const say = (says: string, focus: Place | null = null) => ({
+    says,
+    focus,
+    elapsed,
+    first,
+    rule,
+  });
+  if (elapsed < saved)
+    return say(
+      "New York saves a change to account 42 in Virginia.",
+      elapsed < write.send ? "newYork" : null,
+    );
+  if (elapsed < write.received)
+    return say("Virginia saves version 19 and replies right away.", "VA");
+  if (elapsed < copy.TX[1])
+    return say(
+      "New York has its reply. Both copies are still on the way.",
+      "newYork",
+    );
+  if (elapsed < 6650)
+    return say(
+      rule === "near"
+        ? "Seattle and Denver read from their nearest servers."
+        : "A random draw sends one reader to Texas and the other to Oregon.",
+    );
+  if (elapsed < failure)
+    return say(
+      `${fresh} gets 19. Oregon still has 18, so ${stale} gets an older answer.`,
+      elapsed < 7650 ? "OR" : stale === "Seattle" ? "seattle" : "denver",
+    );
+  if (elapsed < takeover)
+    return down
+      ? say("Virginia goes down. Only Texas has the latest copy.", "TX")
+      : say("Now route both reads to Virginia, the owner of account 42.", "VA");
+  if (down)
+    return elapsed < 14000
+      ? say("Texas takes over. Everyone on account 42 now reads from Texas.")
+      : say(
+          "All three get version 19 from Texas. Oregon is still one version behind.",
+          "TX",
+        );
+  if (elapsed < 13050)
+    return say("The owner can return version 19 before Oregon gets its copy.");
+  if (elapsed < copy.OR[1])
+    return say(
+      "Both readers have 19. The copy is still on its way to Oregon.",
+      "OR",
+    );
+  return say(
+    `${stale} got 18 from Oregon and 19 from Virginia. Oregon caught up later.`,
+    stale === "Seattle" ? "seattle" : "denver",
+  );
+}
 
 function useRequests() {
-  const { state, now, set, run, stop } = useServer<Place, State>(end("home"));
-
-  const change = (person: Person, asked: Partial<Asked>) =>
-    set({
-      asked: {
-        ...now.current.asked,
-        [person]: { ...now.current.asked[person], ...asked },
-      },
+  const { state, run, set, stop } = useServer<Place, State>({
+    ...moment("random", example, end),
+    busy: false,
+    flights: [],
+    lines: [],
+  });
+  const start = (rule: Rule, first: Stops) =>
+    run(async ({ over }) => {
+      set(moment(rule, first, 0));
+      await over(end, (t) => set(moment(rule, first, t * end)));
     });
-  const receive = (region: Region) =>
-    set({ versions: { ...now.current.versions, [region]: newest } });
-  /** Someone types a request, and sends it to the nearest region. */
-  const ask = async (
-    { over, send }: Tools<Place>,
-    person: Person,
-    verb: Asked["verb"],
-    says: string,
-  ) => {
-    const { way } = now.current;
-    const to = routeOf(way, person)[0]!;
-    change(person, { verb, typed: 0, through: [], got: null });
-    set({ focus: null, says });
-    await over(700, (typed) => change(person, { typed }));
-    await send(person, to, verb, {
-      ms: 1700,
-      second: isBehind(way, person),
-      focus: `${to} name`,
-    });
-    change(person, { through: [to] });
-  };
-  /** That region sends it on, if the account lives in another one. */
-  const pass = async ({ send }: Tools<Place>, person: Person, says: string) => {
-    const [near, home] = routeOf(now.current.way, person);
-    set({ says });
-    await send(near!, home!, "GET", { ms: 2200, focus: `${home!} name` });
-    change(person, { through: [near!, home!] });
-  };
-  const answer = async (
-    { send }: Tools<Place>,
-    person: Person,
-    says: string,
-    ms = 2000,
-  ) => {
-    const { way, versions } = now.current;
-    const from = routeOf(way, person).at(-1)!;
-    set({ says });
-    await send(from, person, `version ${versions[from]}`, {
-      ms,
-      second: isBehind(way, person),
-      focus: person,
-    });
-    change(person, { got: versions[from] });
-  };
-
-  /** New York changes the account, and Oregon doesn't have the change yet. */
-  const save = async (tools: Tools<Place>) => {
-    const { look, send } = tools;
-    await look("VA name", fresh.says, 2400);
-    await ask(tools, "newYork", "PUT", "New York saves a change.");
-    receive("VA");
-    change("newYork", { got: newest });
-    await look("VA", "Now Virginia has version 19.");
-    set({ says: "The copies follow a little later. Texas gets version 19." });
-    await send("VA", "TX", `version ${newest}`, { ms: 1900 });
-    receive("TX");
-    await look(
-      "OR",
-      "Oregon hasn’t got it yet. It still has version 18.",
-      2000,
-    );
-  };
-  const stories: Record<Way, (tools: Tools<Place>) => Promise<void>> = {
-    near: async (tools) => {
-      await ask(
-        tools,
-        "seattle",
-        "GET",
-        "Seattle asks the nearest region, which is Oregon.",
-      );
-      await tools.look("OR", "New York’s change isn’t there yet.", 1700);
-      await answer(tools, "seattle", "So Oregon answers with version 18.");
-    },
-    home: async (tools) => {
-      await ask(
-        tools,
-        "seattle",
-        "GET",
-        "Seattle’s request arrives in Oregon, the nearest region.",
-      );
-      await pass(
-        tools,
-        "seattle",
-        "Account 42 lives in Virginia, so Oregon sends the request there.",
-      );
-      await answer(tools, "seattle", "Virginia answers with version 19.", 2400);
-    },
-    down: async (tools) => {
-      const { look } = tools;
-      await look(
-        "VA name",
-        "Virginia is down. Another region has to take over.",
-      );
-      await look("OR", "Oregon is running, but it is one version behind.");
-      set({ home: "TX" });
-      await look("TX name", "Texas has version 19, so account 42 moves there.");
-      const first = "New York’s requests go to Texas now.";
-      await ask(tools, "newYork", "GET", first);
-      await answer(tools, "newYork", first, 1700);
-      await ask(
-        tools,
-        "seattle",
-        "GET",
-        "Seattle’s requests still arrive in Oregon.",
-      );
-      await pass(tools, "seattle", "Oregon sends them on to Texas too.");
-      await answer(tools, "seattle", "So both get version 19.");
-    },
-  };
-
   return {
     state,
-    again: () => set(fresh),
-    play: () =>
-      void run(async (tools) => {
-        await save(tools);
-        await stories.home(tools);
-        set({ ...end("home"), busy: true });
-      }),
     stop,
-    choose: (way: Way) =>
-      run(async (tools) => {
-        const down = way === "down";
-        const saved = done("home", "newYork", "PUT");
-        set({
-          ...end(way),
-          home: down ? null : homes[way],
-          asked: {
-            seattle: null,
-            // Nothing leads to a region that is down.
-            newYork: down ? { ...saved, through: [] } : saved,
-          },
-          busy: true,
-        });
-        await stories[way](tools);
-        set({ ...end(way), busy: true });
-      }),
+    again: () => {
+      stop();
+      set(moment("random", example, 0));
+    },
+    play: () => void start("random", example),
+    // Assign the two replicas without replacement so that both replies are visible.
+    choose: (rule: Rule) =>
+      start(
+        rule,
+        rule === "near" || (rule === "random" && Math.random() < 0.5)
+          ? near
+          : example,
+      ),
   };
 }
 
 interface Layout {
   width: number;
   height: number;
-  /** Where the land is, and how wide. */
-  land: { x: number; y: number; w: number };
-  screens: Readonly<Record<Person, Box>>;
-  table: { w: number; h: number };
   small: boolean;
+  land: { x: number; y: number; w: number };
+  screens: Record<Person, Box>;
+  regions: Record<Region, Box>;
+  routes: Record<Person, Record<Region, readonly Point[]>>;
+  copies: Record<Replica, readonly Point[]>;
 }
 const heightOf = (w: number) => ((bottom - top) / (right - left)) * w;
-const wide: Layout = {
-  width: 644,
-  height: 116 + Math.ceil(heightOf(500)),
-  land: { x: 72, y: 116, w: 500 },
-  screens: {
-    seattle: { x: 0, y: 0, w: 190, h: 86 },
-    newYork: { x: 454, y: 0, w: 190, h: 86 },
-  },
-  table: { w: 150, h: 54 },
-  small: false,
-};
-const narrow: Layout = {
-  width: 342,
-  height: 129 + Math.ceil(heightOf(342)),
-  land: { x: 0, y: 129, w: 342 },
-  screens: {
-    seattle: { x: 0, y: 0, w: 165, h: 86 },
-    newYork: { x: 177, y: 0, w: 165, h: 86 },
-  },
-  table: { w: 112, h: 52 },
-  small: true,
-};
+function layout(width: number): Layout {
+  const small = width < 500;
+  const w = small ? 108 : 190;
+  const screen = (x: number) => ({ x, y: 0, w, h: 110 });
+  const screens = {
+    seattle: screen(0),
+    denver: screen((width - w) / 2),
+    newYork: screen(width - w),
+  };
+  const server = (x: number, y: number) => ({
+    x,
+    y,
+    w: small ? 106 : 150,
+    h: 84,
+  });
+  const OR = small ? server(1, 193) : server(26, 196);
+  const TX = small ? server(115, 331) : server(242, 358);
+  const VA = small ? server(235, 244) : server(424, 250);
+  const land = small ? { x: 0, y: 202, w: 342 } : { x: 72, y: 181, w: 500 };
+  const positions = { seattle: -1, denver: 0, newYork: 1 };
+  const route = (p: Person, target: Box): readonly Point[] => {
+    const i = positions[p];
+    const x = middle(screens[p]);
+    const to = middle(target) + i * (small ? 20 : 26);
+    const y = 110;
+    const bottom = target.y - 1;
+    if (Math.abs(to - x) < 50) return fallOf([x, y], [to, bottom]);
+    // When both readers ask Virginia, the longer route goes under the
+    // shorter one. Only the swapped pair of replicas needs a crossing.
+    const lane =
+      target === VA ? (p === "seattle" ? 166 : 134) : target === OR ? 163 : 135;
+    return bendOf(
+      [
+        [x, y],
+        [x, lane],
+        [to, lane],
+        [to, bottom],
+      ],
+      13,
+    );
+  };
+  const paths = (p: Person) => ({
+    OR: route(p, OR),
+    TX: route(p, TX),
+    VA: route(p, VA),
+  });
+  const edge = VA.x + VA.w - 12;
+  return {
+    width,
+    small,
+    height:
+      Math.max(land.y + Math.ceil(heightOf(land.w)), TX.y + TX.h + 30) + 27,
+    land,
+    regions: { OR, TX, VA },
+    screens,
+    routes: {
+      seattle: paths("seattle"),
+      denver: paths("denver"),
+      newYork: paths("newYork"),
+    },
+    copies: {
+      OR: curveOf([VA.x, VA.y + 50], [OR.x + OR.w + 2, OR.y + 52]),
+      TX: bendOf(
+        [
+          [edge, VA.y + VA.h - 3],
+          [edge, TX.y + 52],
+          [TX.x + TX.w + 2, TX.y + 52],
+        ],
+        28,
+      ),
+    },
+  };
+}
+const wide = layout(644),
+  narrow = layout(342);
 const onMap = ({ land }: Layout, [x, y]: Point): Point => {
   const scale = land.w / (right - left);
   return [land.x + (x - left) * scale, land.y + (y - top) * scale];
@@ -339,195 +306,242 @@ const onMap = ({ land }: Layout, [x, y]: Point): Point => {
 const landOf = (l: Layout) =>
   `M${border.map((p) => onMap(l, p).map((n) => n.toFixed(1))).join("L")}Z`;
 const lands = { wide: landOf(wide), narrow: landOf(narrow) };
-/** The table of a region, around the place where it is. */
-const tableOf = (l: Layout, region: Region): Box => {
-  const [x, y] = onMap(l, sites[region]);
-  const { w, h } = l.table;
-  return {
-    x: Math.min(Math.max(x - w / 2, 0), l.width - w),
-    y: y - h / 2,
-    w,
-    h,
-  };
-};
-const textOf = (l: Layout, person: Person): Text => ({
-  x: l.screens[person].x + 16,
-  y: l.screens[person].y + 48,
-  small: l.small,
-});
-const isRegion = (place: string): place is Region =>
-  regions.includes(place as Region);
 
-/** From one place to the next. What passes Oregon goes along its name. */
-function wayOf(l: Layout, from: string, to: string): readonly Point[] {
-  if (!isRegion(from)) {
-    const screen = l.screens[from as Person];
-    const table = tableOf(l, to as Region);
-    const low = screen.y + screen.h;
-    return to === "TX"
-      ? [
-          [screen.x + 24, low],
-          [table.x + table.w * 0.7, table.y],
-        ]
-      : [
-          [middle(table), low],
-          [middle(table), table.y],
-        ];
+/** The dark sheet of a region, and where its only row is. */
+const sheetOf = ({ x, y, w }: Box): Box => ({
+  x: x + 9,
+  y: y + 45,
+  w: w - 18,
+  h: 26,
+});
+const rowIn = ({ y, ...sheet }: Box): Box => ({ ...sheet, y: y - 19 });
+/** The same path carries the answer. Hide the first route once the readers
+ * switch to the owner, but keep its answer above the new one. */
+function trips(l: Layout, state: State): Line[] {
+  const { elapsed: t, rule } = state;
+  const all: Line[] = [];
+  const stopped = rule === "down" && t >= failure;
+  const send = (
+    points: readonly Point[],
+    start: number,
+    finish: number,
+    second = false,
+  ) => {
+    const at = eventAt(t - start, finish - start);
+    all.push({
+      points,
+      bare: true,
+      second,
+      trace: true,
+      lit: t >= finish ? 1 : 0,
+      events: t > start && at < 2 ? [at] : [],
+    });
+  };
+  for (const r of ["OR", "TX"] as const) {
+    if (stopped) all.push({ points: l.copies[r], off: true });
+    else send(l.copies[r], copy[r][0], copy[r][1], true);
   }
-  const start = tableOf(l, from);
-  if (isRegion(to)) {
-    const table = tableOf(l, to);
-    if (from === "VA") return [centerOf(start), centerOf(table)];
-    return [
-      [start.x + start.w, start.y + 13],
-      to === "TX"
-        ? [table.x + table.w * 0.2, table.y]
-        : [table.x, table.y + table.h / 2],
-    ];
+  for (const person of people) {
+    for (const [i, { send: start, to, read, reply, received }] of requests(
+      state,
+      person,
+    ).entries()) {
+      if (t < start) continue;
+      if (i === 0 && t >= failure && (person !== "newYork" || stopped))
+        continue;
+      const points = l.routes[person][to];
+      if (t < reply || t >= received) send(points, start, read);
+      else send(points.toReversed(), reply, received);
+    }
   }
-  // An answer goes back the way that the request came.
-  if (to === "newYork" || from === "OR") return wayOf(l, to, from).toReversed();
-  const oregon = tableOf(l, "OR");
-  return [
-    ...wayOf(l, "OR", from).toReversed(),
-    [middle(oregon), oregon.y + 13],
-    ...wayOf(l, to, "OR").toReversed(),
-  ];
+  return all;
 }
 
-const rowOf = (box: Box): Box => ({ ...box, y: box.y + 5 });
-/** What the red boxes are around. */
-function spotsOf(l: Layout, focus: Place): Box[] {
-  if (focus === "answers" || focus === "versions")
-    return pairs[focus].flatMap((place) => spotsOf(l, place));
-  if (focus === "seattle" || focus === "newYork")
-    return [around(textOf(l, focus), 1, 10)];
-  const { x, y, w, h } = tableOf(l, focus.slice(0, 2) as Region);
-  const inside = { x: x + 6, w: w - 12 };
-  return [
-    isRegion(focus)
-      ? { ...inside, y: y + 32, h: h - 40 }
-      : { ...inside, y: y + 8, h: 12 },
-  ];
+function User({
+  l,
+  state,
+  person,
+}: {
+  l: Layout;
+  state: State;
+  person: Person;
+}) {
+  const box = l.screens[person];
+  const t = state.elapsed;
+  const calls = requests(state, person);
+  const text = { x: box.x + (l.small ? 11 : 16), y: 45, small: l.small };
+  const writeOnly = person === "newYork" && calls.length === 1;
+  const key = person === "newYork" ? "PUT" : "GET";
+  const question = l.small ? `${key} /acct/42` : `${key} /accounts/42`;
+  const answered = calls.filter(({ received }) => t >= received);
+  const lines = answered.map(({ to, read }) => {
+    const v = version(to, read, state.rule);
+    const name = l.small ? to : names[to];
+    return {
+      answer: true,
+      words: [
+        name.padEnd(l.small ? 5 : 11, "\u00a0"),
+        { text: `v${v}`, hot: v === 19, second: v === 18 },
+      ],
+    };
+  });
+  const cursor = answered.length;
+  const readingAgain = !writeOnly && t >= takeover;
+  const focus = state.focus === person;
+  return (
+    <g data-user={person}>
+      <Screen box={box} />
+      <g
+        transform={`translate(${box.x + 12} 9)`}
+        stroke="var(--pieces-page)"
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        fill="none"
+      >
+        <circle cx={7} cy={4.5} r={3.5} />
+        <path d="M1 15a6 5 0 0 1 12 0Z" />
+      </g>
+      <text className="title" x={box.x + 33} y={22}>
+        {names[person]}
+      </text>
+      <Typed
+        {...text}
+        cursor={false}
+        lines={[
+          {
+            words: [
+              readingAgain && person === "newYork"
+                ? question.replace("PUT", "GET")
+                : question,
+            ],
+          },
+          ...lines,
+        ]}
+      />
+      {answered.map(
+        ({ read, to }, i) =>
+          version(to, read, state.rule) === 19 && (
+            <Check
+              key={i}
+              small
+              x={box.x + box.w - 15}
+              y={text.y + 22 * (i + 1) - 4}
+            />
+          ),
+      )}
+      <Spots
+        focus={focus ? "row" : null}
+        boxes={{
+          row: around(
+            text,
+            cursor,
+            cursor === 0 ? question.length : l.small ? 8 : 14,
+          ),
+        }}
+      />
+    </g>
+  );
 }
 
 function Country({ l, state }: { l: Layout; state: State }) {
-  const { way, versions, home, asked, flights, focus } = state;
-  const read = (region: Region) =>
-    people.some(
-      (person) =>
-        asked[person]?.got != null && asked[person].through.at(-1) === region,
-    );
-  const trips = flights.map(({ from, to, ...rest }) => ({
-    ...rest,
-    key: `${from} ${to}`,
-    points: wayOf(l, from, to),
-  }));
+  const { rule, elapsed: t, focus } = state;
+  const down = rule === "down" && t >= failure;
+  const owner = down ? (t >= takeover ? "TX" : null) : "VA";
   return (
     <>
       <path className="board" d={l.small ? lands.narrow : lands.wide} />
-      {people.map((person) =>
-        asked[person]?.through.map((to, i, all) => {
-          const [start, stop] = wayOf(l, all[i - 1] ?? person, to);
-          return (
-            <Arrow
-              key={person + to}
-              points={[start!, stop!]}
-              second={isBehind(way, person)}
-            />
-          );
-        }),
-      )}
-      {trips.map(({ key, points, at, second }) => (
-        <Trail key={key} {...{ points, at, second }} />
+      <Flows lines={trips(l, state)} />
+      {people.map((person) => (
+        <User key={person} l={l} state={state} person={person} />
       ))}
-      {people.map((person) => {
-        const { verb, typed, got } = asked[person] ?? { typed: 0, got: null };
+      {regions.map((r) => {
+        const box = l.regions[r],
+          sheet = sheetOf(box);
+        const off = down && r === "VA";
+        const value = version(r, t, rule);
+        const late = value === 18 && t >= saved;
+        const note = off
+          ? "down"
+          : r === owner
+            ? "owner"
+            : late
+              ? down
+                ? "1 behind"
+                : "copying"
+              : value === 19
+                ? "caught up"
+                : "replica";
+        const since = t - (r === "VA" ? saved : copy[r][1]);
+        const written = value === 19 ? Math.min(1, since / 400) : 1;
         return (
-          <g key={person}>
-            <Screen box={l.screens[person]} title={names[person]} />
-            <Typed
-              {...textOf(l, person)}
-              lines={[
-                { words: [`${verb ?? "GET"}${path}`] },
-                {
-                  answer: true,
-                  words: [
-                    {
-                      text: `version ${got}`,
-                      hot: got === newest,
-                      second: got === old,
-                    },
-                  ],
-                },
-              ]}
-              typed={got ? Infinity : Math.round(typed * letters)}
-              cursor={typed > 0 && typed < 1}
-            />
-          </g>
-        );
-      })}
-      {regions.map((region) => {
-        const box = tableOf(l, region);
-        const down = way === "down" && region === "VA";
-        return (
-          <g key={region} data-down={down || undefined}>
-            <Table
+          <g key={r} data-region={r} data-version={value} data-status={note}>
+            <System
+              kind="database"
+              name={names[r]}
               box={box}
-              name={names[region]}
-              note={
-                down
-                  ? "down"
-                  : region === home
-                    ? "home"
-                    : region === "OR" && versions.OR < versions.TX
-                      ? "1 behind"
-                      : undefined
-              }
-              inset={l.small ? 8 : 12}
+              down={off}
+              lit={1 - written}
             />
+            <Table box={sheet} />
             <Row
-              box={rowOf(box)}
+              box={rowIn(sheet)}
               line={0}
-              text={`version ${versions[region]}`}
-              hot={read(region)}
-              second={versions[region] < newest}
-              small={l.small}
+              text={`version ${value}`}
+              before="version 18"
+              written={written}
+              hot={value === 19 || late}
+              second={late}
+              small
+              roomy
+            />
+            <text
+              className="role"
+              data-leads={r === owner || undefined}
+              x={middle(box) - (r === "VA" ? 7 : 0)}
+              y={box.y + box.h + 19}
+              textAnchor="middle"
+            >
+              {note}
+            </text>
+            <Spots
+              boxes={{ row: close(lineOf(rowIn(sheet), 0)) }}
+              focus={focus === r ? "row" : null}
             />
           </g>
         );
       })}
-      {focus && spotsOf(l, focus).map((box, i) => <Spot key={i} box={box} />)}
-      {trips.map(({ key, points, at, second, text }) => (
-        <Packet
-          key={key}
-          {...{ points, at, second, text }}
-          w={text.length * 8 + 16}
-        />
-      ))}
+      <g transform={`translate(3 ${l.height - 10})`}>
+        <path className="wire" data-lit="" d="M0 0h18" />
+        <text className="role" x={25} y={4}>
+          Requests and replies
+        </text>
+        <path className="wire" data-lit="" data-second="" d="M173 0h18" />
+        <text className="role" x={198} y={4}>
+          Async replication
+        </text>
+      </g>
     </>
   );
 }
 
-/** Three regions, and two people who work on the same account. */
 export function Regions() {
   const { choose, ...live } = useRequests();
   return (
     <Stage<Place, State, Layout>
-      label="A map of the United States with a copy of account 42 in Oregon, Texas and Virginia. Someone in Seattle and someone in New York work on it."
+      label="Three people share account 42. New York writes to the owner in Virginia. Seattle and Denver each ask a replica, then the owner. Changes reach Texas before Oregon."
       live={live}
       layouts={{ wide, narrow }}
       draw={(l) => <Country l={l} state={live.state} />}
     >
-      <Choice<Way>
-        label="How a request is sent"
+      <Choice<Rule>
+        label="How to route reads"
         options={[
-          { value: "near", label: "Nearest region" },
-          { value: "home", label: "Home region" },
+          { value: "random", label: "Random first" },
+          { value: "near", label: "Nearest first" },
           { value: "down", label: "Virginia is down" },
         ]}
-        value={live.state.way}
-        onChange={(way) => void choose(way)}
+        value={live.state.rule}
+        onChange={(rule) => void choose(rule)}
       />
     </Stage>
   );

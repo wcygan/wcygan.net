@@ -1,18 +1,27 @@
 import { Choice } from "~/pieces";
+import { Check } from "~/pieces/screen";
 import {
-  Ground,
-  Packet,
-  pathOf,
-  rect,
-  Spot,
+  bendOf,
+  close,
+  middle,
+  lineOf,
+  Row,
+  Spots,
   Stage,
   Table,
-  Trail,
   useServer,
   type Box,
   type Live,
   type Point,
 } from "~/pieces/server";
+import {
+  Connector,
+  effectsOf,
+  Flows,
+  mover,
+  System,
+  type Going,
+} from "~/pieces/systems";
 
 /**
  * An order in Temporal, whose worker crashes. The numbers of the events, and
@@ -20,155 +29,276 @@ import {
  * was killed at each of the two moments.
  */
 const steps = [
-  { name: "chargeCard", result: "paid", events: [5, 6, 7] },
-  { name: "startPlan", result: "active", events: [11, 12, 13] },
-  { name: "sendReceipt", result: "sent", events: [20, 21, 22] },
+  { name: "chargeCard", result: "paid", events: [5, 7] },
+  { name: "startPlan", result: "active", events: [11, 13] },
+  { name: "sendReceipt", result: "sent", events: [20, 22] },
 ] as const;
 type Step = 0 | 1 | 2;
 type Worker = "one" | "two";
-type Place = `${Worker | "event"}${Step}` | "one" | "known" | "charges";
-
+type Place =
+  | `${Worker | "event"}${Step}`
+  | Worker
+  | "known"
+  | "charges"
+  | "queue"
+  | "app"
+  | "history";
+type Way =
+  | `${Worker} pays`
+  | `${Worker} reports`
+  | `${Worker} gets`
+  | "start"
+  | "write"
+  | "read";
+type Task = "placeOrder" | "Replay" | (typeof steps)[number]["name"];
 /** When Worker 1 crashes, and whether the payment has a key by then. */
 type Crash = "late" | "early" | "keyed";
-/** A line that `reads` its result from the history doesn't run again. */
+/** A line that `reads` its result from the history doesn’t run again. */
 type Line = "waits" | "ran" | "reads" | "read";
 interface State extends Live<Place>, Record<Worker, readonly Line[]> {
   crash: Crash;
+  started: boolean;
+  task: Task | null;
   crashed: boolean;
   /** The step that someone really does, or did last. */
   hot: Step | null;
-  /** What the history has of each step: nothing, its first event, or all. */
-  events: readonly (0 | 1 | 3)[];
-  charges: number;
-  /** Whether a request for money has just arrived. */
-  asked: boolean;
+  /** What the history has of each step: nothing, its first event, or its result too. */
+  history: readonly (0 | 1 | 2)[];
+  /** Whose request for money has come to the payment service. */
+  paid: readonly Worker[];
+  events: readonly Going<Way>[];
 }
 
 const waiting: readonly Line[] = ["waits", "waits", "waits"];
 const fresh = (crash: Crash): State => ({
   crash,
+  started: false,
+  task: null,
   one: waiting,
   two: waiting,
   crashed: false,
   hot: null,
-  events: [0, 0, 0],
-  charges: 0,
-  asked: false,
+  history: [0, 0, 0],
+  paid: [],
+  events: [],
   lines: [],
   flights: [],
   busy: false,
   focus: null,
-  says: "An order comes in. Worker 1 will run these three lines.",
+  says: "The app starts an order. Both workers have the same code.",
 });
 /** What there is to see before anything moves. */
 const done: State = {
   ...fresh("late"),
+  started: true,
   one: ["ran", "ran", "waits"],
   two: ["read", "read", "ran"],
   crashed: true,
   hot: 2,
-  events: [3, 3, 3],
-  charges: 1,
+  history: [2, 2, 2],
+  paid: ["one"],
   focus: "known",
   says: "Worker 2 read these two results, so it only had to send the receipt.",
 };
 
+/** A worker contacts the server for tasks. Only the server touches MySQL. */
+const along: Record<Way, number> = {
+  start: 810,
+  write: 470,
+  read: 510,
+  "one reports": 720,
+  "one gets": 720,
+  "two reports": 560,
+  "two gets": 560,
+  "one pays": 690,
+  "two pays": 690,
+};
+
 function useOrder() {
   const { state, now, set, run, stop } = useServer<Place, State>(done);
+  const move = mover<Place, Way, State>(set, along);
   const change = <T,>(all: readonly T[], i: Step, to: T) =>
     all.map((one, j) => (i === j ? to : one));
-  const line = (worker: Worker, i: Step, to: Line) =>
-    set({ [worker]: change(now.current[worker], i, to) });
-  const event = (i: Step, to: 1 | 3) =>
-    set({ events: change(now.current.events, i, to) });
-  /** Temporal writes that a step is asked for before anyone does it. */
-  const begin = (i: Step) => {
-    set({ hot: i, asked: false });
-    if (!now.current.events[i]) event(i, 1);
-  };
+  const line = (worker: Worker, i: Step, to: Line) => ({
+    [worker]: change(now.current[worker], i, to),
+  });
 
   const order = (crash: Crash) =>
-    run(async ({ look, send, pause }) => {
-      const money = crash === "keyed" ? "$50 key 42" : "$50";
-      /** A worker does what a line says, and Temporal writes down the result. */
-      const report = async (worker: Worker, i: Step, ms: number) => {
-        await send(`${worker}${i}`, `event${i}`, steps[i].result, { ms });
-        event(i, 3);
-        line(worker, i, "ran");
+    run(async (tools) => {
+      const { look, pause } = tools;
+      const send = (
+        to: Way,
+        there: Partial<State> = {},
+        focus: Place | null = null,
+      ) => move(tools, null, ["queue", focus], { to, there });
+      const receive = async (
+        worker: Worker,
+        task: Task,
+        hot: Step | null,
+        says: string,
+      ) => {
+        set({ task, says });
+        // Keep the name visible while the server hands the task to the worker.
+        await look("queue", says, 840);
+        await send(
+          `${worker} gets`,
+          { hot, task: null },
+          hot === null ? worker : `${worker}${hot}`,
+        );
       };
-      set(fresh(crash));
-      await pause(900);
-      begin(0);
-      await look("one0", "The first line charges the card.");
-      await send("one0", "charges", money);
-      set({ charges: 1, asked: true });
-      await pause(700);
+      const schedule = async (worker: Worker, i: Step, says: string) => {
+        const { name } = steps[i];
+        set({ says, hot: null });
+        await send(`${worker} reports`);
+        await send(
+          "write",
+          { history: change(now.current.history, i, 1) },
+          `event${i}`,
+        );
+        await receive(worker, name, i, says);
+      };
+      const report = async (worker: Worker, i: Step, says: string) => {
+        set({ says, ...line(worker, i, "ran") });
+        await send(`${worker} reports`);
+        await send(
+          "write",
+          { history: change(now.current.history, i, 2) },
+          `event${i}`,
+        );
+      };
+      const charge = async (worker: Worker, says: string) => {
+        await look(`${worker}0`, says, 800);
+        await send(
+          `${worker} pays`,
+          { paid: [...now.current.paid, worker] },
+          "charges",
+        );
+        await pause(450);
+      };
+      set({ ...fresh(crash), busy: true });
+      await look("app", "The app asks Temporal Server to start order 42.", 850);
+      await send("start");
+      set({ says: "Temporal stores the workflow’s history in MySQL." });
+      await send("write", { started: true }, "history");
+      set({
+        task: "placeOrder",
+        says: "Worker 1 polls for work on the orders task queue.",
+      });
+      await send("one reports");
+      await receive(
+        "one",
+        "placeOrder",
+        null,
+        "Worker 1 receives a workflow task and runs the order code.",
+      );
+      await schedule(
+        "one",
+        0,
+        "The workflow schedules chargeCard. Event 5 records that request.",
+      );
+      await charge(
+        "one",
+        "Worker 1 runs the activity. The payment service charges $50.",
+      );
 
       if (crash !== "late") {
-        set({ crashed: true, hot: null, asked: false });
-        await look("one", "Worker 1 crashes before it can report that.", 2200);
+        set({ crashed: true, hot: null });
+        await look(
+          "one",
+          "Worker 1 crashes before it can report the payment.",
+          1550,
+        );
         await look(
           "event0",
-          "The history only has event 5, which asks for the charge.",
-          2400,
+          "Event 5 is there. Event 7, the result, is missing.",
+          1570,
         );
-        set({ says: "After a timeout, Temporal gives the step to Worker 2." });
-        await send("event0", "two0", steps[0].name, { ms: 2200 });
-        begin(0);
-        await look("two0", "No event has a result, so it asks for the $50.");
-        await send("two0", "charges", money);
-        set({ charges: crash === "early" ? 2 : 1, asked: true });
-        if (crash === "early")
-          await look("charges", "That is the second time.");
-        else
-          await look(
-            "charges",
-            "The payment service knows key 42, so it doesn’t charge again.",
-            2600,
-          );
-        await report("two", 0, 1900);
+        set({
+          task: "chargeCard",
+          says: "The activity times out. Worker 2 polls for the retry.",
+        });
+        await send("two reports");
+        await receive(
+          "two",
+          "chargeCard",
+          0,
+          "Temporal sends the same activity to Worker 2.",
+        );
+        await charge("two", "Worker 2 asks for the same $50.");
         await look(
           "charges",
           crash === "early"
-            ? "The card is charged twice, because event 7 came too late."
+            ? "The payment service charges the card again."
+            : "The payment service recognizes key 42 and returns the first result.",
+          1700,
+        );
+        await report(
+          "two",
+          0,
+          "Worker 2 reports the payment. Temporal records event 7.",
+        );
+        await look(
+          "charges",
+          crash === "early"
+            ? "The card is charged twice. Only the second result reached Temporal."
             : "Both requests had the same key, so the card is charged once.",
           0,
         );
         return;
       }
-
-      await report("one", 0, 2000);
-      await look("event0", "Temporal writes down the result, as event 7.");
-      begin(1);
-      await look("one1", "The second line starts the plan.", 1300);
-      await report("one", 1, 1700);
-      await look("event1", "That result is event 13.", 1300);
-      set({ crashed: true, hot: null, asked: false });
-      await look("one", "Then Worker 1 crashes.", 2200);
-      await look("two0", "Worker 2 runs the same code, from the first line.");
-      line("two", 0, "reads");
-      await look(
-        "event0",
-        "It doesn’t charge the card again. Event 7 has the result.",
-        2000,
+      await report(
+        "one",
+        0,
+        "Worker 1 reports the payment. Temporal records event 7.",
       );
-      const again = { ms: 1900, second: true };
-      await send("event0", "two0", steps[0].result, again);
-      line("two", 0, "read");
-      line("two", 1, "reads");
-      await look("event1", "Event 13 has the next one.", 1200);
-      await send("event1", "two1", steps[1].result, again);
-      line("two", 1, "read");
-      await look(
-        "event2",
-        "Nothing is there for the last line, so Worker 2 runs it.",
-        2200,
+      await receive(
+        "one",
+        "placeOrder",
+        null,
+        "Temporal sends the payment result back to the workflow.",
       );
-      begin(2);
-      await report("two", 2, 1900);
+      await schedule(
+        "one",
+        1,
+        "The workflow schedules startPlan. Worker 1 activates the plan.",
+      );
+      await report("one", 1, "Temporal records the second result as event 13.");
+      set({ crashed: true, hot: null });
+      await look(
+        "one",
+        "Worker 1 crashes. Both results are safe in MySQL.",
+        1600,
+      );
+      set({
+        task: "Replay",
+        says: "Worker 2 polls for a workflow task. Temporal loads the history.",
+      });
+      await send("two reports");
+      await send("read");
+      await receive(
+        "two",
+        "Replay",
+        null,
+        "Worker 2 receives the history and replays the workflow code.",
+      );
+      for (const i of [0, 1] as const) {
+        set(line("two", i, "reads"));
+        const says =
+          i === 0
+            ? "Event 7 supplies the payment result. The card stays charged just once."
+            : "Event 13 supplies the plan result.";
+        await look(`event${i}`, says, 880);
+        set(line("two", i, "read"));
+        await look(`two${i}`, says, 710);
+      }
+      await schedule("two", 2, "Only sendReceipt still needs to run.");
+      await report(
+        "two",
+        2,
+        "Worker 2 sends the receipt and reports the result.",
+      );
       await look("known", done.says, 0);
     });
-
   const again = () => {
     stop();
     set(fresh("late"));
@@ -176,358 +306,330 @@ function useOrder() {
   return { state, order, again, play: () => void order("late"), stop };
 }
 
-/** A service, with what it has to show: code, a history, or a list. */
-interface Card {
-  ground: Box;
-  table: Box;
-}
 interface Layout {
   width: number;
   height: number;
-  /** Where messages go up and down, beside the cards. */
-  lane: number;
-  workers: Record<Worker, Card>;
-  temporal: Card;
-  payments: Card;
-  /** On a phone, the text is smaller, and the cards name what is in them. */
-  small: boolean;
-}
-const step = 21;
-const wide: Layout = {
-  width: 644,
-  height: 276,
-  lane: 316,
-  workers: {
-    one: {
-      ground: { x: 0, y: 0, w: 256, h: 132 },
-      table: { x: 10, y: 30, w: 236, h: 92 },
-    },
-    two: {
-      ground: { x: 0, y: 144, w: 256, h: 132 },
-      table: { x: 10, y: 174, w: 236, h: 92 },
-    },
-  },
-  temporal: {
-    ground: { x: 376, y: 0, w: 268, h: 153 },
-    table: { x: 386, y: 30, w: 248, h: 113 },
-  },
-  payments: {
-    ground: { x: 376, y: 165, w: 268, h: 111 },
-    table: { x: 386, y: 195, w: 248, h: 71 },
-  },
-  small: false,
-};
-const narrow: Layout = {
-  width: 342,
-  height: 468,
-  lane: 327,
-  workers: {
-    one: {
-      ground: { x: 0, y: 0, w: 312, h: 111 },
-      table: { x: 8, y: 30, w: 296, h: 73 },
-    },
-    two: {
-      ground: { x: 0, y: 119, w: 312, h: 111 },
-      table: { x: 8, y: 149, w: 296, h: 73 },
-    },
-  },
-  temporal: {
-    ground: { x: 0, y: 238, w: 312, h: 132 },
-    table: { x: 8, y: 268, w: 296, h: 94 },
-  },
-  payments: {
-    ground: { x: 0, y: 378, w: 312, h: 90 },
-    table: { x: 8, y: 408, w: 296, h: 52 },
-  },
-  small: true,
-};
-
-/** A row of a table. Its name is above the rows, if it has one. */
-const rowOf = (l: Layout, { x, y, w }: Box, i: number): Box => ({
-  x: x + 4,
-  y: y + (l.small ? 5 : 24) + i * step,
-  w: w - 8,
-  h: step - 2,
-});
-/** The history has the names of its columns in its first row. */
-const eventOf = (l: Layout, i: number) => rowOf(l, l.temporal.table, i + 1);
-const chargeOf = (l: Layout, i: number) => rowOf(l, l.payments.table, i);
-const lineOf = (l: Layout, worker: Worker, i: number) =>
-  rowOf(l, l.workers[worker].table, i);
-
-/** What the red box is around. It runs between the lines, never through them. */
-function spotOf(l: Layout, place: Place): Box {
-  const around = ({ x, y, w }: Box, rows: number): Box => ({
-    x: x + 2,
-    y: y + 4.5,
-    w: w - 4,
-    h: rows * step - 10,
-  });
-  if (place === "one") {
-    const { x, y, w, h } = l.workers.one.ground;
-    return { x: x + 5, y: y + 5, w: w - 10, h: h - 10 };
-  }
-  if (place === "charges") {
-    const { x, y, w, h } = l.payments.table;
-    return { x: x + 3, y: y + 4, w: w - 6, h: h - 7 };
-  }
-  if (place === "known") return around(eventOf(l, 0), 2);
-  const i = Number(place.at(-1));
-  return around(
-    place.startsWith("event")
-      ? eventOf(l, i)
-      : lineOf(l, place.slice(0, -1) as Worker, i),
-    1,
-  );
-}
-/** The cell that a message leaves, or that it fills. */
-function cellOf(l: Layout, place: Place, charge: number): Point {
-  if (place === "charges") {
-    const { x, y, h } = chargeOf(l, charge);
-    return [x + 24, y + h / 2];
-  }
-  const { x, y, w, h } = spotOf(l, place);
-  return [x + w - 28, y + h / 2];
+  short: boolean;
+  boxes: Readonly<
+    Record<Worker | "temporal" | "payments" | "app" | "mysql" | "queue", Box>
+  >;
+  sheets: Readonly<Record<Worker | "mysql" | "payments", Box>>;
+  ways: Readonly<Record<Way, readonly Point[]>>;
 }
 
-/** A row of text, with its last cell at the end. */
-function Written({
-  l,
-  box,
-  cells,
-  end,
-  hot,
-  second,
-}: {
-  l: Layout;
-  box: Box;
-  cells: readonly (readonly [column: number, text: string])[];
-  end?: string;
-  hot?: boolean;
-  second?: boolean;
-}) {
-  const y = box.y + 14;
-  const size = l.small ? 7.2 : 7.8;
-  return (
-    <g
-      className="row"
-      data-small={l.small || undefined}
-      data-hot={hot || second || undefined}
-      data-second={second || undefined}
-    >
-      <rect {...rect(box)} rx={2} />
-      {cells.map(([column, text]) => (
-        <text key={column} x={box.x + 6 + column * size} y={y}>
-          {text}
-        </text>
-      ))}
-      {end && (
-        <text x={box.x + box.w - 6} y={y} textAnchor="end">
-          {end}
-        </text>
-      )}
-    </g>
+/** Keep the server between every worker and the database. Both workers
+ * have the same application code. They can run workflow and activity tasks. */
+function layout(width: number): Layout {
+  const short = width < 500;
+  const app = { x: short ? 6 : 62, y: 6, w: 50, h: 30 };
+  const mysql = { x: short ? 1 : 26, y: 60, w: short ? 198 : 266, h: 151 };
+  const temporal = { x: short ? 221 : 379, y: 1, w: short ? 120 : 239, h: 210 };
+  const queue = { x: temporal.x + 8, y: 119, w: temporal.w - 16, h: 80 };
+  const one = { x: short ? 1 : 26, y: 269, w: short ? 165 : 251, h: 114 };
+  const two = { ...one, x: width - one.x - one.w };
+  const payments = {
+    x: short ? 20 : 65,
+    y: 423,
+    w: width - (short ? 40 : 130),
+    h: 66,
+  };
+  const sheet = (b: Box) => ({ x: b.x + 6, y: b.y + 33, w: b.w - 12, h: 73 });
+  const payWidth = short ? 170 : 288;
+  const left = middle(one),
+    right = middle(two);
+  const edge = temporal.x + 20;
+  const x2 = short ? 298 : right;
+  return {
+    width,
+    height: 490,
+    short,
+    boxes: { app, mysql, temporal, queue, one, two, payments },
+    sheets: {
+      one: sheet(one),
+      two: sheet(two),
+      mysql: { x: mysql.x + 6, y: mysql.y + 44, w: mysql.w - 12, h: 95 },
+      payments: {
+        x: payments.x + payments.w - payWidth - 9,
+        y: 430,
+        w: payWidth,
+        h: 52,
+      },
+    },
+    ways: {
+      start: [
+        [app.x + app.w, 21],
+        [temporal.x - 2, 21],
+      ],
+      write: [
+        [temporal.x, 97],
+        [mysql.x + mysql.w + 2, 97],
+      ],
+      read: [
+        [mysql.x + mysql.w, 139],
+        [temporal.x - 2, 139],
+      ],
+      "one reports": bendOf(
+        [
+          [left - 12, 269],
+          [left - 12, 230],
+          [edge, 230],
+          [edge, 213],
+        ],
+        9,
+      ),
+      "one gets": bendOf(
+        [
+          [edge + 20, 211],
+          [edge + 20, 250],
+          [left + 12, 250],
+          [left + 12, 267],
+        ],
+        9,
+      ),
+      "two reports": [
+        [x2 - 11, 269],
+        [x2 - 11, 213],
+      ],
+      "two gets": [
+        [x2 + 11, 211],
+        [x2 + 11, 267],
+      ],
+      "one pays": [
+        [left, 383],
+        [left, 421],
+      ],
+      "two pays": [
+        [right, 383],
+        [right, 421],
+      ],
+    },
+  };
+}
+const wide = layout(644),
+  narrow = layout(342);
+
+/** Where the rows of a sheet without a name are. They begin at its top. */
+const rowsIn = ({ y, ...sheet }: Box): Box => ({ ...sheet, y: y - 18 });
+/** The history has a name, and room for a red box below it. */
+const eventsIn = ({ y, ...sheet }: Box): Box => ({ ...sheet, y: y + 4 });
+const row = { small: true, roomy: true } as const;
+/** Spaces that stay as wide as they are. */
+const spaced = (text: string) => text.replaceAll(" ", "\u00a0");
+/** A row of the history: its events so far, the step, and its result. */
+function eventOf(i: Step, known: number) {
+  const { name, result, events } = steps[i];
+  const numbers = events.slice(0, known).join("–");
+  return spaced(
+    `${numbers.padEnd(5)} ${name.padEnd(11)} ${known > 1 ? result : ""}`,
   );
 }
 
-/** What the last sentence speaks about: who got something, and from where. */
-function Way({
-  l,
-  from,
-  to,
-  second,
-}: {
-  l: Layout;
-  from: { card: Card; y: number };
-  to: { card: Card; y: number };
-  second?: boolean;
-}) {
-  /** The edge of a table that messages come to, outside a red box. */
-  const edge = ({ ground, table }: Card) =>
-    ground.x > l.lane ? table.x - 9 : table.x + table.w + 9;
-  const tip = edge(to.card);
-  const back = Math.sign(l.lane - tip) * 6;
-  return (
-    <path
-      className="lit"
-      data-second={second || undefined}
-      d={`${pathOf([
-        [edge(from.card), from.y],
-        [l.lane, from.y],
-        [l.lane, to.y],
-        [tip, to.y],
-      ])}M${tip + back} ${to.y - 5}L${tip} ${to.y}l${back} 5`}
-    />
-  );
+/** What the red box goes around. */
+function boxesOf({ boxes, sheets }: Layout, charges: number) {
+  const rows = (sheet: Box, name: string) =>
+    steps.map((_, i) => [`${name}${i}`, close(lineOf(sheet, i))] as const);
+  /** The first rows of a sheet. */
+  const top = (sheet: Box, n: number) => {
+    const first = lineOf(sheet, 0);
+    return close({ ...first, h: first.h + (n - 1) * 22 });
+  };
+  return Object.fromEntries([
+    ...rows(rowsIn(sheets.one), "one"),
+    ...rows(rowsIn(sheets.two), "two"),
+    ...rows(eventsIn(sheets.mysql), "event"),
+    ["one", boxes.one],
+    ["two", boxes.two],
+    ["app", close(boxes.app)],
+    ["history", close(sheets.mysql)],
+    ["queue", close(boxes.queue)],
+    ["known", top(eventsIn(sheets.mysql), 2)],
+    ["charges", top(rowsIn(sheets.payments), Math.max(charges, 1))],
+  ]) as Readonly<Record<Place, Box>>;
 }
 
 function Pictured({ l, state }: { l: Layout; state: State }) {
-  const { flights, focus, crashed, hot, events, charges, asked, crash } = state;
-  const { workers, temporal, payments, small } = l;
-  const middleOf = ({ y, h }: Box) => y + h / 2;
-  const keyed = crash === "keyed";
-  /** The row that the next request fills. The same key leads to the same row. */
-  const next = keyed ? 0 : charges;
-  const trips = flights.map(({ from, to, text, at, second }) => {
-    const [start, end] = [cellOf(l, from, next), cellOf(l, to, next)];
-    const points: Point[] = [start, [l.lane, start[1]], [l.lane, end[1]], end];
-    return { key: `${from} ${to}`, points, text, at, second };
+  const { crash, crashed, hot, history, paid, events, focus } = state;
+  const { boxes, sheets, ways } = l;
+  const { on, written, entering } = effectsOf(events);
+  /** The key shows that the second request is the same as the first. */
+  const charges = crash === "keyed" ? Math.min(paid.length, 1) : paid.length;
+  const used: readonly Way[] =
+    focus === "known"
+      ? ["start", "write", "read", "two gets", "two reports", "one pays"]
+      : paid.length > 1
+        ? ["one pays", "two pays"]
+        : [];
+  const lineTo = (way: Way) => ({
+    points: ways[way],
+    events: on(way),
+    bare: true,
+    trace: true,
+    lit: used.includes(way) ? 1 : 0,
+    second: way === "read" || way.endsWith("gets"),
+    off: crashed && way.startsWith("one") && !used.includes(way),
   });
-  const total =
-    charges === 0
-      ? "No charges yet"
-      : charges === 1
-        ? "1 charge"
-        : `${charges} charges`;
-  const header = rowOf(l, temporal.table, 0);
-  const size = small ? 7.2 : 7.8;
+  const charge = `$50${crash === "keyed" ? " key 42" : ""}${l.short ? "" : " succeeded"}`;
+  const { temporal, app, queue } = boxes;
+  const center = middle(temporal);
+  const task = state.task;
+  const taskKind =
+    task === "placeOrder" || task === "Replay" ? "Workflow" : "Activity";
+  const last = history.findLastIndex((n) => n > 0);
+  const event =
+    last < 0
+      ? state.started
+        ? 1
+        : null
+      : steps[last]!.events[history[last]! - 1];
   return (
     <>
-      <Ground
-        box={temporal.ground}
-        name="Temporal"
-        note={small ? "Event History" : undefined}
+      <Flows lines={(Object.keys(ways) as Way[]).map(lineTo)} />
+      <Connector box={app} name="App" label="below" work="app" />
+      <text className="etched" x={(app.x + app.w + temporal.x) / 2} y={40}>
+        placeOrder(42)
+      </text>
+      <System
+        kind="service"
+        name="Temporal Server"
+        small={l.short}
+        box={temporal}
       />
-      <Ground
-        box={payments.ground}
-        name="Payments"
-        note={small ? total : undefined}
+      <text className="etched" x={center} y={44}>
+        order-42
+      </text>
+      <path className="trace" d={`M${temporal.x + 10} 56h${temporal.w - 20}`} />
+      <text className="role" x={center} y={78} textAnchor="middle">
+        History
+      </text>
+      <text className="etched" data-last-event="" x={center} y={99}>
+        {event ? `Event ${event}` : "Not started"}
+      </text>
+      <g data-task={task ?? "empty"}>
+        <System kind="queue" name="Task Queue" box={queue} small={l.short} />
+        <text className="role" x={center} y={queue.y + 44} textAnchor="middle">
+          {task ? taskKind : "orders"}
+        </text>
+        <text className="etched" x={center} y={queue.y + 64}>
+          {task ?? "Empty"}
+        </text>
+      </g>
+      <System
+        kind="database"
+        name="MySQL"
+        box={boxes.mysql}
+        lit={entering("write")}
       />
-      {(["one", "two"] as const).map((worker, n) => {
-        const active = (worker === "two") === crashed;
-        return (
-          <Ground
-            key={worker}
-            box={workers[worker].ground}
-            name={`Worker ${n + 1}`}
-            note={
-              active
-                ? state[worker][2] === "ran"
-                  ? "done"
-                  : "runs"
-                : worker === "one"
-                  ? "crashed"
-                  : "waits"
-            }
-          />
-        );
-      })}
-      {/* The tables lie on top of this, so it is seen only between them. */}
-      {trips.map(({ key, points, at, second }) => (
-        <Trail key={key} {...{ points, at, second }} />
-      ))}
-      {focus === "known" && (
-        <Way
-          l={l}
-          from={{ card: temporal, y: middleOf(spotOf(l, "known")) }}
-          to={{ card: workers.two, y: lineOf(l, "two", 1).y - 1 }}
-          second
+      <Table box={sheets.mysql} name="Event History" />
+      {state.started && last < 0 && (
+        <Row
+          {...row}
+          box={eventsIn(sheets.mysql)}
+          line={0}
+          text="1 Workflow started"
+          hot
         />
       )}
-      {focus === "charges" && crashed && asked && (
-        <Way
-          l={l}
-          from={{ card: workers.two, y: middleOf(lineOf(l, "two", 0)) }}
-          to={{ card: payments, y: middleOf(chargeOf(l, charges - 1)) }}
+      {steps.map((_, n) => {
+        const i = n as Step;
+        const known = history[i]!;
+        const second = state.two[i] === "reads" || state.two[i] === "read";
+        return (
+          known > 0 && (
+            <Row
+              key={i}
+              {...row}
+              box={eventsIn(sheets.mysql)}
+              line={i}
+              text={eventOf(i, known)}
+              before={eventOf(i, 1)}
+              written={hot === i ? written("write") : 1}
+              hot={hot === i || second}
+              second={second}
+            />
+          )
+        );
+      })}
+
+      <System kind="service" name="Payments" box={boxes.payments} />
+      <Table box={sheets.payments} />
+      {charges ? (
+        Array.from({ length: charges }, (_, i) => (
+          <Row
+            key={i}
+            {...row}
+            box={rowsIn(sheets.payments)}
+            line={i}
+            text={charge}
+            before=""
+            written={
+              i === charges - 1
+                ? Math.min(written("one pays"), written("two pays"))
+                : 1
+            }
+            hot={hot === 0 || focus === "charges"}
+          />
+        ))
+      ) : (
+        <Row
+          {...row}
+          box={rowsIn(sheets.payments)}
+          line={0}
+          text="none yet"
+          dim
         />
       )}
 
-      {(["one", "two"] as const).map((worker) => {
-        const mine = state[worker];
+      {(["one", "two"] as const).map((worker, n) => {
+        const down = crashed && worker === "one";
         const active = (worker === "two") === crashed;
+        const sheet = rowsIn(sheets[worker]);
+        const note = down
+          ? "crashed"
+          : !active
+            ? "polls"
+            : state.two.includes("reads")
+              ? "replays"
+              : on(`${worker} reports`).length
+                ? task
+                  ? "polls"
+                  : "reports"
+                : on(`${worker} gets`).length
+                  ? "gets task"
+                  : undefined;
         return (
-          <g
-            key={worker}
-            data-down={(worker === "one" && crashed) || undefined}
-          >
-            <Table
-              box={workers[worker].table}
-              name={small ? undefined : "workflows.ts"}
-              inset={10}
+          <g key={worker} data-down={down || undefined}>
+            <System
+              kind="service"
+              name={`Worker ${n + 1}`}
+              note={note}
+              lit={entering(`${worker} gets`)}
+              box={boxes[worker]}
+              down={down}
             />
-            {steps.map(({ name, result }, i) => (
-              <Written
-                key={name}
-                l={l}
-                box={lineOf(l, worker, i)}
-                cells={[[0, `await ${name}()`]]}
-                end={
-                  mine[i] === "ran" || mine[i] === "read" ? result : undefined
-                }
-                hot={active && hot === i}
-                second={mine[i] === "read"}
-              />
-            ))}
+            <Table box={sheets[worker]} />
+            {steps.map(({ name }, i) => {
+              const mine = state[worker][i]!;
+              const { x, y, w, h } = lineOf(sheet, i);
+              return (
+                <g key={name}>
+                  <Row
+                    {...row}
+                    box={sheet}
+                    line={i}
+                    text={`${l.short ? "" : "await "}${name}()`}
+                    hot={(active && hot === i) || mine === "read"}
+                    second={mine === "read"}
+                  />
+                  {(mine === "ran" || mine === "read") && (
+                    <Check small x={x + w - 10} y={y + h / 2} />
+                  )}
+                </g>
+              );
+            })}
           </g>
         );
       })}
-
-      <Table
-        box={temporal.table}
-        name={small ? undefined : "Event History"}
-        inset={10}
-      />
-      <text className="name" x={header.x + 6} y={header.y + 14}>
-        Events
-      </text>
-      <text className="name" x={header.x + 6 + 10 * size} y={header.y + 14}>
-        Step
-      </text>
-      <text
-        className="name"
-        x={header.x + header.w - 6}
-        y={header.y + 14}
-        textAnchor="end"
-      >
-        Result
-      </text>
-      {steps.map(({ name, result, events: numbers }, i) =>
-        events[i] ? (
-          <Written
-            key={name}
-            l={l}
-            box={eventOf(l, i)}
-            cells={[
-              [0, numbers.slice(0, events[i]).join(" ")],
-              [10, name],
-            ]}
-            end={events[i] === 3 ? result : undefined}
-            hot={hot === i}
-            second={state.two[i] === "reads" || state.two[i] === "read"}
-          />
-        ) : null,
-      )}
-
-      <Table box={payments.table} name={small ? undefined : total} inset={10} />
-      {Array.from({ length: charges }, (_, i) => (
-        <Written
-          key={i}
-          l={l}
-          box={chargeOf(l, i)}
-          cells={
-            keyed
-              ? [
-                  [0, "$50"],
-                  [10, "key 42"],
-                ]
-              : [[0, "$50"]]
-          }
-          end="succeeded"
-          hot={asked && i === charges - 1}
-        />
-      ))}
-
-      <Spot box={focus && spotOf(l, focus)} />
-      {trips.map(({ key, points, at, text, second }) => {
-        const w = text.length * 7.8 + 20;
-        // On a phone the lane is at the edge, and what is in it stays inside.
-        const inside = points.map(
-          ([x, y]): Point => [Math.min(x, l.width - w / 2 - 1), y],
-        );
-        return (
-          <Packet key={key} points={inside} {...{ at, text, second, w }} />
-        );
-      })}
+      <Spots focus={focus} boxes={boxesOf(l, charges)} />
     </>
   );
 }
@@ -537,7 +639,7 @@ export function Resume() {
   const { order, ...live } = useOrder();
   return (
     <Stage<Place, State, Layout>
-      label="Two workers with the same three lines of code, the Event History that Temporal keeps, and the payment service. Worker 1 crashed, and Worker 2 ran the code again with the results from the history."
+      label="The app starts order 42 on Temporal Server. Two workers poll its task queue and run the application code. The server stores Event History in MySQL. Worker 2 replays recorded results if Worker 1 crashes. The payment service records each charge."
       live={live}
       layouts={{ wide, narrow }}
       draw={(l) => <Pictured l={l} state={live.state} />}

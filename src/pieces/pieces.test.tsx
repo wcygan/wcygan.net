@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { readFileSync } from "node:fs";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -31,10 +32,12 @@ import {
 import * as code from "./code";
 import { draw, fit } from "./draw";
 import { between, lasts } from "./motion";
-import * as rack from "./rack";
+import * as nodes from "./nodes";
 import { on } from "./scene";
 import * as screen from "./screen";
+import * as sequence from "./sequence";
 import * as server from "./server";
+import * as systems from "./systems";
 import { textWidth } from "./text";
 
 const file = (name: string) =>
@@ -61,7 +64,15 @@ describe("the README", () => {
     expect(names).toContain("Sources");
     const here = new Set([
       "Scene",
-      ...Object.keys({ ...offered, ...code, ...rack, ...screen, ...server }),
+      ...Object.keys({
+        ...offered,
+        ...code,
+        ...nodes,
+        ...screen,
+        ...sequence,
+        ...server,
+        ...systems,
+      }),
     ]);
     expect(names.filter((name) => !here.has(name))).toEqual([]);
     expect(
@@ -269,6 +280,85 @@ describe("a control that changes the picture", () => {
   });
   it("goes straight to the last for readers who want less movement", () => {
     expect(told(true)).toEqual(["three"]);
+  });
+});
+
+describe("a system at work", () => {
+  it("turns both sides of the arrowhead with a diagonal line", () => {
+    const { container } = render(
+      <svg>
+        <server.Wire
+          points={[
+            [0, 0],
+            [30, 40],
+          ]}
+        />
+      </svg>,
+    );
+    const d = container.querySelector("path")!.getAttribute("d")!;
+    const head = d.split("M").at(-1)!.split(/[ L]/).map(Number);
+    expect(head).toEqual([22.8, 37.9, 30, 40, 30, 32.5]);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  /** It is further down the page, until the reader gets there. */
+  const mount = (top = 5000) => {
+    let see = (_: object[]) => {};
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(tell: typeof see) {
+          see = tell;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const box = { top } as DOMRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(box);
+    const live = { again: vi.fn(), play: vi.fn(), stop: vi.fn() };
+    const state = {
+      lines: [],
+      flights: [],
+      busy: false,
+      focus: null,
+      says: "",
+    };
+    const size = { width: 342, height: 100 };
+    render(
+      <server.Stage
+        label="A table."
+        live={{ ...live, state }}
+        layouts={{ wide: size, narrow: size }}
+        draw={() => null}
+      >
+        <Button onClick={() => {}}>Write a row</Button>
+      </server.Stage>,
+    );
+    return { ...live, arrive: () => see([{ isIntersecting: true }]) };
+  };
+  it("stops an already visible system on unmount", () => {
+    const { stop, again } = mount(20);
+    expect(again).not.toHaveBeenCalled();
+    cleanup();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+  it("starts when the reader gets to it", () => {
+    const { again, play, arrive } = mount();
+    expect(again).toHaveBeenCalledOnce();
+    expect(play).not.toHaveBeenCalled();
+    arrive();
+    expect(play).toHaveBeenCalledOnce();
+  });
+  it("doesn’t start by itself after the reader has used it", () => {
+    const { play, arrive } = mount();
+    fireEvent.click(document.querySelector("button")!);
+    arrive();
+    expect(play).not.toHaveBeenCalled();
   });
 });
 

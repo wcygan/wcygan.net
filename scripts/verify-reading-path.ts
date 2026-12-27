@@ -142,6 +142,10 @@ async function inspect(route: string, viewport: string) {
       check(line.getBoundingClientRect().width >= line.closest('code').scrollWidth - 1, 'A marked line must stay marked when the code is scrolled sideways: ' + text(line));
     }
     if (article) {
+      for (const figure of article.querySelectorAll('figure')) {
+        const { graphicId, graphicKind, graphicLabel } = figure.dataset;
+        check(figure.hasAttribute('data-article-graphic') && graphicId && graphicKind && graphicLabel, 'Missing graphic marker, ID, kind or label on ' + (figure.querySelector('img')?.alt || figure.ariaLabel || 'figure'));
+      }
       const navigation = [...article.querySelectorAll('a.post-back-link')];
       check(navigation.length === 2, 'Expected top and bottom Writing links');
       for (const link of navigation) {

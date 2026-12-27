@@ -1,7 +1,7 @@
 ---
 title: Gossip Protocols
 date: "2026-09-21T12:00:00-05:00"
-description: Spreading cluster state through peer-to-peer exchange
+description: How a new node introduces itself
 idea: Each machine tells another, and soon everyone knows.
 relatedReading: Database Internals
 tags: [Distributed Systems]
@@ -11,21 +11,14 @@ import { Sources } from "~/pieces";
 import { databaseInternals } from "~/lib/database-internals";
 import { Gossip } from "./gossip-protocols";
 
-A [gossip protocol](https://en.wikipedia.org/wiki/Gossip_protocol#:~:text=A%20gossip%20protocol%20or%20epidemic%20protocol%20is%20a%20procedure%20or%20process%20of%20computer%20peer%2Dto%2Dpeer%20communication%20that%20is%20based%20on%20the%20way%20epidemics%20spread.) spreads
-information through repeated exchanges between peers. A machine picks another at
-random, the two share what they know, and both can pass it on. It's similar to [how disease spreads during an epidemic](https://en.wikipedia.org/wiki/Epidemic#:~:text=rapid%20spread%20of%20disease%20to%20a%20large%20number%20of%20hosts%20in%20a%20given%20population%20within%20a%20short%20period%20of%20time).
+A new [Cassandra](https://cassandra.apache.org/doc/stable/cassandra/architecture/dynamo.html#gossip) node needs the address of just one live [seed](https://cassandra.apache.org/doc/stable/cassandra/overview/faq/index.html#what-are-seeds) to discover the cluster. How do the other nodes learn about it?
 
-In [Cassandra](https://cassandra.apache.org/doc/stable/cassandra/architecture/overview.html), nodes gossip once a second about [membership, heartbeats, and other cluster metadata](https://cassandra.apache.org/doc/stable/cassandra/architecture/dynamo.html#gossip). A new node can introduce itself to a seed node, which will gossip to its peers, introducing them to the new node.
+About once a second, a node [picks a peer](https://github.com/apache/cassandra/blob/81b458017d8aef6e7dcd91d3f31d651bdad1aaa8/src/java/org/apache/cassandra/gms/Gossiper.java#L984-L1012). They trade what they know about themselves and their neighbors. Either one can learn something new.
 
-Below is a simulated run. 10.0.0.8 joins seven Cassandra 5 nodes, and its seed is 10.0.0.1. A line turns orange once `nodetool gossipinfo` on that node lists `/10.0.0.8`.
+In this simulation, `10.0.0.8` joins seven nodes. Each arrow shows the first time a peer learns the new address. You can see the addresses a real node knows with [`nodetool gossipinfo`](https://cassandra.apache.org/doc/latest/cassandra/managing/tools/nodetool/gossipinfo.html).
 
 <Gossip />
 
-In the same simulation, twice as many nodes need less than one more second. After the first exchange, any one of them can crash, and the rest still hear the news.
-
-In the code, [`GossipTask.run`](https://github.com/apache/cassandra/blob/81b458017d8aef6e7dcd91d3f31d651bdad1aaa8/src/java/org/apache/cassandra/gms/Gossiper.java#L337-L385)
-starts a gossip exchange, and
-[`sendGossip`](https://github.com/apache/cassandra/blob/81b458017d8aef6e7dcd91d3f31d651bdad1aaa8/src/java/org/apache/cassandra/gms/Gossiper.java#L984-L1012)
-chooses a peer to contact.
+Crash the seed after its first exchange with another peer. That peer keeps spreading the news.
 
 <Sources items={[databaseInternals(12)]} />

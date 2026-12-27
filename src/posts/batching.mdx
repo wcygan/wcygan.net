@@ -1,8 +1,8 @@
 ---
 title: Batching (LLM Inference)
 date: August 30, 2026
-description: Halving LLM costs with the OpenRouter Batch API
-idea: Wait for the answer, and pay half.
+description: Why a later answer can cost less
+idea: A batch can wait until machines are free.
 tags: [LLM, AI, Rust]
 image: /batching/muffins.webp
 imageAlt: A conveyor line of packaged muffins moving through a factory
@@ -11,22 +11,22 @@ imageCaption: A batch of muffins.
 
 import { Idle } from "./batching";
 
-[OpenRouter](https://openrouter.ai/) lets you send [many requests in one batch](https://openrouter.ai/docs/batch-quickstart). Most providers have 24 hours to answer, and [they pick the moment](https://openrouter.ai/blog/announcements/batch-api/). They use batches to [fill idle capacity](https://blog.doubleword.ai/behind-the-stack-ep-10-batched-endpoints), so they give a discount, and OpenRouter passes it on. For most models the price is half.
+Say you have 10,000 support tickets to classify by tomorrow. With [OpenRouter’s Batch API](https://openrouter.ai/blog/announcements/batch-api/), the provider can choose when to run the job within 24 hours. In return, you typically pay half the usual price per token.
 
-Say you classify 10,000 support tickets with [Claude Sonnet 5](https://openrouter.ai/anthropic/claude-sonnet-5), at 1,000 tokens in and 200 tokens out for each one. Answered right away, that costs $40. In a batch, it costs $20.
+Why is waiting worth that much? A provider can [run batches when demand drops](https://blog.doubleword.ai/behind-the-stack-ep-10-batched-endpoints). Here’s a day of [DeepSeek’s machine usage](https://github.com/deepseek-ai/open-infra-index/blob/main/202502OpenSourceWeek/day_6_one_more_thing_deepseekV3R1_inference_system_overview.md) in February 2025.
 
-Capacity is idle because far fewer requests come at night. DeepSeek once [published](https://github.com/deepseek-ai/open-infra-index/blob/main/202502OpenSourceWeek/day_6_one_more_thing_deepseekV3R1_inference_system_overview.md) how many of its machines were answering requests over a whole day:
+Suppose three tickets are ready at noon. One client sends them one at a time. The other submits a batch and gets an ID to [check for results](https://openrouter.ai/docs/batch-quickstart). The response times are illustrative.
 
 <Idle />
 
-DeepSeek gave its free machines to research and training. It also [charges half](https://api-docs.deepseek.com/quick_start/pricing) outside its busy hours.
+DeepSeek used the spare machines for research and training. A batch could fit into the same gap.
 
-Most batches don't have to wait for the night, though: on OpenRouter, [half of them finish within 7 minutes](https://openrouter.ai/blog/announcements/batch-api-update/).
+For [Claude Sonnet 5](https://openrouter.ai/anthropic/claude-sonnet-5), 1,000 input tokens and 200 output tokens per ticket would cost $40 for all 10,000 tickets, or $20 [in a batch](https://openrouter.ai/docs/batch-quickstart).
 
-A batch is a list of ordinary requests:
+Each ticket gets a prompt and an ID.
 
-```python {8-11}
-batch = requests.post(
+```python {7-13}
+response = requests.post(
     "https://openrouter.ai/api/v1/batches",
     headers={"Authorization": f"Bearer {key}"},
     json={
@@ -34,17 +34,21 @@ batch = requests.post(
         "model": "anthropic/claude-sonnet-5",
         "requests": [
             {
-                "custom_id": f"doc-{i}",
-                "body": {"messages": [{"role": "user", "content": doc}]},
+                "custom_id": f"ticket-{i}",
+                "body": {
+                    "messages": [{"role": "user", "content": prompt}]
+                },
             }
-            for i, doc in enumerate(docs)
+            for i, prompt in enumerate(prompts)
         ],
     },
 )
+response.raise_for_status()
+batch_id = response.json()["id"]
 ```
 
-Then you ask for the batch by its id until it is completed. The answers can come back in any order, and the `custom_id` tells you which is which.
+Check the batch by ID until it finishes. The answers can come back in any order, so match them to the tickets by `custom_id`.
 
-## In Rust
+## A Rust client for OpenRouter
 
 I packaged this as [openrouter-batch](https://crates.io/crates/openrouter-batch), a small Rust client for the Batch API. [Its example](https://github.com/wcygan/openrouter-batch/blob/36ff529334d37f561ad55a39a4eecfc625e7befb/examples/cli.rs) asks two questions in one batch. My run cost $0.0000213.

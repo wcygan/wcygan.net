@@ -111,8 +111,9 @@ Rules:
 - Muted text must remain readable; `#63635e` on `#fdfdfc` meets normal-text
   contrast.
 - In drawings, orange is the one thing to follow and blue is the other, when there
-  are two. The rest is black, white and warm gray. Color never says anything alone.
-  A red box, as in `/commit-log`, shows where to look now.
+  are two. The rest is black, white and warm gray, except the outline of a service, which
+  has the color of what it is for, and a green check mark beside what has worked. Color
+  never says anything alone. A red box, as in `/commit-log`, shows where to look now.
 - Editorial raster images use a `1px` inset outline of `oklch(0 0 0 / 0.1)`.
   Transparent diagrams and artwork may opt out when an outline damages the
   image.
@@ -301,9 +302,12 @@ shapes, the rules and the parts of a post. What it means for this repository:
   look, a frame, a play button or a free camera into a post.
 - **Show the real system, not a metaphor.** A visual has the system's own parts, names,
   data and states: tables, logs, code, terminals, timelines, and services with messages
-  between them. `/change-data-capture` is the one to copy. Memory, drives and processors
-  belong only where memory against disk is the lesson, as in `/commit-log`. The parts are
-  in `src/pieces`: `server.tsx`, `rack.tsx` and `screen.tsx`.
+  between them. `/change-data-capture` is the one to copy.
+- **Draw a subject the way good articles on it do,** such as a ring of nodes for an
+  election, a tree of pages for an index, or a sequence diagram for two-phase commit. Look
+  at a few before you draw. Memory, drives and processors belong only where memory against
+  disk is the lesson, as in `/commit-log`. The parts are in `src/pieces`: `server.tsx`,
+  `systems.tsx`, `nodes.tsx` and `screen.tsx`.
 - No post shows a 3D model now. `notes/post-models/README.md` says why.
 - **A drawing gets a control only when the reader can ask "what if?".** Controls
   are outside the drawing, work without hover, and are at least `44x44px`. So are
@@ -385,8 +389,9 @@ Check at least:
 | `/the-big-database-at-work`     | Three systems at work, sources, and the desktop list of contents                    |
 | `/n-plus-one-sql-query`         | A photo, a drawing that plays once, and code with marked lines                      |
 | `/sharding-versus-partitioning` | A photo, and two designs side by side, one above the other on a phone               |
-| `/change-data-capture`          | Services, a log and two readers: every step, the switch, and reduced motion         |
+| `/change-data-capture`          | Two readers, the pause and catch-up, automatic updates, and reduced motion          |
 | `/replication`                  | Two servers: every step, a read in the middle of a write, and reduced motion        |
+| `/leader-election`              | A ring of nodes: the timers, both buttons, and reduced motion                       |
 | `/street-maps`                  | Map containment and responsive height                                               |
 | `/mermaid-diagrams`             | Static SVG rendering                                                                |
 | `/ascii-animation`              | Monospace art and overflow                                                          |

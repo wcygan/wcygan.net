@@ -43,6 +43,8 @@ export interface Tools<Place> {
     text: string,
     how?: {
       ms?: number;
+      /** How long the tail takes to follow an event in. */
+      tail?: number;
       /** Where to look instead. With `null`, the box stays where it is. */
       focus?: Place | null;
       second?: boolean;
@@ -60,9 +62,13 @@ export interface Tools<Place> {
 export const prompt = "mysql> ";
 export const more = "    -> ";
 
-export const isCalm = () =>
-  typeof matchMedia !== "function" ||
-  matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** A running animation keeps this object so a preference change takes
+ * effect on the next frame. The server always renders a complete example. */
+export const motionPreference = () =>
+  typeof matchMedia === "function"
+    ? matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
+export const isCalm = () => motionPreference()?.matches ?? true;
 
 /**
  * Runs one piece of work at a time. A new one stops whatever came before. Time
@@ -88,19 +94,25 @@ export function useServer<Place extends string, State extends Live<Place>>(
     if (!aside) turn.current += 1;
     held.current = aside;
     const mine = turn.current;
-    const calm = isCalm();
+    const motion = motionPreference();
+    const calm = () => motion?.matches ?? true;
     const frames = (ms: number, draw: (at: number) => void) =>
       new Promise<void>((done) => {
         if (mine !== turn.current) return;
-        if (calm) return done();
+        if (calm()) return done();
         let last: number | undefined;
         let spent = 0;
         const frame = (time: number) => {
           // It never finishes, so nothing after it happens either.
           if (mine !== turn.current) return;
           // A page that was hidden for a while goes on where it was.
-          if (last !== undefined && (aside || !held.current))
-            spent += Math.min(time - last, 100);
+          if (!aside && held.current) {
+            last = time;
+            requestAnimationFrame(frame);
+            return;
+          }
+          if (calm()) return done();
+          if (last !== undefined) spent += Math.min(time - last, 100);
           last = time;
           const at = ms ? Math.min(spent / ms, 1) : 1;
           draw(at);
@@ -113,7 +125,9 @@ export function useServer<Place extends string, State extends Live<Place>>(
       live({ lines: [...now.current.lines.slice(0, -1), text] });
     if (!aside) live({ busy: true });
     await work({
-      calm,
+      get calm() {
+        return calm();
+      },
       type: async (text, start = prompt) => {
         await frames(text.length * 45, (at) =>
           line(start + text.slice(0, Math.round(at * text.length))),
@@ -125,13 +139,15 @@ export function useServer<Place extends string, State extends Live<Place>>(
         from,
         to,
         text,
-        { ms = 2000, focus = to, second = false, part = [0, 1] } = {},
+        { ms = 2000, tail = 0, focus = to, second = false, part = [0, 1] } = {},
       ) => {
         const others = () =>
           now.current.flights.filter((f) => f.from !== from || f.to !== to);
         const [first, end] = part;
         if (focus) live({ focus });
-        await frames(ms, (at) => {
+        await frames(ms + tail, (part) => {
+          const elapsed = (ms + tail) * part;
+          const at = elapsed > ms ? 1 + (elapsed - ms) / tail : elapsed / ms;
           const flight = { from, to, text, second };
           live({
             flights: [
@@ -162,26 +178,26 @@ export function useServer<Place extends string, State extends Live<Place>>(
     turn.current += 1;
     held.current = false;
   };
-  /** Goes on after a while, unless something else began. */
-  const later = (ms: number, then: () => void) => {
-    const mine = turn.current;
-    setTimeout(() => {
-      if (mine === turn.current) then();
-    }, ms);
-  };
-  return { state, now, set, run, aside, stop, later };
+  return { state, now, set, run, aside, stop };
 }
 
 /** Plays once, from the start, as the reader gets to it. */
 export function usePlayOnce(
   figure: RefObject<HTMLElement | null>,
-  { again, play, stop }: Record<"again" | "play" | "stop", () => void>,
+  once: Record<"again" | "play" | "stop", () => void> | null,
 ) {
   useEffect(() => {
     const here = figure.current;
-    if (!here || isCalm() || typeof IntersectionObserver !== "function") return;
+    if (
+      !once ||
+      !here ||
+      isCalm() ||
+      typeof IntersectionObserver !== "function"
+    )
+      return;
+    const { again, play, stop } = once;
     // Someone who is looking at it already shouldn't see it jump back.
-    if (here.getBoundingClientRect().top < innerHeight * 0.55) return;
+    if (here.getBoundingClientRect().top < innerHeight * 0.55) return stop;
     again();
     const watch = new IntersectionObserver(
       ([entry]) => {
@@ -201,7 +217,7 @@ export function usePlayOnce(
   }, []);
 }
 
-/** Says when at least half of the picture is on the screen, and when it isn't. */
+/** Only continuous motion needs to follow the page in and out of view. */
 function useSight(
   figure: RefObject<HTMLElement | null>,
   onSight?: (seen: boolean) => void,
@@ -212,14 +228,28 @@ function useSight(
   });
   useEffect(() => {
     const here = figure.current;
-    if (!here || !tell.current || isCalm()) return;
-    if (typeof IntersectionObserver !== "function") return;
+    if (!here || !tell.current || typeof IntersectionObserver !== "function")
+      return;
+    const motion = motionPreference();
+    if (!motion) return;
+    let visible = false;
+    const sync = () =>
+      tell.current?.(visible && !document.hidden && !motion.matches);
     const watch = new IntersectionObserver(
-      (entries) => tell.current?.(entries.at(-1)!.intersectionRatio >= 0.5),
+      (entries) => {
+        visible = entries.at(-1)!.intersectionRatio >= 0.5;
+        sync();
+      },
       { threshold: 0.5 },
     );
+    motion.addEventListener?.("change", sync);
+    document.addEventListener("visibilitychange", sync);
     watch.observe(here);
-    return () => watch.disconnect();
+    return () => {
+      watch.disconnect();
+      motion.removeEventListener?.("change", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [figure]);
 }
 
@@ -243,7 +273,7 @@ export function Stage<
   Layout extends { width: number; height: number },
 >({
   label,
-  live: { state, again, play, stop },
+  live,
   layouts,
   rows,
   above,
@@ -253,7 +283,9 @@ export function Stage<
 }: {
   /** What the picture shows, for someone who can't see it. */
   label: string;
-  live: Playing<Place, State>;
+  live:
+    | Playing<Place, State>
+    | { state: State; stream: (seen: boolean) => void };
   layouts: Readonly<Record<"wide" | "narrow", Layout>>;
   /** How many lines the session has room for. Without it, there is none. */
   rows?: number;
@@ -261,15 +293,29 @@ export function Stage<
   above?: ReactNode;
   /**
    * Whether the reader sees it, for a picture that is never quite still. It
-   * isn't called for a reader who wants less movement.
+   * stops in a hidden tab or when the reader turns on reduced motion.
    */
   onSight?: (seen: boolean) => void;
   draw: (layout: Layout) => ReactNode;
   children?: ReactNode;
 }) {
   const figure = useRef<HTMLElement>(null);
-  usePlayOnce(figure, { again, play, stop });
-  useSight(figure, onSight);
+  const used = useRef(false);
+  const { state } = live;
+  // A continuous stream only has a clock while the reader is looking at it.
+  // It never restarts from the beginning or announces every new row.
+  usePlayOnce(
+    figure,
+    "stream" in live
+      ? null
+      : {
+          again: live.again,
+          // Whoever has pressed something already gets that, and nothing else.
+          play: () => used.current || live.play(),
+          stop: live.stop,
+        },
+  );
+  useSight(figure, "stream" in live ? live.stream : onSight);
   return (
     <figure
       ref={figure}
@@ -298,10 +344,19 @@ export function Stage<
           </svg>
         );
       })}
-      <p className="pieces-now" aria-live="polite">
+      <p className="pieces-now" aria-live={"stream" in live ? "off" : "polite"}>
         {state.says}
       </p>
-      {children && <div className="pieces-controls">{children}</div>}
+      {children && (
+        <div
+          className="pieces-controls"
+          onClickCapture={() => {
+            used.current = true;
+          }}
+        >
+          {children}
+        </div>
+      )}
     </figure>
   );
 }
@@ -366,20 +421,6 @@ export const centerOf = ({ x, y, w, h }: Box): Point => [x + w / 2, y + h / 2];
 export const rect = ({ x, y, w, h }: Box) => ({ x, y, width: w, height: h });
 const ease = (t: number) => t * t * (3 - 2 * t);
 
-/** From a place to the processor. The session is above the board. */
-function wayTo(cpu: Box, box: Box | null): Point[] {
-  const center: Point = [middle(cpu), cpu.y + cpu.h / 2];
-  if (!box) return [[center[0], 0], center];
-  const above = box.y < cpu.y;
-  const turn = above ? cpu.y - 10 : cpu.y + cpu.h + 10;
-  const lane = center[0] + (middle(box) < center[0] ? -14 : 14);
-  return [
-    [middle(box), above ? box.y + box.h : box.y],
-    [middle(box), turn],
-    [lane, turn],
-    [lane, center[1]],
-  ];
-}
 /** The place on a way that is as far as `at`, from 0 to 1. */
 export function along(points: readonly Point[], at: number): Point {
   const lengths = points
@@ -398,6 +439,59 @@ export function along(points: readonly Point[], at: number): Point {
 }
 export const pathOf = (points: readonly Point[]) =>
   `M${points.map((p) => p.join(" ")).join("L")}`;
+/**
+ * A smooth way to the right or to the left, for a line and for what moves along
+ * it. It leaves and arrives level. Ways from one point have a `stem` that they
+ * share, so they part like a fork.
+ */
+export function curveOf([ax, ay]: Point, [x, y]: Point, length = 0): Point[] {
+  const stem = length * Math.sign(x - ax);
+  // The last part is straight, for the arrow.
+  const across = x - 9 * Math.sign(x - ax) - ax - stem;
+  const round = (n: number) => Math.round(n * 100) / 100;
+  const steps = 32;
+  return [
+    [ax, ay],
+    ...Array.from({ length: steps + 1 }, (_, i): Point => {
+      const t = i / steps;
+      const early = 3 * t * (1 - t) ** 2;
+      const late = 3 * t ** 2 * (1 - t);
+      const done = late + t ** 3;
+      return [
+        round(ax + stem + across * (done + 0.6 * (early - late))),
+        round(ay + (y - ay) * done),
+      ];
+    }),
+    [x, y],
+  ];
+}
+
+/** The same from top to bottom. */
+export const fallOf = ([ax, ay]: Point, [x, y]: Point, stem = 0) =>
+  curveOf([ay, ax], [y, x], stem).map(
+    ([down, across]): Point => [across, down],
+  );
+
+/** A way with corners, made round. After the last one it needs room for its arrow. */
+export const bendOf = (points: readonly Point[], radius = 16): Point[] =>
+  points.flatMap((corner, i): Point[] => {
+    const [before, after] = [points[i - 1], points[i + 1]];
+    if (!before || !after) return [corner];
+    const toward = ([x, y]: Point): Point => {
+      const far = Math.hypot(x - corner[0], y - corner[1]);
+      return [(x - corner[0]) / far, (y - corner[1]) / far];
+    };
+    const [a, b] = [toward(before), toward(after)];
+    const steps = 10;
+    return Array.from({ length: steps + 1 }, (_, step) => {
+      const turn = (step / steps) * (Math.PI / 2);
+      const [to, from] = [1 - Math.sin(turn), 1 - Math.cos(turn)];
+      const at = (n: 0 | 1) =>
+        Math.round((corner[n] + radius * (a[n] * to + b[n] * from)) * 100) /
+        100;
+      return [at(0), at(1)];
+    });
+  });
 
 /** A chip on a board, with room for a name and a few rows. */
 export function Chip({
@@ -434,17 +528,7 @@ export function Chip({
 
 /** From one roomy line to the next. */
 const apart = 22;
-/** One line on a chip. What matters now is hot, and what is done with is dim. */
-export function Row({
-  box,
-  line,
-  text,
-  hot = false,
-  dim = false,
-  small = false,
-  roomy = false,
-  second = false,
-}: {
+interface RowProps {
   box: Box;
   line: number;
   text: string;
@@ -456,7 +540,17 @@ export function Row({
   roomy?: boolean;
   /** Hot, for the second kind of thing. It is blue. */
   second?: boolean;
-}) {
+}
+function Line({
+  box,
+  line,
+  text,
+  hot = false,
+  dim = false,
+  small = false,
+  roomy = false,
+  second = false,
+}: RowProps) {
   const [edge, step] = small ? [3, 18] : [6, 21];
   const y = box.y + 24 + line * (roomy ? apart : step);
   return (
@@ -478,6 +572,58 @@ export function Row({
         {text}
       </text>
     </g>
+  );
+}
+
+export type Toward = "right" | "left" | "down" | "up";
+/** One line on a chip. What matters now is hot, and what is done with is dim. */
+export function Row({
+  before,
+  written = 1,
+  ...line
+}: RowProps & {
+  /** What it said until now. The new text is written over it, from the left. */
+  before?: string;
+  /** How much of the new text is there, from 0 to 1. */
+  written?: number;
+}) {
+  return (
+    <>
+      {written < 1 && before !== undefined && (
+        <Line key="before" {...line} text={before} hot={false} second={false} />
+      )}
+      {/* A new text brings its own ground, instead of a slow change of the old one. */}
+      <Part key={before === undefined ? "now" : line.text} to={written}>
+        <Line {...line} />
+      </Part>
+    </>
+  );
+}
+
+/** Only a part of something, while it fills from one side or empties to the other. */
+export function Part({
+  from = 0,
+  to = 1,
+  toward = "right",
+  children,
+}: {
+  from?: number;
+  to?: number;
+  /** The side that it fills last. */
+  toward?: Toward;
+  children: ReactNode;
+}) {
+  const [start, end] = [`${from * 100}%`, `${(1 - to) * 100}%`];
+  const clipPath = `inset(${
+    {
+      right: `0 ${end} 0 ${start}`,
+      left: `0 ${start} 0 ${end}`,
+      down: `${start} 0 ${end} 0`,
+      up: `${end} 0 ${start} 0`,
+    }[toward]
+  })`;
+  return (
+    <g style={from > 0 || to < 1 ? { clipPath } : undefined}>{children}</g>
   );
 }
 
@@ -524,17 +670,30 @@ export function Ground({
   box,
   name,
   note,
+  none = false,
 }: {
   box: Box;
   name?: string;
   note?: string;
+  /** It isn't there, so its place is dashed, with the name in the middle. */
+  none?: boolean;
 }) {
-  const y = box.y + 21;
+  const y = none ? box.y + box.h / 2 + 4 : box.y + 21;
   return (
     <>
-      <rect className="board" {...rect(box)} rx={14} />
+      <rect
+        className="board"
+        data-none={none || undefined}
+        {...rect(box)}
+        rx={14}
+      />
       {name && (
-        <text className="place" x={box.x + 12} y={y}>
+        <text
+          className="place"
+          x={none ? box.x + box.w / 2 : box.x + 12}
+          y={y}
+          textAnchor={none ? "middle" : undefined}
+        >
           {name}
         </text>
       )}
@@ -602,9 +761,16 @@ export const close = ({ x, y, w, h }: Box): Box => ({
 export function useSlide(to: number, ms = 350) {
   const [at, move] = useState(to);
   const here = useRef(to);
+  const calm = isCalm();
   useEffect(() => {
     const from = here.current;
-    if (from === to || isCalm()) return;
+    if (from === to) return;
+    // Keep the next slide's starting point in sync even in the still view.
+    if (calm) {
+      here.current = to;
+      move(to);
+      return;
+    }
     let began: number | undefined;
     let next = requestAnimationFrame(function step(time) {
       began ??= time;
@@ -614,8 +780,8 @@ export function useSlide(to: number, ms = 350) {
       if (part < 1) next = requestAnimationFrame(step);
     });
     return () => cancelAnimationFrame(next);
-  }, [to, ms]);
-  return isCalm() ? to : at;
+  }, [to, ms, calm]);
+  return calm ? to : at;
 }
 /** A list that only grows. It shows its last entries, the newest at the bottom. */
 export function Log({
@@ -623,7 +789,9 @@ export function Log({
   name,
   note,
   rows,
+  first = 1,
   last,
+  written = 1,
   textOf,
   hot,
   dim = () => false,
@@ -633,8 +801,12 @@ export function Log({
   note?: string;
   /** How many entries it has room for. */
   rows: number;
+  /** The number of its first entry. */
+  first?: number;
   /** The number of its newest entry. The others move up to make room for it. */
   last: number;
+  /** How much of the newest entry is there, from 0 to 1. */
+  written?: number;
   textOf: (n: number) => string;
   hot: (n: number) => boolean;
   dim?: (n: number) => boolean;
@@ -646,15 +818,17 @@ export function Log({
       {Array.from({ length: rows + 1 }, (_, i) => Math.ceil(at) - i).map(
         (n) => {
           const line = n - at + rows - 1;
-          // The oldest one is gone before it reaches the name.
-          const seen = Math.min(1 + 3 * line, rows - line, 1);
+          // The oldest one is gone before it reaches the name, and the newest
+          // one comes when it is inside.
+          const seen = Math.min(1 + 3 * line, 2 * (rows - line) - 1, 1);
           return (
-            n > 0 &&
+            n >= first &&
             seen > 0 && (
               <g key={n} opacity={seen}>
                 <Row
                   {...{ box, line }}
                   text={textOf(n)}
+                  written={n === last ? written : 1}
                   hot={hot(n)}
                   dim={dim(n)}
                   small
@@ -669,40 +843,69 @@ export function Log({
   );
 }
 /** The way from one thing to the next. Its arrow ends at the border. */
-export function Wire({ points }: { points: readonly Point[] }) {
+export function Wire({
+  points,
+  off = false,
+  lit = 0,
+  second = false,
+}: {
+  points: readonly Point[];
+  /** Nothing goes along it now, so it is dashed. */
+  off?: boolean;
+  /** How much of it is orange, from its start, because it was used. From 0 to 1. */
+  lit?: number;
+  /** Blue instead of orange, for the second kind of thing. */
+  second?: boolean;
+}) {
   const [[ax, ay], [x, y]] = [points.at(-2)!, points.at(-1)!];
-  const [dx, dy] = [Math.sign(x - ax), Math.sign(y - ay)];
+  // Turn the head with the last segment, including on a diagonal.
+  const length = Math.hypot(x - ax, y - ay);
+  const [dx, dy] = [(x - ax) / length, (y - ay) / length];
   const side = (to: number) =>
-    `${x - 6 * dx - to * dy} ${y - 6 * dy - to * dx}`;
-  return (
-    <path
-      className="wire"
-      d={`${pathOf(points)}M${side(4.5)}L${x} ${y}L${side(-4.5)}`}
-    />
-  );
+    `${(x - 6 * dx - to * dy).toFixed(2)} ${(y - 6 * dy + to * dx).toFixed(2)}`;
+  const line = pathOf(points);
+  const whole = `${line}M${side(4.5)}L${x} ${y}L${side(-4.5)}`;
+  if (lit > 0)
+    return (
+      <path
+        className="wire"
+        data-lit
+        data-second={second || undefined}
+        d={lit < 1 ? line : whole}
+        pathLength={lit < 1 ? 1 : undefined}
+        strokeDasharray={lit < 1 ? `${lit} 1` : undefined}
+      />
+    );
+  return <path className="wire" data-off={off || undefined} d={whole} />;
 }
 /** What was sent from one place to another, in any direction. */
 export function Arrow({
   points: [[ax, ay], [x, y]],
+  past,
   second,
+  refused,
 }: {
   points: readonly [Point, Point];
+  /** Gray, because something else is what to follow now. */
+  past?: boolean;
   /** Blue, for the second kind of thing. */
   second?: boolean;
+  /** Dashed, because the answer was no. */
+  refused?: boolean;
 }) {
-  const turn = (Math.atan2(y - ay, x - ax) * 180) / Math.PI;
+  // Two decimals, because the server and the browser don't agree about all.
+  const turn = ((Math.atan2(y - ay, x - ax) * 180) / Math.PI).toFixed(2);
+  const length = Math.hypot(x - ax, y - ay).toFixed(2);
   return (
     <path
       className="lit"
+      data-past={past || undefined}
       data-second={second || undefined}
+      data-refused={refused || undefined}
       transform={`translate(${x} ${y}) rotate(${turn})`}
-      d={`M${-Math.hypot(x - ax, y - ay)} 0H0M-6 -5L0 0L-6 5`}
+      d={`M-${length} 0H0M-6 -5L0 0L-6 5`}
     />
   );
-}
-/** Where a cable goes into a machine. */
-export function Port({ box }: { box: Box }) {
-  return <rect className="port" {...rect(box)} rx={2} />;
 }
 /** What a machine is, and how far it is, in the middle of `x`. */
 export function Count({
@@ -838,56 +1041,31 @@ export function Drive({
     </>
   );
 }
-/** The traces from a chip to the processor. */
-function Traces({ points }: { points: readonly Point[] }) {
-  return [-6, 0, 6].map((off) => (
-    <path
-      key={off}
-      className="trace"
-      d={pathOf(
-        points.map(([x, y], i) => [
-          x + off,
-          i === 1 || i === 2 ? y + off / 2 : y,
-        ]),
-      )}
-    />
-  ));
-}
-type Trip = Omit<Flight<never>, "from" | "to"> & { points: readonly Point[] };
-/** The way that something has come. */
-export function Trail({ points, at, second }: Omit<Trip, "text">) {
-  return (
-    <path
-      className="lit"
-      data-second={second || undefined}
-      d={pathOf(points)}
-      pathLength={1}
-      strokeDasharray="1 1"
-      strokeDashoffset={1 - ease(at)}
-    />
-  );
-}
-/** Where something is after a part of its way, from 0 to 1. */
-export const placeOn = along;
-/** Something on its way. */
-export function Packet({
-  points,
-  at,
-  text,
-  second,
-  w = 72,
-}: Trip & { w?: number }) {
-  const [x, y] = along(points, ease(at));
-  return (
-    <g
-      className="flight"
-      data-second={second || undefined}
-      transform={`translate(${x} ${y})`}
-    >
-      <rect x={-w / 2} y={-11} width={w} height={22} rx={3} />
-      <text y={4}>{text}</text>
+export const lengthOf = (points: readonly Point[]) =>
+  points
+    .slice(1)
+    .reduce(
+      (sum, [x, y], i) =>
+        sum + Math.hypot(x - points[i]![0], y - points[i]![1]),
+      0,
+    );
+/**
+ * The red box in a picture where events move. It doesn't move as well: it goes
+ * from one place, and comes at the next one when the event is there.
+ */
+export function Spots({
+  focus,
+  boxes,
+}: {
+  focus: string | null;
+  /** Where it can be. */
+  boxes: Readonly<Record<string, Box>>;
+}) {
+  return Object.entries(boxes).map(([place, box]) => (
+    <g key={place} className="spot" data-on={place === focus || undefined}>
+      <Spot box={box} />
     </g>
-  );
+  ));
 }
 /** The red box, around the place to look at. */
 export function Spot({ box }: { box: Box | null }) {
@@ -909,43 +1087,25 @@ export function Spot({ box }: { box: Box | null }) {
   );
 }
 
-/** The board, with its parts. A post draws the chips on them. */
-export function Board<Place extends string>({
-  hardware,
-  boxOf,
-  wired,
-  flights,
-  focus,
+/** Memory, processor and drive. Draw the paths under the chips so an
+ * event disappears into its destination. */
+export function Board({
+  hardware: { width, height, ram, cpu, ssd, controller },
   on = true,
   className,
+  connections,
   memory,
   drive,
   children,
 }: {
   hardware: Hardware;
-  /** Where a place is. The session has none, because it is not on the board. */
-  boxOf: (place: Place) => Box | null;
-  /** The chips with a way to the processor. */
-  wired: readonly Place[];
-  flights: readonly Flight<Place>[];
-  focus: Place | null;
-  /** Whether it has power. */
   on?: boolean;
   className: string;
+  connections: ReactNode;
   memory: ReactNode;
   drive: ReactNode;
   children?: ReactNode;
 }) {
-  const { width, height, ram, cpu, ssd, controller } = hardware;
-  const trips = flights.map(({ from, to, ...rest }) => {
-    const [start, end] = [boxOf(from), boxOf(to)];
-    return {
-      ...rest,
-      key: `${from} ${to}`,
-      inside: start && end,
-      points: [...wayTo(cpu, start), ...wayTo(cpu, end).reverse()],
-    };
-  });
   return (
     <svg
       className={`pieces-drawing ${className}`}
@@ -955,20 +1115,15 @@ export function Board<Place extends string>({
       aria-hidden="true"
     >
       <rect className="board" width={width} height={height} rx={14} />
-      {wired.map((place) => (
-        <Traces key={place} points={wayTo(cpu, boxOf(place))} />
-      ))}
-      {trips.map(({ key, points, at }) => (
-        <Trail key={key} {...{ points, at }} />
-      ))}
-
       <g className="powered">
         <Memory box={ram} />
+      </g>
+      <Drive box={ssd} />
+      {connections}
+      <g className="powered">
         {memory}
         <Processor box={cpu} name="mysqld" />
       </g>
-
-      <Drive box={ssd} />
       <rect className="lid" {...rect(controller)} rx={3} />
       <text
         className="etched"
@@ -979,19 +1134,13 @@ export function Board<Place extends string>({
       </text>
       <circle
         className="led"
-        data-on={(on && !trips.length) || undefined}
-        data-busy={trips.some(({ inside }) => inside) || undefined}
+        data-on={on || undefined}
         cx={controller.x + 10}
-        cy={controller.y + Math.min(10, controller.h / 5)}
+        cy={controller.y + controller.h / 2}
         r={3}
       />
       {drive}
       {children}
-
-      <Spot box={focus && boxOf(focus)} />
-      {trips.map(({ key, points, at, text }) => (
-        <Packet key={key} {...{ points, at, text }} />
-      ))}
     </svg>
   );
 }

@@ -15,15 +15,10 @@ const texts = (what: string) =>
   [...document.querySelectorAll(`svg.pieces-wide ${what}`)].map(
     (t) => t.textContent,
   );
-/** What the five have stored, such as `term 3 vote B`. */
-const stored = () => {
-  const tiles = texts(".tile text");
-  return [0, 1, 2, 3, 4].map((i) => `${tiles[2 * i]} ${tiles[2 * i + 1]}`);
-};
-const count = () => texts(".reading").join(" ");
-const log = () =>
-  [...document.querySelectorAll(".pieces-session div")].map(
-    (line) => line.textContent,
+/** What is written on each node, such as `B leader 3 of 5`. */
+const nodes = (which = "") =>
+  [...document.querySelectorAll(`svg.pieces-wide .node${which}`)].map((node) =>
+    [...node.querySelectorAll("text")].map((t) => t.textContent).join(" "),
   );
 const says = () => document.querySelector(".pieces-now")!.textContent;
 
@@ -32,47 +27,58 @@ describe("an election between five nodes", () => {
   afterEach(cleanup);
 
   it("opens with the three votes for B, and D’s no to E", () => {
-    expect(stored()).toEqual([
-      "term 3 no vote",
-      "term 3 vote B",
-      "term 3 vote B",
-      "term 3 vote B",
-      "term 3 vote E",
+    expect(texts(".heading")).toEqual(["Term 3"]);
+    expect(texts(".node[data-leads] .crown")).toHaveLength(1);
+    expect(nodes()).toEqual([
+      "A follower",
+      "B leader 3 of 5",
+      "C follower",
+      "D follower",
+      "E follower",
     ]);
-    expect(count()).toBe("votes B 3 E 1");
-    expect(log()).toContain("D rejected MsgVote from E at term 3");
-    expect(texts(".role")).toEqual([
-      "follower",
-      "leader",
-      "follower",
-      "follower",
-      "follower",
+    expect(texts(".column:not(.refusal)")).toEqual([
+      "no vote",
+      "vote B",
+      "vote B",
+      "vote B",
+      "vote E",
     ]);
+    expect(texts(".refusal")).toEqual(["no to E"]);
+    expect(texts(".wire[data-off]")).toHaveLength(1);
+    expect(texts(".wire[data-lit]")).toHaveLength(2);
+    expect(texts(".column + .check")).toHaveLength(1);
+    expect(texts(".typed")).toContain("D rejected MsgVote from E at term 3");
   });
 
   it("finds a new leader each time that one crashes", async () => {
     for (const [i, leader] of ["C", "D", "E", "A", "B"].entries()) {
       await press("Crash the leader");
-      expect(texts(".role[data-leads]")).toEqual(["leader"]);
-      expect(texts(".role").indexOf("leader")).toBe("ABCDE".indexOf(leader));
-      const votes = stored();
-      // Nobody is behind, and the one that crashed has not voted in this term.
-      expect(votes.every((one) => one.startsWith(`term ${4 + i} `))).toBe(true);
-      expect(votes.filter((one) => one.endsWith("no vote"))).toHaveLength(1);
-      expect(
-        votes.filter((one) => one.endsWith(`vote ${leader}`)),
-      ).toHaveLength(3);
-      expect(says()).toContain("Each node votes once per term");
+      expect(nodes("[data-leads]")).toEqual([`${leader} leader 3 of 5`]);
+      expect(texts(".heading")).toEqual([`Term ${4 + i}`]);
+      const votes = texts(".column:not(.refusal)");
+      // The one that crashed has not voted in this term. But it is back.
+      expect(votes.filter((vote) => vote === "no vote")).toHaveLength(1);
+      expect(votes.filter((vote) => vote === `vote ${leader}`)).toHaveLength(3);
+      expect(nodes("[data-off]")).toEqual([]);
+      expect(texts(".crown")).toHaveLength(1);
+      expect(texts(".skull")).toHaveLength(0);
+      expect(texts(".typed").at(-1)).toMatch(
+        new RegExp(`became follower at term ${4 + i}$`),
+      );
+      expect(says()).toContain("voter in common");
     }
   });
 
   it("needs one more term if the vote is split", async () => {
     await press("Split the vote");
-    expect(count()).toBe("votes C 4");
-    expect(stored().filter((one) => one === "term 5 vote C")).toHaveLength(4);
-    expect(stored()).toContain("term 5 no vote");
+    expect(texts(".heading")).toEqual(["Term 5"]);
+    expect(nodes("[data-leads]")).toEqual(["C leader 4 of 5"]);
+    expect(
+      texts(".column:not(.refusal)").filter((vote) => vote === "vote C"),
+    ).toHaveLength(4);
+    expect(texts(".column:not(.refusal)")).toContain("no vote");
     expect(says()).toContain("Nobody got three votes in term 4");
     await press("Split the vote");
-    expect(count()).toBe("votes D 4");
+    expect(nodes("[data-leads]")).toEqual(["D leader 4 of 5"]);
   });
 });

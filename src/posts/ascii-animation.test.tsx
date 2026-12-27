@@ -1,85 +1,77 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RotatingHotdog } from "~/components/RotatingHotdog";
 import frames from "~/data/hotdog-frames.json";
-import { Page } from "./ascii-animation";
+import { motionClock } from "./test-clock";
 
-const page = frames.frame_071;
-const lettersOf = (html: string) => html.replace(/<[^>]+>/g, "");
+const letters = (frame: string[]) =>
+  frame.map((line) => line.replace(/<[^>]*>/g, ""));
+const seen = () =>
+  [...document.querySelectorAll("pre > div")].map((line) => line.textContent);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
-const says = () => document.querySelector(".pieces-now")!.textContent;
-const drawing = (size: string) => document.querySelector(`svg.pieces-${size}`)!;
-/** The HTML below the picture, as one line again. */
-const shown = (size = "wide") =>
-  [...drawing(size).querySelectorAll(".typed")]
-    .map((row) => row.textContent)
-    .join("");
-/** The rows of the picture. */
-const rows = () =>
-  [...drawing("wide").querySelectorAll("[data-letters] text")].map(
-    (row) => row.textContent,
-  );
-/** jsdom has no `matchMedia`, so nothing moves and every change is there at once. */
-const slide = (line: number) =>
-  act(
-    async () =>
-      void fireEvent.change(document.querySelector("[type=range]")!, {
-        target: { value: line },
-      }),
-  );
-const flip = () =>
-  act(
-    async () =>
-      void fireEvent.click(document.querySelector("[type=checkbox]")!),
-  );
-
-describe("one page of the hot dog", () => {
-  beforeEach(() => void render(<Page />));
-  afterEach(cleanup);
-
-  it("is made of every letter that the page in the file has", () => {
-    expect(rows().join("")).toBe(lettersOf(page.join("")).replaceAll(" ", ""));
-  });
-  it("opens with the line that goes through the mustard", () => {
-    expect(shown()).toBe(page[16]!.trim());
-    expect(shown()).toContain('<span class="mustard">');
-    expect(says()).toBe(
-      "Line 17 is bun, mustard, bun and sausage. A class gives each part its color.",
-    );
-  });
-  it("shows each line exactly as it is in the file, with room for all of it", async () => {
-    for (let line = 13; line <= 31; line += 1) {
-      await slide(line);
-      for (const size of ["wide", "narrow"]) {
-        expect(shown(size)).toBe(page[line - 1]!.trim());
-        const last = [...drawing(size).querySelectorAll(".typed")].at(-1)!;
-        const height = Number(drawing(size).getAttribute("height"));
-        expect(Number(last.getAttribute("y"))).toBeLessThanOrEqual(height - 10);
-      }
+describe("the ASCII flipbook", () => {
+  it("uses the same 100 by 41 grid in all 120 frames", () => {
+    expect(Object.keys(frames)).toHaveLength(120);
+    for (const frame of Object.values(frames)) {
+      expect(frame).toHaveLength(41);
+      expect(letters(frame).every((line) => line.length === 100)).toBe(true);
     }
-    expect(says()).toBe("Line 31 is all bun.");
   });
-  it("is the same letters in one color without the classes, and can have them back", async () => {
-    const colors = () =>
-      new Set(
-        [...drawing("wide").querySelectorAll("[data-letters] tspan")].map(
-          (part) => part.getAttribute("fill"),
-        ),
-      ).size;
-    const before = rows();
-    expect(colors()).toBe(3);
-    await flip();
-    expect(colors()).toBe(1);
-    expect(rows()).toEqual(before);
-    expect(shown()).toBe(lettersOf(page[16]!).trim());
-    expect(says()).toContain("nine in ten letters are the same ~.");
-    await flip();
-    expect(colors()).toBe(3);
-    expect(shown()).toBe(page[16]!.trim());
+  it("keeps the colored opening frame and a readable description with reduced motion", () => {
+    const draw = vi.fn();
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.stubGlobal("requestAnimationFrame", draw);
+    render(<RotatingHotdog />);
+    const picture = screen.getByRole("figure", { name: /hot dog/ });
+    expect(seen()).toEqual(letters(frames.frame_000));
+    expect(picture.querySelector("pre")!.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+    for (const part of ["dog", "mustard", "bun"])
+      expect(picture.querySelector("." + part)).toBeTruthy();
+    expect(draw).not.toHaveBeenCalled();
   });
-  it("is right about nine in ten", () => {
-    const letters = lettersOf(page.join("")).replaceAll(" ", "");
-    const same = letters.length - letters.replaceAll("~", "").length;
-    expect(same / letters.length).toBeCloseTo(0.91, 2);
+  it("advances through the original frames", async () => {
+    const advance = motionClock();
+    render(<RotatingHotdog />);
+    await advance(34);
+    expect(seen()).toEqual(letters(frames.frame_001));
+    await advance(34);
+    expect(seen()).toEqual(letters(frames.frame_002));
+  });
+  it("stops drawing when the hot dog leaves the screen", async () => {
+    const advance = motionClock();
+    let view: (visible: boolean) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(
+          callback: (entries: { isIntersecting: boolean }[]) => void,
+        ) {
+          view = (isIntersecting) => callback([{ isIntersecting }]);
+        }
+        observe() {
+          view(true);
+        }
+        disconnect = disconnect;
+      },
+    );
+    const { unmount } = render(<RotatingHotdog />);
+    await advance(34);
+    act(() => view(false));
+    const before = seen();
+    await advance(500);
+    expect(seen()).toEqual(before);
+    act(() => view(true));
+    await advance(34);
+    expect(seen()).not.toEqual(before);
+    unmount();
+    expect(disconnect).toHaveBeenCalled();
   });
 });

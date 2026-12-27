@@ -1,8 +1,9 @@
 import { Choice } from "~/pieces";
+import { between } from "~/pieces/nodes";
 import { Screen } from "~/pieces/screen";
 import {
-  placeOn,
-  Spot,
+  pathOf,
+  Spots,
   Stage,
   useServer,
   type Box,
@@ -73,8 +74,8 @@ const ranked = ({ scores }: Search) =>
 type Place = "sql" | "search" | "found";
 interface State extends Live<Place> {
   search: number;
-  /** How far the search is on its way from the terminal to its place. */
-  way: number;
+  /** The query appears at its measured position on the map. */
+  shown: boolean;
   /** How many sentences have a score. The closest one gets it last. */
   scored: number;
 }
@@ -85,7 +86,7 @@ const printed = ({ starts }: Search) =>
 
 const fresh = (search: number): State => ({
   search,
-  way: 0,
+  shown: false,
   scored: 0,
   lines: [">>> "],
   flights: [],
@@ -95,7 +96,7 @@ const fresh = (search: number): State => ({
 });
 const done: State = {
   ...fresh(0),
-  way: 1,
+  shown: true,
   scored: saved.length,
   lines: [`>>> ${typed(searches[0]!)}`, printed(searches[0]!)],
   focus: "found",
@@ -106,25 +107,24 @@ function useMap() {
   const { state, set, run, stop } = useServer<Place, State>(done);
 
   const find = (search: number) =>
-    run(async ({ type, print, look, pause, over }) => {
+    run(async ({ type, print, look, pause }) => {
       const one = searches[search]!;
-      set(fresh(search));
+      set({ ...fresh(search), busy: true });
       await pause(2200);
       set({ says: "A search goes through the same model.", lines: [] });
       await type(typed(one), ">>> ");
       await pause(500);
       print(printed(one));
       await look("sql", "It becomes 768 numbers too.", 2200);
-      set({ focus: null, says: "They give the search its own place." });
-      await over(1900, (at) => set({ way: at }));
-      await look("search", "They give the search its own place.", 1300);
+      set({ shown: true });
+      await look("search", "Here’s where the query lands on the map.", 2100);
       set({
         focus: null,
-        says: "Each saved sentence gets a score for how close it is.",
+        says: "Each score uses all 768 numbers.",
       });
       for (let scored = 1; scored <= saved.length; scored++) {
         set({ scored });
-        await pause(550);
+        await pause(740);
       }
       await pause(700);
       await look("found", one.answer, 0);
@@ -145,27 +145,23 @@ interface Layout {
   /** The middle of the map, and how many pixels one unit is, both ways. */
   middle: Point;
   scale: number;
-  /** Where the search comes in from the terminal. */
-  enter: Point;
   small: boolean;
   /** One for each saved sentence. */
   sides: readonly Side[];
 }
 const wide: Layout = {
   width: 644,
-  height: 314,
-  middle: [258, 172],
-  scale: 260,
-  enter: [334, 8],
+  height: 346,
+  middle: [272, 188],
+  scale: 282,
   small: false,
   sides: ["left", "left", "left", "left", "below", "right"],
 };
 const narrow: Layout = {
   width: 342,
-  height: 316,
-  middle: [109, 173],
-  scale: 262,
-  enter: [184, 8],
+  height: 364,
+  middle: [119, 196],
+  scale: 304,
   small: true,
   sides: ["right", "right", "above", "right", "below", "above"],
 };
@@ -174,7 +170,7 @@ const placeOf = ({ middle, scale }: Layout, [x, y]: Point): Point => [
   middle[1] - y * scale,
 ];
 
-/** A sentence beside its dot, with room for a score behind it. */
+/** A sentence beside its dot, with room for a score at the far end. */
 interface Label {
   dot: Point;
   /** Where its first letter stands. */
@@ -192,22 +188,28 @@ function labelOf(
 ): Label {
   const dot = placeOf(l, place);
   const long = text.length * (l.small ? 7.2 : 7.8);
-  const w = long + (scored ? 38 : 0);
+  const room = scored ? 43 : 0;
+  const w = long + room;
+  // Above a dot near the edge there is only room to its left.
+  const last = l.width - 12 - w;
+  const pushed = side === "above" && dot[0] - 6 > last;
+  // The sentence ends at its dot, so the score comes first.
+  const ends = side === "left" || side === "below" || pushed;
   const [x, y] = {
     left: [dot[0] - 12 - w, dot[1] + 4],
     right: [dot[0] + 12, dot[1] + 4],
-    above: [Math.min(dot[0] - 6, l.width - 12 - w), dot[1] - 11],
-    below: [dot[0] + 12 - w, dot[1] + 21],
+    above: [pushed ? last : dot[0] - 6, dot[1] - 13],
+    below: [dot[0] + 12 - w, dot[1] + 26],
   }[side] as [number, number];
   const [top, bottom] = [
-    Math.min(dot[1] - 5, y - 10),
-    Math.max(dot[1] + 5, y + 4),
+    Math.min(dot[1] - 6, y - 12),
+    Math.max(dot[1] + 6, y + 5),
   ];
   const from = Math.min(dot[0] - 5, x);
   return {
     dot,
-    at: [x, y],
-    score: [x + long + 9, y],
+    at: [ends ? x + room : x, y],
+    score: [ends ? x : x + long + 14, y],
     box: {
       x: from,
       y: top,
@@ -227,11 +229,8 @@ const around = (boxes: readonly Box[]): Box => {
     h: Math.max(...boxes.map((box) => box.y + box.h)) - y,
   };
 };
-const between = ([x, y]: Point, [toX, toY]: Point) =>
-  `M${x} ${y}L${toX} ${toY}`;
-
 function Pictured({ l, state }: { l: Layout; state: State }) {
-  const { way, scored, focus } = state;
+  const { shown, scored, focus } = state;
   const search = searches[state.search]!;
   const labels = saved.map(({ says, at }, i) =>
     labelOf(l, at, says, l.sides[i]!, true),
@@ -245,42 +244,38 @@ function Pictured({ l, state }: { l: Layout; state: State }) {
   );
   const order = ranked(search);
   const closest = order.at(-1)!;
-  /** The one that is compared now. In the end that is the closest one. */
-  const compared = scored > 0 ? labels[order[scored - 1]!]! : null;
+  const best = labels[closest]!;
   const all = scored === saved.length;
-  // Down first and then to its side, where no sentence is in the way.
-  const [x, y] = placeOn(
-    [l.enter, [l.enter[0], asked.dot[1]], asked.dot],
-    way * way * (3 - 2 * way),
-  );
-  const spots: Record<Place, Box | null> = {
-    // The terminal is above the map, and has its own red box.
-    sql: null,
-    search: around([asked.box]),
-    found: around([
-      ...search.near.map((i) => labels[i]!.box),
-      ...(search.near.length > 1 ? [asked.box] : []),
-    ]),
-  };
+  const current = order[scored - 1];
+  // A wandering line suggests a distance the projection cannot measure. Only
+  // connect the winning pair. The weak match calls attention to its score.
+  const found =
+    search.near.length > 1
+      ? around([...search.near.map((i) => labels[i]!.box), asked.box])
+      : { x: best.score[0] - 1, y: best.score[1] - 11, w: 31, h: 15 };
   return (
     <>
       <Screen
         box={{ x: 0, y: 0, w: l.width, h: l.height }}
         title="Saved sentences"
-        note={scored > 0 ? "score: cosine similarity" : undefined}
+        note={scored > 0 ? "cosine similarity" : undefined}
       />
-      {compared && (
-        <path
-          className={all ? "lit" : "wire"}
-          d={between(asked.dot, compared.dot)}
-        />
+      {all && (
+        <path className="lit" d={pathOf(between(asked.dot, best.dot, 7, 5))} />
       )}
-      {way > 0 && <circle className="grain" cx={x} cy={y} r={7} />}
+      {shown && (
+        <circle className="grain" cx={asked.dot[0]} cy={asked.dot[1]} r={7} />
+      )}
       {saved.map(({ says }, i) => {
         const { dot, at, score } = labels[i]!;
         return (
           <g key={says}>
-            <circle className="mark" cx={dot[0]} cy={dot[1]} r={5} />
+            <circle
+              className="mark"
+              cx={dot[0]}
+              cy={dot[1]}
+              r={!all && i === current ? 6 : 5}
+            />
             <g className="row" data-small={l.small || undefined}>
               <text x={at[0]} y={at[1]} data-clear>
                 {says}
@@ -289,7 +284,7 @@ function Pictured({ l, state }: { l: Layout; state: State }) {
             {order.indexOf(i) < scored && (
               <text
                 className="tick"
-                data-hot={(all && i === closest) || undefined}
+                data-hot={i === current || undefined}
                 data-clear
                 x={score[0]}
                 y={score[1]}
@@ -300,7 +295,7 @@ function Pictured({ l, state }: { l: Layout; state: State }) {
           </g>
         );
       })}
-      {way === 1 && (
+      {shown && (
         <text
           className="tick"
           data-hot
@@ -311,7 +306,11 @@ function Pictured({ l, state }: { l: Layout; state: State }) {
           {search.says}
         </text>
       )}
-      <Spot box={focus && spots[focus]} />
+      <Spots
+        key={state.search}
+        focus={focus}
+        boxes={{ search: around([asked.box]), found }}
+      />
     </>
   );
 }
@@ -319,9 +318,17 @@ function Pictured({ l, state }: { l: Layout; state: State }) {
 /** A map of saved sentences, and where a search lands on it. */
 export function Near() {
   const { find, ...live } = useMap();
+  const search = searches[live.state.search]!;
+  const first = ranked(search).at(-1)!;
   return (
     <Stage<Place, State, Layout>
-      label="A terminal turns the search “a purring pet” into 768 numbers. On a map of six saved sentences it lands beside “a sleeping cat”, with a score of 0.47, and “a tiny puppy”, with 0.42. The other four, about drinks and transport, score 0.26 or less."
+      label={`The model encodes “${search.says}” as 768 numbers. Of the six saved sentences, “${saved[first]!.says}” has the highest cosine similarity, ${search.scores[first]!.toFixed(2)}. ${ranked(
+        search,
+      )
+        .reverse()
+        .slice(1)
+        .map((i) => saved[i]!.says + " " + search.scores[i]!.toFixed(2))
+        .join(", ")}.`}
       live={live}
       layouts={{ wide, narrow }}
       rows={2}

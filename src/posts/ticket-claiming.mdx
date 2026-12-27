@@ -10,30 +10,20 @@ interviewQuestion: true
 
 import { TwoClaims } from "./ticket-claiming";
 
-Build a service for 100 numbered tickets. Anybody can list the ones that are left, and try to claim one:
+Build a service for 100 numbered tickets. Anyone can list the available tickets and try to claim one.
 
 ```http
 GET /tickets?status=unclaimed
 POST /tickets/7/claim
 ```
 
-A claim answers `true` or `false`, and no ticket may go to two people.
+A claim returns `true` or `false`. Two clients must never get `true` for the same ticket.
 
-## One server, one request at a time
-
-A map from each ticket to its owner is enough. If the ticket has no owner, write down the client and answer `true`.
-
-## One server, many requests
-
-Two requests can both see that ticket 7 is free, and both write down their client. Looking and writing have to happen as one step, for example under a lock.
-
-## Many servers
-
-A lock inside one server doesn't stop the others. Both can look before either of them writes:
+On one server, a lock can protect the check and the change of owner. With two servers, each can hold its own lock and still see ticket 7 as free.
 
 <TwoClaims />
 
-So the look and the write have to be one statement, and the database decides who was first:
+Put the check in the write. Both servers run the same statement with their own client ID.
 
 ```sql {3}
 UPDATE tickets
@@ -41,8 +31,6 @@ SET owner = 'client-42'
 WHERE id = 7 AND owner IS NULL;
 ```
 
-The database [lets one of them write at a time](https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html), so the second one finds an owner and changes nothing. One changed row means `true`, and none means `false`. This is a small case of [optimistic locking](/optimistic-locking).
+[InnoDB locks the row](https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html) during the update. Once the first claim commits, the second finds an owner. One changed row means `true`. Zero means `false`.
 
-## Many regions
-
-Give every ticket a [home region](/multi-region-data), and send each claim there. People far away wait a little longer, but there is still one place that decides.
+Across regions, route claims for a ticket to its [home region](/multi-region-data) so the same database decides who gets it.

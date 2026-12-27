@@ -1,22 +1,20 @@
 import { Button, Switch } from "~/pieces";
-import { Screen } from "~/pieces/screen";
+import { Check, Screen } from "~/pieces/screen";
 import {
+  close,
   Ground,
+  lineOf,
   middle,
-  Packet,
-  pathOf,
-  Port,
-  rect,
   Row,
-  Spot,
+  Spots,
   Stage,
-  Trail,
   useServer,
   type Box,
   type Live,
   type Point,
   type Tools,
 } from "~/pieces/server";
+import { effectsOf, Flows, mover, type Going } from "~/pieces/systems";
 
 /** What you ask for, and the steps that it takes. It is an example. */
 const task = (n: number) =>
@@ -33,11 +31,16 @@ const task = (n: number) =>
       };
 
 type Place =
-  | "phone"
-  | "session"
-  /** The steps that the session did while the phone was away. */
-  | "alone"
-  | "signal";
+  | "mac"
+  /** What is typed on the phone. */
+  | "typed"
+  /** The top of the phone, which says whether it has a signal. */
+  | "signal"
+  /** The newest steps, in the session and on the phone. */
+  | "new"
+  | "shown";
+/** Where things travel. Each way is named after its end. */
+type Way = "session" | "phone";
 interface Step {
   /** In minutes after nine. */
   time: number;
@@ -49,34 +52,40 @@ interface State extends Live<Place> {
   /** What the session has done, and what it still has to do. */
   log: readonly Step[];
   todo: readonly string[];
-  /** How many steps the phone knows about. */
+  /** How many of its steps the phone has shown. */
   seen: number;
-  /** The first step that the phone wasn't there for. */
-  missed: number;
-  /** What is typed on the phone, and hasn't been sent. */
-  draft: string;
+  /** The first of the newest steps. Those are the last one, or all that the phone missed. */
+  news: number;
+  /** How much of the next task is typed on the phone, from 0 to 1. */
+  draft: number;
   signal: boolean;
   /** In minutes after nine. */
   clock: number;
+  events: readonly Going<Way>[];
 }
 /** Some steps take longer than others. */
 const minutesOf = (step: string) => (/^(Edit|\$)/.test(step) ? 2 : 1);
 const clockOf = (minutes: number) =>
   `${9 + Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
-const words = ["no", "one", "two", "three", "four"];
+/** "this step" for one of them, and "these three steps" for more. */
+const count = (steps: number, one: string, more: string) =>
+  steps === 1
+    ? `${one} step`
+    : `${more} ${["two", "three", "four"][steps - 2] ?? steps} steps`;
 const without = (steps: number) =>
-  `The phone has no signal, and the session did ${steps === 1 ? "this step" : `these ${words[steps] ?? steps} steps`} without it.`;
+  `The phone has no signal, and the session did ${count(steps, "this", "these")} without it.`;
 
 const fresh: State = {
   lines: [],
   flights: [],
+  events: [],
   busy: false,
   tasks: 0,
   log: [],
   todo: [],
   seen: 0,
-  missed: 0,
-  draft: "",
+  news: 0,
+  draft: 0,
   signal: true,
   clock: 0,
   focus: null,
@@ -87,147 +96,189 @@ const half: State = {
   ...fresh,
   tasks: 1,
   log: [`> ${task(0).ask}`, ...task(0).steps].map((text, i) => ({
-    time: [2, 3, 5, 7, 8][i]!,
+    time: [1, 2, 4, 6, 7][i]!,
     text,
   })),
   seen: 2,
-  missed: 2,
+  news: 2,
   signal: false,
-  clock: 8,
-  focus: "alone",
+  clock: 7,
+  focus: "new",
   says: without(3),
 };
 
 function useWalk() {
   const { state, now, set, run, stop } = useServer<Place, State>(half);
+  const step = mover<Place, Way, State>(set, { session: 1000, phone: 1000 });
 
-  /** The session does one more thing. The phone sees it, if it is there. */
-  const step = (text: string) => {
-    const { log, seen, missed, signal } = now.current;
-    const clock = now.current.clock + minutesOf(text);
-    const next = [...log, { time: clock, text }];
+  /** The session does the next thing. */
+  const next = () => {
+    const { todo, log, seen, news } = now.current;
+    const [text, ...rest] = todo;
+    const clock = now.current.clock + minutesOf(text!);
     set({
-      log: next,
+      todo: rest,
+      log: [...log, { time: clock, text: text! }],
       clock,
-      seen: signal ? next.length : seen,
-      missed: signal && missed === log.length ? next.length : missed,
+      news: seen === log.length ? seen : news,
     });
   };
-  /** The session does what is left. It doesn't need the phone for that. */
-  const work = async ({ look, pause }: Tools<Place>, most = Infinity) => {
+  /** It does what is left, and doesn't need the phone for that. */
+  const work = async (tools: Tools<Place>, most = Infinity) => {
+    const { look, pause } = tools;
     for (let i = 0; i < most && now.current.todo.length; i++) {
-      const [text, ...todo] = now.current.todo;
-      await pause(i ? 1500 : 700);
-      set({ todo });
-      step(text!);
-      if (!now.current.signal)
-        set({
-          focus: "alone",
-          says: "The session goes on. It runs on the Mac mini, not on the phone.",
+      await pause(i ? 1000 : 700);
+      next();
+      if (now.current.signal) {
+        await look(
+          "new",
+          "The session gets to work, and the phone shows it.",
+          800,
+        );
+        await step(tools, null, ["new", "shown"], {
+          to: "phone",
+          there: { seen: now.current.log.length },
         });
+      } else
+        await look(
+          "new",
+          "The session goes on. It runs on the Mac mini, not on the phone.",
+          600,
+        );
     }
-    const { signal, log, missed, todo } = now.current;
+    const { signal, log, seen, todo } = now.current;
     if (todo.length) return;
-    await pause(1500);
+    await pause(1200);
     if (signal)
       await look(
-        "session",
+        "mac",
         "The phone only shows the session. The work is on the Mac mini.",
         0,
       );
-    else if (log.length > missed)
-      await look("alone", without(log.length - missed), 0);
-  };
-  /** Sends what was typed on the phone, if there is a signal. */
-  const ask = async ({ look, send }: Tools<Place>) => {
-    if (!now.current.signal) {
-      await look("phone", "Without a signal, the phone can’t send it yet.", 0);
-      return false;
-    }
-    const { draft, tasks, clock, log } = now.current;
-    set({ draft: "", missed: log.length });
-    await send("phone", "session", `> ${draft.split(" ")[0]} …`, { ms: 1900 });
-    set({ clock: clock + 1, tasks: tasks + 1, todo: task(tasks).steps });
-    step(`> ${draft}`);
-    await look(
-      "session",
-      "The session gets to work, and the phone shows it.",
-      700,
-    );
-    return true;
+    else await look("new", without(log.length - seen), 0);
   };
   const type = async ({ look, over }: Tools<Place>) => {
-    const { ask, says } = task(now.current.tasks);
-    await look("phone", says, 500);
-    await over(ask.length * 60, (at) =>
-      set({ draft: ask.slice(0, Math.round(at * ask.length)) }),
+    const { tasks, draft } = now.current;
+    const { ask, says } = task(tasks);
+    await look("typed", says, 500);
+    await over(ask.length * 60 * (1 - draft), (at) =>
+      set({ draft: draft + (1 - draft) * at }),
     );
   };
-  /** Brings the phone everything that it missed. */
-  const catchUp = async ({ look, send }: Tools<Place>) => {
-    const { log, seen } = now.current;
-    const missed = log.length - seen;
-    if (!missed) return;
-    await send(
-      "session",
-      "phone",
-      missed === 1 ? "1 step" : `${missed} steps`,
-      {
-        ms: 2000,
+  /** Sends what is typed on the phone, if there is a signal. */
+  const ask = async (tools: Tools<Place>, says: string | null = null) => {
+    const { signal, tasks, log } = now.current;
+    if (!signal) {
+      await tools.look(
+        "typed",
+        "Without a signal, the phone can’t send it yet.",
+        0,
+      );
+      return;
+    }
+    const time = now.current.clock + 1;
+    const all = [...log, { time, text: `> ${task(tasks).ask}` }];
+    await step(tools, says, ["typed", "new"], {
+      to: "session",
+      there: {
+        log: all,
+        // The phone has shown it since it was typed.
+        seen: all.length,
+        news: log.length,
+        draft: 0,
+        clock: time,
+        tasks: tasks + 1,
+        todo: task(tasks).steps,
       },
+    });
+    await work(tools);
+  };
+  /** Brings the phone every step that it missed, one after the other. */
+  const catchUp = async (tools: Tools<Place>) => {
+    const { log, seen, draft, todo } = now.current;
+    const missed = log.slice(seen);
+    if (!missed.length) return;
+    await step(
+      tools,
+      `It gets ${count(missed.length, "the", "the")} that it missed.`,
+      ["new", "shown"],
+      ...missed.map((_, i) => ({
+        to: "phone" as const,
+        wait: i * 600,
+        there: { seen: seen + i + 1 },
+      })),
     );
-    set({ seen: log.length });
-    await look(
-      "phone",
+    await tools.look(
+      "shown",
       "Everything is there. The session never stopped.",
-      now.current.draft || now.current.todo.length ? 2000 : 0,
+      draft || todo.length ? 2000 : 0,
     );
   };
 
-  const press = () =>
-    run(async (tools) => {
-      if (!now.current.draft) await type(tools);
-      if (await ask(tools)) await work(tools);
-    });
   /** What happens once the signal has come or gone. */
   const go = async (tools: Tools<Place>) => {
-    const { signal, clock, todo, draft } = now.current;
+    const { look } = tools;
+    const { signal, clock, todo, log, seen } = now.current;
     if (signal) {
       set({ clock: clock + 7 });
-      await tools.look("signal", "The phone connects again.", 1300);
+      await look("signal", "The phone connects again.", 1500);
       await catchUp(tools);
-      if (draft) await ask(tools);
-      if (now.current.todo.length) await work(tools);
-      return;
-    }
-    if (!todo.length) {
-      await tools.look(
+      if (now.current.draft) {
+        await type(tools);
+        await ask(tools);
+      } else if (todo.length) await work(tools);
+    } else if (todo.length) {
+      await look("signal", "Then the phone loses its signal.", 1700);
+      await work(tools);
+    } else if (log.length > seen)
+      await look("new", without(log.length - seen), 0);
+    else
+      await look(
         "signal",
         "The phone has no signal. The session waits on the Mac mini.",
         0,
       );
-      return;
-    }
-    await tools.look("signal", "Then the phone loses its signal.", 1500);
-    await work(tools);
   };
-  const lose = () => set({ signal: false, missed: now.current.log.length });
+  /** From now on, the phone misses everything that it hasn't shown yet. */
+  const lose = () => set({ signal: false, news: now.current.seen });
+
+  const press = () => {
+    // What is going on is done at once, so that no step gets lost.
+    while (now.current.todo.length) next();
+    const { signal, log, seen } = now.current;
+    set({ events: [], seen: signal ? log.length : seen });
+    return run(async (tools) => {
+      await type(tools);
+      await ask(tools);
+    });
+  };
   const turn = (signal: boolean) => {
-    set({ flights: [] });
+    set({ events: [] });
     if (signal) set({ signal });
     else lose();
     return run(go);
   };
-
   const play = () =>
     run(async (tools) => {
+      await tools.look("mac", fresh.says, 2200);
       await type(tools);
-      await ask(tools);
+      const { ask: text, steps } = task(0);
+      await step(tools, null, ["typed", "new"], {
+        to: "session",
+        there: {
+          log: [{ time: 1, text: `> ${text}` }],
+          seen: 1,
+          draft: 0,
+          clock: 1,
+          tasks: 1,
+          todo: steps,
+        },
+      });
       await work(tools, 1);
-      await tools.pause(1500);
+      await tools.pause(1200);
       lose();
       await go(tools);
-      await tools.pause(1800);
+      await tools.pause(2200);
       set({ signal: true });
       await go(tools);
     });
@@ -250,122 +301,148 @@ interface Layout {
   height: number;
   board: Box;
   session: Box;
-  /** How many steps the session has room for, how far apart, and how small. */
-  rows: number;
-  step: number;
-  small: boolean;
-  mac: Box;
-  names: readonly [Point, Point];
   phone: Box;
   /** The phone goes on below the picture. */
   cut: boolean;
-  /** From the phone to the Mac mini, and from there to the session. */
-  outside: readonly Point[];
-  inside: readonly Point[];
-  port: Box;
-  /** Where it says whether there is a signal. */
-  signal: Point;
-  link: Box;
+  /** How many rows there is room for. */
+  rows: Readonly<Record<Way, number>>;
+  mac: Box;
+  names: readonly [Point, Point];
+  /**
+   * From the phone to the session. After 104 or 124 the dashes of both directions
+   * lie on each other.
+   */
+  way: readonly [Point, Point];
+  /** What connects them. */
+  link: Point;
 }
 const wide: Layout = {
   width: 644,
   height: 300,
-  board: { x: 252, y: 0, w: 392, h: 300 },
-  session: { x: 264, y: 12, w: 368, h: 190 },
-  rows: 6,
-  step: 24,
-  small: false,
-  mac: { x: 292, y: 224, w: 148, h: 56 },
-  names: [
-    [458, 249],
-    [458, 268],
-  ],
-  phone: { x: 0, y: 0, w: 160, h: 300 },
+  board: { x: 256, y: 0, w: 388, h: 300 },
+  session: { x: 268, y: 12, w: 364, h: 196 },
+  phone: { x: 0, y: 0, w: 164, h: 300 },
   cut: false,
-  outside: [
-    [160, 252],
-    [366, 252],
+  rows: { session: 7, phone: 10 },
+  mac: { x: 296, y: 228, w: 148, h: 54 },
+  names: [
+    [462, 252],
+    [462, 271],
   ],
-  inside: [
-    [366, 252],
-    [366, 202],
+  way: [
+    [164, 110],
+    [268, 110],
   ],
-  port: { x: 241, y: 241, w: 22, h: 22 },
-  signal: [206, 281],
-  link: { x: 176, y: 237, w: 60, h: 50 },
+  link: [196, 131],
 };
 const narrow: Layout = {
   width: 342,
-  height: 476,
+  height: 478,
   board: { x: 0, y: 0, w: 342, h: 232 },
   session: { x: 10, y: 10, w: 322, h: 152 },
-  rows: 5,
-  step: 22,
-  small: true,
-  mac: { x: 113, y: 178, w: 116, h: 44 },
-  names: [
-    [24, 205],
-    [248, 205],
-  ],
-  phone: { x: 78, y: 284, w: 186, h: 192 },
+  phone: { x: 78, y: 286, w: 186, h: 192 },
   cut: true,
-  outside: [
-    [171, 284],
-    [171, 200],
+  rows: { session: 5, phone: 6 },
+  mac: { x: 28, y: 177, w: 116, h: 42 },
+  names: [
+    [198, 195],
+    [198, 214],
   ],
-  inside: [
-    [171, 200],
+  way: [
+    [171, 286],
     [171, 162],
   ],
-  port: { x: 160, y: 222, w: 22, h: 18 },
-  signal: [222, 265],
-  link: { x: 154, y: 246, w: 104, h: 30 },
+  link: [182, 264],
 };
 
-/** The rows of a narrow screen. A long step goes on in the next row. */
-function wrapped(steps: readonly Step[], letters: number) {
-  return steps.flatMap(({ text }, step) => {
-    const rows = [""];
-    for (const word of text.split(" ")) {
-      const longer = rows.at(-1) ? `${rows.at(-1)} ${word}` : word;
-      if (longer.length <= letters) rows[rows.length - 1] = longer;
-      else rows.push(`\u00a0\u00a0${word}`);
-    }
-    return rows.map((row, i) => ({ key: `${step} ${i}`, step, row }));
-  });
+const row = { small: true, roomy: true } as const;
+/** Where the rows are, below the title of the session and the top of the phone. */
+const rowsIn = (l: Layout): Readonly<Record<Way, Box>> => ({
+  session: { ...l.session, y: l.session.y + 14 },
+  phone: {
+    ...l.phone,
+    x: l.phone.x + 11,
+    y: l.phone.y + 20,
+    w: l.phone.w - 22,
+  },
+});
+/** The red box around so many rows, from the first one. */
+const around = (box: Box, first: number, rows: number): Box => {
+  const { h, ...line } = close(lineOf(box, Math.max(first, 0)));
+  return { ...line, h: h + (rows - 1 + Math.min(first, 0)) * 22 };
+};
+/** A row, and a green check mark if it says that the tests pass. */
+function Told({
+  text,
+  ...rest
+}: { text: string } & Omit<Parameters<typeof Row>[0], "text">) {
+  const { x, y, w, h } = lineOf(rest.box, rest.line);
+  return (
+    <>
+      <Row {...rest} {...row} text={text} />
+      {text.endsWith(" 0 fail") && <Check small x={x + w - 11} y={y + h / 2} />}
+    </>
+  );
 }
 
-function Phone({ box, cut, state }: { box: Box; cut: boolean; state: State }) {
-  const { log, seen, missed, draft, signal, clock } = state;
-  const { x, y, w, h } = box;
+/** The rows of a step on a phone. A long one goes on in the next row. */
+function wrapped(text: string, letters: number) {
+  const rows = [""];
+  for (const word of text.split(" ")) {
+    const longer = rows.at(-1) ? `${rows.at(-1)} ${word}` : word;
+    if (longer.length <= letters) rows[rows.length - 1] = longer;
+    else rows.push(`\u00a0\u00a0${word}`);
+  }
+  return rows;
+}
+/** What the phone shows: the steps that it knows, and what is typed. */
+function shownOn(l: Layout, { log, seen, tasks, draft, focus }: State) {
+  const letters = Math.floor((rowsIn(l).phone.w - 14) / 7.2);
+  const known = log
+    .slice(0, seen)
+    .flatMap(({ text }, step) =>
+      wrapped(text, letters).map((text, i) => ({ step, i, text })),
+    );
+  const ask = wrapped(`> ${task(tasks).ask}`, letters);
+  let left = Math.round(draft * ask.join("").length);
+  const typed = ask.map((text, i) => {
+    const part = text.slice(0, Math.max(left, 0));
+    left -= text.length;
+    return { step: seen, i, text: part };
+  });
+  const all = draft || focus === "typed" ? [...known, ...typed] : known;
+  return all.slice(-l.rows.phone);
+}
+
+function Phone({ l, state }: { l: Layout; state: State }) {
+  const { log, seen, news, signal, clock, events } = state;
+  const { x, y, w, h } = l.phone;
   const [edge, r] = [7, 26];
-  const known = log.slice(0, seen);
-  const typed = draft ? [{ time: clock, text: `> ${draft}` }] : [];
-  const rows = wrapped([...known, ...typed], Math.floor((w - 34) / 7.3));
+  const { written } = effectsOf(events);
   const shape = (inset: number, round: number) => {
     const [left, right, top] = [x + inset, x + w - inset, y + inset];
-    const end = cut ? y + h : y + h - inset;
-    const corner = cut ? 0 : round;
-    return `M${left} ${end - corner}V${top + round}a${round} ${round} 0 0 1 ${round}-${round}H${right - round}a${round} ${round} 0 0 1 ${round} ${round}V${end - corner}${cut ? "" : `a${round} ${round} 0 0 1-${round} ${round}H${left + round}a${round} ${round} 0 0 1-${round}-${round}`}z`;
+    const end = l.cut ? y + h : y + h - inset;
+    const corner = l.cut ? 0 : round;
+    return `M${left} ${end - corner}V${top + round}a${round} ${round} 0 0 1 ${round}-${round}H${right - round}a${round} ${round} 0 0 1 ${round} ${round}V${end - corner}${l.cut ? "" : `a${round} ${round} 0 0 1-${round} ${round}H${left + round}a${round} ${round} 0 0 1-${round}-${round}`}z`;
   };
   return (
     <>
       <path className="switch" d={shape(0, r)} />
       <path className="chip" d={shape(edge, r - edge)} />
       <g className="row" data-small="">
-        <text x={x + 22} y={y + 29}>
+        <text x={x + 19} y={y + 29}>
           {clockOf(clock)}
         </text>
       </g>
       {!signal && (
-        <text className="aside" x={x + w - 46} y={y + 29} textAnchor="end">
+        <text className="aside" x={x + w - 44} y={y + 29} textAnchor="end">
           No signal
         </text>
       )}
       {[4, 6, 8, 10].map((tall, i) => (
         <rect
           key={tall}
-          x={x + w - 40 + i * 5}
+          x={x + w - 38 + i * 5}
           y={y + 29 - tall}
           width={3.5}
           height={tall}
@@ -373,23 +450,24 @@ function Phone({ box, cut, state }: { box: Box; cut: boolean; state: State }) {
           fill={signal ? "#fdfdfc" : "#5d5b54"}
         />
       ))}
-      {!cut && (
+      {!l.cut && (
         <path
-          d={`M${middle(box) - 24} ${y + h - 15}h48`}
+          d={`M${middle(l.phone) - 24} ${y + h - 15}h48`}
           stroke="#5d5b54"
           strokeWidth={3}
           strokeLinecap="round"
         />
       )}
-      {rows.slice(-7).map(({ key, step, row }, line) => (
-        <Row
-          key={key}
-          box={{ x: x + 9, y: y + 20, w: w - 18, h }}
+      {shownOn(l, state).map(({ step, i, text }, line) => (
+        <Told
+          key={`${step} ${i}`}
+          box={rowsIn(l).phone}
           line={line}
-          text={row}
-          hot={step >= missed && step < seen}
+          text={text}
+          written={step === seen - 1 ? written("phone") : 1}
+          // What was typed here is not new to it.
+          hot={step >= news && step < seen && !log[step]!.text.startsWith(">")}
           dim={!signal && step < seen}
-          small
         />
       ))}
     </>
@@ -419,62 +497,37 @@ function MacMini({ box: { x, y, w, h } }: { box: Box }) {
 }
 
 function Pictured({ l, state }: { l: Layout; state: State }) {
-  const { log, missed, signal, flights, focus } = state;
-  const { session, step, small } = l;
-  const way = [...l.outside, ...l.inside];
-  const trips = flights.map(({ from, to, text, at }) => ({
-    key: `${from} ${to}`,
-    points: from === "phone" ? way : way.toReversed(),
-    text,
-    at,
-  }));
-  const skip = Math.max(0, log.length - l.rows);
-  const inside = { ...session, y: session.y + 14 };
-  const first = Math.max(missed - skip, 0);
-  const edge = small ? 7 : 9;
-  const spots: Record<Place, Box> = {
-    phone: l.phone,
-    session,
-    alone: {
-      x: session.x + edge,
-      y: inside.y + 26 + first * step,
-      w: session.w - 2 * edge,
-      h: Math.max(log.length - skip - first, 1) * step - 9,
-    },
-    signal: l.link,
-  };
+  const { log, news, seen, signal, events, focus } = state;
+  const { on, written } = effectsOf(events);
+  const inside = rowsIn(l);
+  const skip = Math.max(0, log.length - l.rows.session);
+  const shown = shownOn(l, state);
+  /** The rows of the phone from this step on. */
+  const from = (step: number, rows = shown.filter((r) => r.step >= step)) =>
+    around(inside.phone, shown.length - rows.length, rows.length);
+  const { x, y, w } = l.phone;
   return (
     <>
       <Ground box={l.board} />
-      <path className="cable" d={pathOf(l.inside)} />
-      <path
-        className="cable"
-        d={pathOf(l.outside)}
-        strokeDasharray={signal ? undefined : "5 7"}
-        opacity={signal ? 1 : 0.55}
+      <Flows
+        lines={[
+          { points: l.way, off: !signal, events: on("session") },
+          { points: l.way.toReversed(), off: !signal, events: on("phone") },
+        ]}
       />
-      {trips.map(({ key, points, at }) => (
-        <Trail key={key} {...{ points, at }} />
-      ))}
-      <Port box={l.port} />
-      <text
-        className="place"
-        x={l.signal[0]}
-        y={l.signal[1]}
-        textAnchor="middle"
-      >
-        {signal ? "connected" : "no signal"}
+      <text className="place" x={l.link[0]} y={l.link[1]}>
+        SSH
       </text>
 
-      <Screen box={session} title="Rex session" />
+      <Screen box={l.session} title="Rex session" />
       {log.slice(skip).map(({ time, text }, line) => (
-        <Row
+        <Told
           key={skip + line}
-          box={inside}
-          line={(line * step) / (small ? 18 : 21)}
-          text={`${clockOf(time)}  ${text}`}
-          hot={skip + line >= missed}
-          small={small}
+          box={inside.session}
+          line={line}
+          text={`${clockOf(time)}\u00a0\u00a0${text}`}
+          written={skip + line === log.length - 1 ? written("session") : 1}
+          hot={skip + line >= news}
         />
       ))}
       <MacMini box={l.mac} />
@@ -488,12 +541,22 @@ function Pictured({ l, state }: { l: Layout; state: State }) {
           {text}
         </text>
       ))}
-      <Phone box={l.phone} cut={l.cut} state={state} />
+      <Phone {...{ l, state }} />
 
-      <Spot box={focus && spots[focus]} />
-      {trips.map(({ key, points, at, text }) => (
-        <Packet key={key} {...{ points, at, text }} w={74} />
-      ))}
+      <Spots
+        focus={focus}
+        boxes={{
+          mac: l.mac,
+          typed: from(seen),
+          signal: { x: x + 17, y: y + 18, w: w - 34, h: 14 },
+          new: around(
+            inside.session,
+            news - skip,
+            Math.max(log.length - news, 1),
+          ),
+          shown: from(news),
+        }}
+      />
     </>
   );
 }
@@ -501,7 +564,6 @@ function Pictured({ l, state }: { l: Layout; state: State }) {
 /** A session that goes on while the phone that shows it is away. */
 export function Walk() {
   const { press, turn, ...live } = useWalk();
-  const { busy, signal } = live.state;
   return (
     <Stage<Place, State, Layout>
       label="A session on a Mac mini, and a phone that shows the same session as long as it has a signal"
@@ -509,10 +571,12 @@ export function Walk() {
       layouts={{ wide, narrow }}
       draw={(l) => <Pictured l={l} state={live.state} />}
     >
-      <Button working={busy} onClick={press}>
-        Ask from the phone
-      </Button>
-      <Switch label="The phone has a signal" on={signal} onChange={turn} />
+      <Button onClick={press}>Ask from the phone</Button>
+      <Switch
+        label="The phone has a signal"
+        on={live.state.signal}
+        onChange={turn}
+      />
     </Stage>
   );
 }

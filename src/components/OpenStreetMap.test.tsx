@@ -44,7 +44,7 @@ const pictures = () =>
     ({ src }) => src,
   );
 const lines = () =>
-  [...document.querySelectorAll(".osm-requests > div")].map(
+  [...document.querySelectorAll(".osm-list > label")].map(
     (line) => line.textContent,
   );
 const squares = () => [...document.querySelectorAll(".osm-squares > div")];
@@ -57,7 +57,8 @@ const moveLeft = () => {
 };
 async function open() {
   render(<OpenStreetMap />);
-  await waitFor(() => expect(pictures().length).toBeGreaterThan(0));
+  // The sentence comes a moment after the pictures.
+  await waitFor(() => expect(says()).toMatch(/Zoom or drag/));
 }
 
 it("asks for the 12 pictures that show, and for no others", async () => {
@@ -71,13 +72,13 @@ it("asks for the 12 pictures that show, and for no others", async () => {
     ),
   );
   expect(says()).toBe(
-    "12 squares fill the map, so the browser asked for 12 pictures.",
+    "Zoom or drag the map. Choose a request to find its tile.",
   );
 });
 
 it("puts a border around every picture, with its address", async () => {
   await open();
-  expect(squares()).toHaveLength(0);
+  expect(squares()).toHaveLength(1);
   showSquares();
   expect(squares()).toHaveLength(12);
   const addresses = squares()
@@ -89,7 +90,7 @@ it("puts a border around every picture, with its address", async () => {
       `https://tile.openstreetmap.org/${address}.png`,
     );
   showSquares();
-  expect(squares()).toHaveLength(0);
+  expect(squares()).toHaveLength(1);
 });
 
 it("asks only for the pictures that come into view", async () => {
@@ -98,25 +99,29 @@ it("asks only for the pictures that come into view", async () => {
   for (const picture of document.querySelectorAll(".leaflet-tile"))
     fireEvent.load(picture);
   const isNew = (e: Element) => e.hasAttribute("data-new");
-  expect(squares().filter(isNew)).toHaveLength(0);
+  expect(squares().filter(isNew)).toHaveLength(12);
 
   moveLeft();
   await waitFor(() =>
     expect(says()).toBe(
-      "3 new squares came into view, so the browser asked for 3 more.",
+      "Leaflet requested the tiles that came into view along the edge.",
     ),
   );
   expect(squares().filter(isNew)).toHaveLength(3);
-  expect(lines().slice(1).toSorted()).toEqual([
-    "GET /16/35207/21491.png(pending)",
-    "GET /16/35207/21492.png(pending)",
-    "GET /16/35207/21493.png(pending)",
+  expect(lines().toSorted()).toEqual([
+    "GET /16/35207/21491.pngwaiting",
+    "GET /16/35207/21492.pngwaiting",
+    "GET /16/35207/21493.pngwaiting",
   ]);
 
+  // A new tile can start loading before Leaflet accepts the next key.
+  await waitFor(() =>
+    expect(document.querySelector(".leaflet-pan-anim")).toBeNull(),
+  );
   fireEvent.keyDown(document, { keyCode: 39 });
   await waitFor(() =>
     expect(says()).toBe(
-      "No new square came into view, so the browser asked for nothing.",
+      "Leaflet already has every tile in view. It asked for nothing new.",
     ),
   );
   expect(pictures()).toHaveLength(15);
@@ -135,7 +140,7 @@ it("keeps its sentence when the window gets another size", async () => {
   await resize(600);
   expect(says()).toBe(before);
   await resize(1200);
-  expect(says()).toMatch(/^\d+ new squares came into view/);
+  expect(says()).toMatch(/came into view along the edge/);
 });
 
 it("shows what came back for a picture", async () => {
@@ -144,7 +149,7 @@ it("shows what came back for a picture", async () => {
   const name = pictures().at(-1)!;
   const path = new URL(name).pathname;
   const picture = document.querySelector(`[src="${name}"]`)!;
-  expect(last()).toBe(`GET ${path}(pending)`);
+  expect(last()).toBe(`GET ${path}waiting`);
   fireEvent.load(picture);
   expect(last()).toBe(`GET ${path}loaded`);
   act(() => report([{ name, responseStatus: 200 }]));
@@ -164,7 +169,7 @@ it("asks for other pictures at the next zoom level", async () => {
   await open();
   showSquares();
   fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-  await waitFor(() => expect(says()).toMatch(/^Every zoom level has its own/));
+  await waitFor(() => expect(says()).toMatch(/^Each zoom level has its own/));
   expect(pictures().every((picture) => picture.includes("/17/"))).toBe(true);
   expect(squares()).toHaveLength(pictures().length);
 });
@@ -175,4 +180,50 @@ it("credits OpenStreetMap on the map", async () => {
     "href",
     "https://www.openstreetmap.org/copyright",
   );
+});
+
+it("selects the actual picture behind each request", async () => {
+  await open();
+  const paths = pictures().map((url) => new URL(url).pathname.slice(1, -4));
+  const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+  expect(radios.map((r) => r.value)).toEqual(paths);
+  for (const radio of radios) {
+    fireEvent.click(radio);
+    expect(radio.checked).toBe(true);
+    expect(
+      screen.getByText(
+        `${radios.indexOf(radio) + 1} of ${radios.length} requests`,
+      ),
+    ).toBeTruthy();
+    expect(squares()).toHaveLength(1);
+    expect(squares()[0]!.getAttribute("data-address")).toBe(radio.value);
+  }
+});
+
+it("keeps the new zoom and requested addresses visible after loading", async () => {
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  await waitFor(() => expect(screen.getByText("Zoom 16 → 17")).toBeTruthy());
+  for (const tile of document.querySelectorAll(".leaflet-tile"))
+    fireEvent.load(tile);
+  expect(lines()).toHaveLength(pictures().length);
+  expect(lines().every((v) => v?.startsWith("GET /17/"))).toBe(true);
+  expect(squares()[0]!.getAttribute("data-address")).toMatch(/^17\//);
+  expect(squares()[0]!.hasAttribute("data-new")).toBe(true);
+});
+
+it("removes old GETs when all tiles are reused", async () => {
+  await open();
+  moveLeft();
+  await waitFor(() => expect(lines()).toHaveLength(3));
+  // A new tile can start loading before Leaflet accepts the next key.
+  await waitFor(() =>
+    expect(document.querySelector(".leaflet-pan-anim")).toBeNull(),
+  );
+  fireEvent.keyDown(document, { keyCode: 39 });
+  await waitFor(() => expect(screen.getByText("0 requests")).toBeTruthy());
+  expect(lines().length).toBeGreaterThan(0);
+  expect(
+    lines().every((v) => v?.endsWith("reused") && !v.includes("GET")),
+  ).toBe(true);
 });

@@ -1,20 +1,25 @@
 import { Button, Switch } from "~/pieces";
 import { around, Playhead, Screen, Typed } from "~/pieces/screen";
 import {
+  bendOf,
   Ground,
   middle,
-  Packet,
-  pathOf,
   rect,
-  Spot,
+  Spots,
   Stage,
-  Trail,
   useServer,
   type Box,
   type Live,
   type Point,
   type Tools,
 } from "~/pieces/server";
+import {
+  Connector,
+  effectsOf,
+  Flows,
+  mover,
+  type Going,
+} from "~/pieces/systems";
 
 /**
  * An example. The Mac's own voice says “Spoken, not typed.”, and this is how
@@ -33,13 +38,16 @@ const words = [
 const early = 66 / sound.length;
 
 type Place = "key" | "sound" | "whisper" | "text";
+/** Where the sound goes, and then the text. Each way is named after its end. */
+type Way = "whisper" | "text";
 interface State extends Live<Place> {
   recording: boolean;
   /** How much is said so far, and how much of it is recorded, from 0 to 1. */
   said: number;
   kept: number;
-  /** How far it is on its way: Handy has it, then Whisper, then the text field. */
+  /** How far it is: Handy has it, then Whisper, then the text field. */
   far: number;
+  events: readonly Going<Way>[];
   /** What appeared at the cursor. */
   text: string;
   /** Whether the recording stops after the first word. */
@@ -48,6 +56,7 @@ interface State extends Live<Place> {
 const done: State = {
   lines: [],
   flights: [],
+  events: [],
   busy: false,
   recording: false,
   said: 1,
@@ -69,13 +78,15 @@ const fresh: State = {
 
 function useVoice() {
   const { state, now, set, run, stop } = useServer<Place, State>(done);
+  const step = mover<Place, Way, State>(set, { whisper: 1000, text: 800 });
 
-  const speak = async ({ look, over, pause, send }: Tools<Place>) => {
+  const speak = async (tools: Tools<Place>) => {
+    const { look, over, pause } = tools;
     const { short } = now.current;
     const end = short ? early : 1;
     const slowly = 4200;
     set({
-      flights: [],
+      events: [],
       said: 0,
       kept: 0,
       far: 1,
@@ -101,18 +112,25 @@ function useVoice() {
         set({ said: end + at * (1 - end) }),
       );
       await pause(600);
-      set({ says: "Whisper gets only what was recorded." });
-    } else
-      await look(
-        "sound",
-        "The recording stops, and Whisper gets the sound.",
-        700,
-      );
-    await send("sound", "whisper", "sound", { ms: 1700 });
-    set({ far: 2 });
-    await look("whisper", "Whisper turns the sound into text.", 1500);
-    await send("whisper", "text", "text", { ms: 1200 });
-    set({ far: 3, text: short ? "Spoken." : done.text });
+    }
+    await step(
+      tools,
+      short
+        ? "Whisper gets only what was recorded."
+        : "The recording stops, and Whisper gets the sound.",
+      ["sound", "whisper"],
+      { to: "whisper", there: { far: 2 } },
+    );
+    await look("whisper", "Whisper turns the sound into text.", 1600);
+    await step(
+      tools,
+      "Handy puts the text where the cursor is.",
+      ["whisper", "text"],
+      {
+        to: "text",
+        there: { far: 3, text: short ? "Spoken." : done.text },
+      },
+    );
     await look(
       "text",
       short ? "Only what was said before the stop is in the text." : done.says,
@@ -147,44 +165,49 @@ interface Layout {
   sound: Box;
   whisper: Box;
   field: Box;
-  /** From the sound to Whisper, and on to the text. */
-  ways: Record<"sound" | "whisper", readonly Point[]>;
+  /** The sound goes to Whisper, and the text to the field. */
+  ways: Readonly<Record<Way, readonly Point[]>>;
+  /** One part is above the next, so the name of Whisper is beside it. */
+  tall: boolean;
 }
 const wide: Layout = {
   width: 644,
-  height: 294,
+  height: 306,
   keys: { right: 635, unit: 61, gap: 6, y: 34, h: 55 },
   sound: { x: 12, y: 112, w: 620, h: 100 },
-  whisper: { x: 12, y: 236, w: 150, h: 46 },
-  field: { x: 204, y: 236, w: 428, h: 46 },
+  whisper: { x: 92, y: 250, w: 64, h: 42 },
+  field: { x: 208, y: 248, w: 424, h: 46 },
   ways: {
-    sound: [
-      [87, 212],
-      [87, 259],
-    ],
-    whisper: [
-      [87, 259],
-      [290, 259],
+    whisper: bendOf([
+      [44, 212],
+      [44, 271],
+      [92, 271],
+    ]),
+    text: [
+      [156, 271],
+      [208, 271],
     ],
   },
+  tall: false,
 };
 const narrow: Layout = {
   width: 342,
-  height: 311,
+  height: 353,
   keys: { right: 334.5, unit: 57.5, gap: 5, y: 32, h: 51 },
-  sound: { x: 10, y: 101, w: 322, h: 96 },
-  whisper: { x: 26, y: 213, w: 110, h: 30 },
-  field: { x: 10, y: 259, w: 322, h: 42 },
+  sound: { x: 10, y: 103, w: 322, h: 96 },
+  whisper: { x: 26, y: 231, w: 60, h: 38 },
+  field: { x: 10, y: 301, w: 322, h: 42 },
   ways: {
-    sound: [
-      [81, 197],
-      [81, 228],
-    ],
     whisper: [
-      [81, 228],
-      [81, 280],
+      [56, 199],
+      [56, 231],
+    ],
+    text: [
+      [56, 269],
+      [56, 301],
     ],
   },
+  tall: true,
 };
 
 const option = "M0 1.5h4l5 8.5h4.5M8.5 1.5h5";
@@ -320,56 +343,54 @@ function Sound({ box, state }: { box: Box; state: State }) {
 }
 
 function Pictured({ l, state }: { l: Layout; state: State }) {
-  const { far, text, flights, focus } = state;
+  const { far, text, events, focus } = state;
   const { whisper, field } = l;
+  const { on, through } = effectsOf(events);
   const key = keyBox(l, right);
-  const down: Point[] = [
-    [middle(key), key.y + key.h],
-    [middle(key), l.sound.y],
-  ];
   const written = { x: field.x + 16, y: field.y + field.h / 2 + 5 };
-  const spots: Record<Place, Box> = {
-    // On its edge, so it stays clear of the name beside it.
-    key: { x: key.x + 3, y: key.y + 3, w: key.w - 6, h: key.h - 6 },
-    sound: l.sound,
-    whisper,
-    text: around(written, 0, text.length + 1.5),
-  };
-  const trips = flights.map(({ from, text, at }) => ({
-    points: l.ways[from as keyof Layout["ways"]],
-    text,
-    at,
-  }));
   return (
     <>
       <Ground
         box={{ x: 0, y: 0, w: l.width, h: l.height }}
         name="Your computer"
       />
-      {[down, l.ways.sound, l.ways.whisper].map((way, i) => (
-        <g key={pathOf(way)}>
-          <path className="wire" d={pathOf(way)} />
-          {i < far && <Trail points={way} at={1} />}
-        </g>
-      ))}
-      {trips.map(({ text, points, at }) => (
-        <Trail key={text} {...{ points, at }} />
-      ))}
+      <Flows
+        lines={[
+          {
+            points: [
+              [middle(key), key.y + key.h],
+              [middle(key), l.sound.y],
+            ],
+            lit: far > 0 ? 1 : 0,
+          },
+          {
+            points: l.ways.whisper,
+            events: on("whisper"),
+            trace: true,
+            lit: far > 1 ? 1 : 0,
+          },
+          {
+            points: l.ways.text,
+            events: on("text"),
+            trace: true,
+            lit: far > 2 ? 1 : 0,
+          },
+        ]}
+      />
       <Keys l={l} state={state} />
       <Sound box={l.sound} state={state} />
-      <rect
-        className="lid"
-        data-hot={(far === 2 && focus === "whisper") || undefined}
-        {...rect(whisper)}
-        rx={6}
+      <Connector
+        name="Whisper"
+        work="gear"
+        box={whisper}
+        label={l.tall ? "right" : "above"}
+        toward={l.tall ? "down" : "right"}
+        full={
+          far === 2 || on("text").length
+            ? through("whisper", "text")
+            : undefined
+        }
       />
-      <text
-        className="etched"
-        x={middle(whisper)}
-        y={whisper.y + whisper.h / 2 + 4}
-      >
-        Whisper
-      </text>
       <rect className="glass" {...rect(field)} rx={14} />
       <Typed {...written} lines={[{ words: [{ text, hot: true }] }]} />
       <text
@@ -381,10 +402,19 @@ function Pictured({ l, state }: { l: Layout; state: State }) {
         any text field
       </text>
 
-      <Spot box={focus && spots[focus]} />
-      {trips.map((trip) => (
-        <Packet key={trip.text} {...trip} w={60} />
-      ))}
+      <Spots
+        focus={focus}
+        boxes={{
+          // On its edge, so it stays clear of the name beside it.
+          key: { x: key.x + 3, y: key.y + 3, w: key.w - 6, h: key.h - 6 },
+          sound: l.sound,
+          // With its name.
+          whisper: l.tall
+            ? { ...whisper, w: whisper.w + 66 }
+            : { ...whisper, y: whisper.y - 20, h: whisper.h + 20 },
+          text: around(written, 0, text.length + 1.5),
+        }}
+      />
     </>
   );
 }

@@ -1,42 +1,52 @@
 import { Button, Switch } from "~/pieces";
+import { Check } from "~/pieces/screen";
 import {
   Ground,
   middle,
-  Packet,
-  pathOf,
-  Port,
   rect,
-  Row,
-  Spot,
+  Spots,
   Stage,
-  Table,
-  Trail,
   useServer,
+  Wire,
   type Box,
   type Live,
   type Point,
   type Tools,
 } from "~/pieces/server";
+import {
+  Connector,
+  effectsOf,
+  Flows,
+  inside,
+  mover,
+  System,
+  type Going,
+} from "~/pieces/systems";
 
+/** The way of a request, from the browser to the program that answers it. */
+const ahead = ["cloudflare", "cloudflared", "envoy", "echo"] as const;
+type Ahead = (typeof ahead)[number];
+/** Each way is named after its end. The answer goes back on the same ones. */
+type Way =
+  | Ahead
+  | `back to ${Exclude<Ahead, "echo"> | "browser"}`
+  /** Straight to the house, where nothing lets it in. */
+  | "router";
 type Place =
   | "browser"
-  | "cloudflare"
-  /** What Cloudflare knows of the basement: the connections it can use. */
-  | "tunnel"
   | "router"
+  | Ahead
   /** Where the connections go through the router. */
-  | "crossing"
-  | "cloudflared"
-  | "envoy"
-  | "echo";
+  | "crossing";
 interface State extends Live<Place> {
   /** How many connections are open. The one that is being made counts in part. */
   open: number;
   /** Whether cloudflared is running. */
   running: boolean;
-  /** How many programs have had the request: Cloudflare, cloudflared, Envoy, echo. */
-  far: number;
   page: "blank" | "answer" | "error";
+  /** The program that has the request or the answer now. */
+  holds: "cloudflared" | "envoy" | null;
+  events: readonly Going<Way>[];
 }
 /** cloudflared makes this many connections, one after the other. */
 const connections = 4;
@@ -45,112 +55,145 @@ const came =
 const done: State = {
   lines: [],
   flights: [],
+  events: [],
   busy: false,
   open: connections,
   running: true,
-  far: 4,
   page: "answer",
+  holds: null,
   focus: "crossing",
   says: came,
 };
 const fresh: State = {
   ...done,
   open: 0,
-  far: 0,
   page: "blank",
   focus: null,
   says: "Three computers in a basement, behind a home router.",
 };
-const get = "GET /";
+
+/** Milliseconds along each way. */
+const along: Readonly<Record<Way, number>> = {
+  router: 700,
+  cloudflare: 1000,
+  cloudflared: 1500,
+  envoy: 900,
+  echo: 750,
+  "back to envoy": 750,
+  "back to cloudflared": 900,
+  "back to cloudflare": 1500,
+  "back to browser": 1000,
+};
 
 function useTunnel() {
   const { state, now, set, run, stop } = useServer<Place, State>(done);
+  const step = mover<Place, Way, State>(set, along);
 
   const connect = async ({ look, over }: Tools<Place>) => {
-    set({ open: 0 });
     await look(
       "cloudflared",
       "cloudflared runs on the inside, and calls out to Cloudflare.",
-      1600,
+      1800,
     );
+    set({ focus: null });
     await over(3600, (at) => set({ open: at * connections }));
-    await look("tunnel", "Its four connections stay open.", 2000);
+    await look("cloudflare", "Its four connections stay open.", 2000);
   };
 
-  const ask = async ({ look, send, pause }: Tools<Place>) => {
-    set({ far: 0, page: "blank" });
-    await look(
-      "browser",
+  const ask = async (tools: Tools<Place>) => {
+    const { look, pause } = tools;
+    set({ page: "blank" });
+    await step(
+      tools,
       "You open echo.wcygan.net. That name leads to Cloudflare.",
-      1500,
+      ["browser", "cloudflare"],
+      { to: "cloudflare", there: {} },
     );
-    await send("browser", "cloudflare", get, { ms: 1700 });
-    set({ far: 1 });
     if (!now.current.running) {
       await look(
-        "tunnel",
+        "cloudflare",
         "Cloudflare has no connection to send it down.",
-        2200,
+        1400,
       );
-      await send("cloudflare", "browser", "1033", { ms: 1700 });
-      set({ page: "error" });
-      await look("browser", "You get an error page.", 1500);
+      await step(
+        tools,
+        "Cloudflare has no connection to send it down.",
+        ["cloudflare", "browser"],
+        { to: "back to browser", there: { page: "error" } },
+      );
+      await look("browser", "You get an error page.", 1800);
       await look(
-        "tunnel",
+        "cloudflare",
         "Without cloudflared, Cloudflare has no way into the basement.",
         0,
       );
       return;
     }
-    set({
-      says: "Cloudflare sends it down a connection that is already open.",
-    });
-    await send("cloudflare", "cloudflared", get, {
-      ms: 3000,
-      focus: "crossing",
-    });
-    set({
-      far: 2,
-      says: "Envoy Gateway passes it to echo, which sends it back.",
-    });
-    await send("cloudflared", "envoy", get, { ms: 1300 });
-    set({ far: 3 });
-    await send("envoy", "echo", get, { ms: 1300 });
-    set({ far: 4 });
-    await pause(500);
-    set({ says: "The answer takes the same way back." });
-    await send("echo", "browser", "200 OK", { ms: 4400 });
-    set({ page: "answer" });
-    await look("browser", "The answer takes the same way back.", 900);
+    await step(
+      tools,
+      "Cloudflare sends it down a connection that is already open.",
+      ["cloudflare", "cloudflared"],
+      { to: "cloudflared", there: { holds: "cloudflared" } },
+    );
+    await step(
+      tools,
+      "Envoy Gateway passes it to echo, which sends it back.",
+      ["cloudflared", "echo"],
+      { to: "envoy", there: { holds: "envoy", focus: null } },
+      {
+        to: "echo",
+        wait: along.envoy + inside,
+        there: { holds: null },
+      },
+    );
+    // Through both programs again, and through Cloudflare.
+    let wait = 0;
+    const back = (to: Way, there: Partial<State>) => {
+      const trip = { to, wait, there: { focus: null, ...there } };
+      wait += along[to] + inside;
+      return trip;
+    };
+    await step(
+      tools,
+      "The answer takes the same way back.",
+      ["echo", "browser"],
+      back("back to envoy", { holds: "envoy" }),
+      back("back to cloudflared", { holds: "cloudflared" }),
+      back("back to cloudflare", { holds: null }),
+      back("back to browser", { page: "answer", focus: "browser" }),
+    );
+    await pause(900);
     await look("crossing", came, 0);
   };
 
   const play = () =>
     run(async (tools) => {
-      set({
-        focus: "router",
-        says: "A home router turns away what nobody inside has asked for.",
-      });
-      await tools.pause(700);
-      await tools.send("browser", "router", get, { ms: 1700 });
-      await tools.pause(1100);
+      await step(
+        tools,
+        "A home router turns away what nobody inside has asked for.",
+        ["browser", "router"],
+        { to: "router", there: {} },
+      );
+      await tools.pause(1300);
       await connect(tools);
       await ask(tools);
     });
 
   const turn = (running: boolean) => {
-    set({ running, flights: [], ...(running ? {} : { open: 0, far: 0 }) });
+    set({ running, events: [], holds: null });
     return run(async (tools) => {
       if (running) {
+        set({ open: 0 });
         await connect(tools);
-        await ask(tools);
-        return;
+      } else {
+        const { open } = now.current;
+        set({
+          focus: "cloudflared",
+          says: "cloudflared has stopped, and its connections are gone.",
+        });
+        await tools.over(700, (at) => set({ open: open * (1 - at) }));
+        await tools.pause(1700);
       }
-      await tools.look(
-        "cloudflared",
-        "cloudflared has stopped, and its connections are gone.",
-        2400,
-      );
       await ask(tools);
     });
   };
@@ -172,139 +215,97 @@ function useTunnel() {
 interface Layout {
   width: number;
   height: number;
-  boxes: Record<Place, Box>;
-  /** Where the four connections run, from Cloudflare down to cloudflared. */
+  boxes: Record<Exclude<Place, "crossing">, Box>;
+  /** Where the four connections run, from cloudflared up to Cloudflare. */
   lines: { x: readonly number[]; from: number; to: number };
+  ways: Record<Ahead | "router", readonly [Point, Point]>;
+  /** What stands beside the two ways into the house. */
+  notes: { closed: Point; open: Point };
   router: { name: Point; note: Point };
   basement: Box;
   kubernetes: Box & { name: Point };
   computers: readonly Box[];
-  /** Straight to the house, where nothing lets it in. */
-  direct: { way: readonly Point[]; note: Point };
-  cable: { way: readonly Point[]; port: Box };
-  /** The way of the request, from one program to the next. */
-  legs: readonly (readonly Point[])[];
 }
 const wide: Layout = {
   width: 644,
-  height: 414,
+  height: 416,
   boxes: {
-    browser: { x: 0, y: 0, w: 296, h: 92 },
-    cloudflare: { x: 340, y: 0, w: 304, h: 92 },
-    tunnel: { x: 484, y: 20, w: 146, h: 52 },
-    router: { x: 0, y: 138, w: 644, h: 38 },
-    crossing: { x: 508, y: 134, w: 98, h: 46 },
-    cloudflared: { x: 505, y: 258, w: 104, h: 40 },
-    envoy: { x: 366, y: 258, w: 72, h: 40 },
-    echo: { x: 246, y: 258, w: 64, h: 40 },
+    browser: { x: 1, y: 1, w: 300, h: 92 },
+    cloudflare: { x: 408, y: 1, w: 190, h: 92 },
+    router: { x: 1, y: 138, w: 642, h: 38 },
+    cloudflared: { x: 467, y: 252, w: 72, h: 42 },
+    envoy: { x: 318, y: 252, w: 44, h: 42 },
+    echo: { x: 150, y: 256, w: 84, h: 34 },
   },
-  lines: { x: [521, 545, 569, 593], from: 74, to: 258 },
-  router: { name: [34, 162], note: [124, 162] },
-  basement: { x: 0, y: 210, w: 644, h: 204 },
-  kubernetes: { x: 12, y: 242, w: 620, h: 72, name: [30, 283] },
-  computers: [12, 224, 436].map((x) => ({ x, y: 328, w: 196, h: 50 })),
-  direct: {
-    way: [
-      [60, 70],
-      [60, 138],
+  lines: { x: [482, 496, 510, 524], from: 252, to: 93 },
+  ways: {
+    router: [
+      [60, 93],
+      [60, 129],
     ],
-    note: [100, 120],
+    cloudflare: [
+      [301, 66],
+      [408, 66],
+    ],
+    cloudflared: [
+      [496, 93],
+      [496, 252],
+    ],
+    envoy: [
+      [467, 273],
+      [362, 273],
+    ],
+    echo: [
+      [318, 273],
+      [234, 273],
+    ],
   },
-  cable: {
-    way: [
-      [296, 46],
-      [484, 46],
-    ],
-    port: { x: 329, y: 34, w: 22, h: 24 },
-  },
-  legs: [
-    [
-      [296, 46],
-      [484, 46],
-    ],
-    [
-      [484, 46],
-      [545, 46],
-      [545, 278],
-    ],
-    [
-      [545, 278],
-      [402, 278],
-    ],
-    [
-      [402, 278],
-      [278, 278],
-    ],
-  ],
+  notes: { closed: [78, 120], open: [468, 120] },
+  router: { name: [34, 161.5], note: [122, 161.5] },
+  basement: { x: 0, y: 206, w: 644, h: 210 },
+  kubernetes: { x: 12, y: 238, w: 620, h: 86, name: [28, 277.5] },
+  computers: [12, 224, 436].map((x) => ({ x, y: 336, w: 196, h: 50 })),
 };
 const narrow: Layout = {
   width: 342,
-  height: 486,
+  height: 500,
   boxes: {
-    browser: { x: 0, y: 0, w: 342, h: 70 },
-    cloudflare: { x: 64, y: 98, w: 278, h: 80 },
-    tunnel: { x: 186, y: 112, w: 144, h: 52 },
-    router: { x: 0, y: 216, w: 342, h: 46 },
-    crossing: { x: 207, y: 212, w: 98, h: 54 },
-    cloudflared: { x: 206, y: 352, w: 100, h: 34 },
-    envoy: { x: 108, y: 352, w: 62, h: 34 },
-    echo: { x: 24, y: 352, w: 52, h: 34 },
+    browser: { x: 1, y: 1, w: 340, h: 70 },
+    cloudflare: { x: 151, y: 98, w: 190, h: 82 },
+    router: { x: 1, y: 216, w: 340, h: 46 },
+    cloudflared: { x: 214, y: 352, w: 64, h: 34 },
+    envoy: { x: 130, y: 352, w: 40, h: 34 },
+    echo: { x: 20, y: 352, w: 74, h: 34 },
   },
-  lines: { x: [220, 244, 268, 292], from: 166, to: 352 },
-  router: { name: [32, 235], note: [32, 252] },
-  basement: { x: 0, y: 294, w: 342, h: 192 },
-  kubernetes: { x: 10, y: 324, w: 322, h: 72, name: [22, 342] },
-  computers: [10, 121, 232].map((x) => ({ x, y: 410, w: 100, h: 46 })),
-  direct: {
-    way: [
-      [32, 50],
-      [32, 216],
+  lines: { x: [228, 240, 252, 264], from: 352, to: 180 },
+  ways: {
+    router: [
+      [32, 71],
+      [32, 207],
     ],
-    note: [74, 203],
+    cloudflare: [
+      [272, 71],
+      [272, 98],
+    ],
+    cloudflared: [
+      [240, 180],
+      [240, 352],
+    ],
+    envoy: [
+      [214, 369],
+      [170, 369],
+    ],
+    echo: [
+      [130, 369],
+      [94, 369],
+    ],
   },
-  cable: {
-    way: [
-      [172, 70],
-      [172, 138],
-      [186, 138],
-    ],
-    port: { x: 160, y: 89, w: 24, h: 18 },
-  },
-  legs: [
-    [
-      [172, 70],
-      [172, 138],
-      [186, 138],
-    ],
-    [
-      [186, 138],
-      [244, 138],
-      [244, 369],
-    ],
-    [
-      [244, 369],
-      [139, 369],
-    ],
-    [
-      [139, 369],
-      [50, 369],
-    ],
-  ],
+  notes: { closed: [46, 146], open: [214, 202] },
+  router: { name: [34, 238], note: [34, 254] },
+  basement: { x: 0, y: 292, w: 342, h: 208 },
+  kubernetes: { x: 10, y: 322, w: 322, h: 92, name: [21, 341] },
+  computers: [10, 121, 232].map((x) => ({ x, y: 426, w: 100, h: 46 })),
 };
-
-const order: readonly Place[] = [
-  "browser",
-  "cloudflare",
-  "cloudflared",
-  "envoy",
-  "echo",
-];
-function wayOf({ legs, direct }: Layout, from: Place, to: Place): Point[] {
-  if (to === "router") return [...direct.way];
-  const [a, b] = [order.indexOf(from), order.indexOf(to)];
-  const way = legs.slice(Math.min(a, b), Math.max(a, b)).flat();
-  return a < b ? way : way.toReversed();
-}
 
 /** The reader's browser, with the page that it got. */
 function Browser({
@@ -339,11 +340,14 @@ function Browser({
         echo.wcygan.net
       </text>
       {page === "answer" && (
-        <g className="row" data-small="">
-          <text x={x + 16} y={line}>
-            {'{"path": "/", "method": "GET", …'}
-          </text>
-        </g>
+        <>
+          <g className="row" data-small="">
+            <text x={x + 16} y={line}>
+              {'{"path": "/", "method": "GET", …'}
+            </text>
+          </g>
+          <Check x={x + w - 22} y={line - 4} />
+        </>
       )}
       {page === "error" && (
         <text className="title" x={x + 16} y={line}>
@@ -353,36 +357,65 @@ function Browser({
     </>
   );
 }
-/** A program, with its name. Of one that has stopped, only the outline is left. */
-function Program({
-  box,
-  name,
-  stopped = false,
-}: {
-  box: Box;
-  name: string;
-  stopped?: boolean;
-}) {
+
+/** The network of someone else, drawn as everyone draws it. */
+function Cloud({ box, name, note }: { box: Box; name: string; note: string }) {
+  const [across, down] = [box.w / 190, box.h / 92];
+  /** One round part, from the end of the one before it to a place in a cloud of 190 by 92. */
+  const round = (r: number, x: number, y: number, large = 0) =>
+    `A${r * across} ${r * down} 0 ${large} 1 ${box.x + x * across} ${box.y + y * down}`;
+  const start = `M${box.x + 27 * across} ${box.y + box.h}`;
   return (
-    <>
-      {stopped ? (
-        <rect
-          {...rect(box)}
-          rx={6}
-          fill="none"
-          stroke="#8b8982"
-          strokeWidth={1.5}
-          strokeDasharray="4 4"
-        />
-      ) : (
-        <rect className="lid" {...rect(box)} rx={6} />
-      )}
-      <text className="etched" x={middle(box)} y={box.y + box.h / 2 + 4}>
-        {name}
-      </text>
-    </>
+    <g className="system" data-kind="service">
+      <path
+        className="body"
+        d={`${start}${round(27, 33.1, 38.7, 1)}${round(37, 93.9, 12.8)}${round(35, 156, 34.4)}${round(29, 161, 92, 1)}z`}
+      />
+      {[name, note].map((text, i) => (
+        <text
+          key={i}
+          data-note={i ? "" : undefined}
+          x={middle(box)}
+          y={box.y + box.h * 0.62 + i * 19}
+          textAnchor="middle"
+        >
+          {text}
+        </text>
+      ))}
+    </g>
   );
 }
+
+/** What stands between the house and the internet, all the way across. */
+function Router({
+  box: { x, y, w, h },
+  router: { name, note },
+}: {
+  box: Box;
+  router: Layout["router"];
+}) {
+  const corner = (dx: number, dy: number) => `a10 10 0 0 1 ${dx} ${dy}`;
+  return (
+    <g className="system" data-kind="service">
+      <path
+        className="body"
+        d={`M${x + 10} ${y}h${w - 20}${corner(10, 10)}v${h - 20}${corner(-10, 10)}h${20 - w}${corner(-10, -10)}v${20 - h}${corner(10, -10)}z`}
+      />
+      <path
+        className="icon"
+        d="M1.5 8.5h13v5h-13zM4.5 8.5V3M11.5 8.5V3M4.5 11h.01M7.5 11h.01"
+        transform={`translate(${name[0] - 22} ${name[1] - 12.5})`}
+      />
+      <text x={name[0]} y={name[1]}>
+        Home router
+      </text>
+      <text data-note="" x={note[0]} y={note[1]}>
+        no open port needed
+      </text>
+    </g>
+  );
+}
+
 /** The front of an MS-01, as in the photo: slots for air, a blue light and ports. */
 function Computer({ box, name }: { box: Box; name: string }) {
   const { x, y, w, h } = box;
@@ -431,89 +464,135 @@ function Computer({ box, name }: { box: Box; name: string }) {
   );
 }
 
+/** Where the request goes after a program, and where the answer goes. */
+const next = {
+  cloudflared: { request: "envoy", answer: "back to cloudflare" },
+  envoy: { request: "echo", answer: "back to cloudflared" },
+} as const;
+
 function Route({ l, state }: { l: Layout; state: State }) {
-  const { open, running, far, page, flights, focus } = state;
-  const { boxes, lines, router, direct, cable, legs } = l;
-  const trips = flights.map(({ from, to, text, at }) => ({
-    key: `${from} ${to}`,
-    points: wayOf(l, from, to),
-    /** Whether it goes where the request hasn't been. */
-    onward: order.indexOf(to) > order.indexOf(from),
-    text,
-    at,
-  }));
+  const { open, running, page, holds, events, focus } = state;
+  const { boxes, lines, ways, notes } = l;
+  const { on, through } = effectsOf(events);
   const made = Math.floor(open + 0.001);
+  const answers = events.some(({ to }) => to.startsWith("back"));
+  /** How full a program is. The answer goes through it from the other side. */
+  const passing = (name: keyof typeof next) => ({
+    toward: "left" as const,
+    back: answers,
+    full:
+      holds !== name
+        ? undefined
+        : answers
+          ? through(`back to ${name}`, next[name].answer)
+          : through(name, next[name].request),
+  });
+  const lineTo = (way: Ahead | "router") => ({
+    points: ways[way],
+    events: on(way),
+  });
+  const lineBack = (way: Ahead, to: Way) => ({
+    points: ways[way].toReversed(),
+    events: on(to),
+    drawn: true,
+  });
+  const [first, last] = [lines.x[0]!, lines.x.at(-1)!];
   return (
     <>
-      <Ground box={boxes.cloudflare} name="Cloudflare" />
       <Ground box={l.basement} name="Basement" />
-      <rect {...rect(l.kubernetes)} rx={6} fill="#f4f2ec" />
-      <path className="cable" d={pathOf(cable.way)} />
-      <path
-        d={pathOf([[direct.way[0]![0], boxes.browser.h], direct.way[1]!])}
-        stroke="#8b8982"
-        strokeWidth={2}
-        strokeDasharray="4 4"
-      />
-      <text className="place" x={direct.note[0]} y={direct.note[1]}>
+      <rect {...rect(l.kubernetes)} rx={10} fill="#f4f2ec" />
+      <text className="place" x={l.kubernetes.name[0]} y={l.kubernetes.name[1]}>
+        Kubernetes
+      </text>
+      {l.computers.map((box, i) => (
+        <Computer key={box.x} box={box} name={`k8s-${i + 1}`} />
+      ))}
+      <Router box={boxes.router} router={l.router} />
+
+      <text className="place" x={notes.closed[0]} y={notes.closed[1]}>
         no way in
       </text>
-      <rect className="switch" {...rect(boxes.router)} rx={4} />
-      <circle
-        className="led"
-        data-on=""
-        cx={boxes.router.x + 18}
-        cy={router.name[1] - 4}
-        r={3.5}
-      />
-      <text className="title" x={router.name[0]} y={router.name[1]}>
-        Home router
+      <text
+        className="place"
+        x={notes.open[0]}
+        y={notes.open[1]}
+        textAnchor="end"
+        opacity={open / connections}
+      >
+        opened from the inside
       </text>
-      <text className="aside" x={router.note[0]} y={router.note[1]}>
-        no open port needed
-      </text>
-
       {lines.x.map((x, i) => {
         const part = Math.min(Math.max(open - i, 0), 1);
-        const tip = lines.to + (lines.from - lines.to) * part;
+        const tip = lines.from + (lines.to - lines.from) * part;
         // The arrow says who opened it.
         return (
           part > 0 && (
-            <path
+            <Wire
               key={x}
-              d={`M${x - 4.5} ${lines.to}V${tip + 11}h-4.5L${x} ${tip}l9 11h-4.5V${lines.to}z`}
-              fill="#5aa9ff"
+              points={[
+                [x, lines.from],
+                [x, tip],
+              ]}
             />
           )
         );
       })}
-      {legs.slice(0, far).map((points) => (
-        <Trail key={pathOf(points)} points={points} at={1} />
-      ))}
-      {trips.map(
-        ({ key, points, at, onward }) =>
-          onward && <Trail key={key} {...{ points, at }} />,
-      )}
+      <Flows
+        lines={[
+          { ...lineTo("router"), off: true },
+          lineTo("cloudflare"),
+          // It goes down one of the four connections.
+          { ...lineTo("cloudflared"), drawn: true },
+          { ...lineTo("envoy"), off: !running },
+          lineTo("echo"),
+          lineBack("echo", "back to envoy"),
+          lineBack("envoy", "back to cloudflared"),
+          lineBack("cloudflared", "back to cloudflare"),
+          lineBack("cloudflare", "back to browser"),
+        ]}
+      />
+      <g
+        className="system"
+        data-kind="service"
+        transform={`translate(${ways.router[1][0]} ${boxes.router.y})`}
+      >
+        <path className="body" d="M-8 0a8 8 0 1 0 16 0a8 8 0 1 0-16 0z" />
+        <path d="M-2.8 -2.8L2.8 2.8M2.8 -2.8L-2.8 2.8" />
+      </g>
 
       <Browser box={boxes.browser} page={page} />
-      <Port box={cable.port} />
-      <Table box={boxes.tunnel} name="Tunnel" inset={12} />
-      <Row box={boxes.tunnel} line={0} text={`${made} connections`} />
-
-      <text className="place" x={l.kubernetes.name[0]} y={l.kubernetes.name[1]}>
-        Kubernetes
-      </text>
-      <Program box={boxes.cloudflared} name="cloudflared" stopped={!running} />
-      <Program box={boxes.envoy} name="envoy" />
-      <Program box={boxes.echo} name="echo" />
-      {l.computers.map((box, i) => (
-        <Computer key={box.x} box={box} name={`k8s-${i + 1}`} />
-      ))}
-
-      <Spot box={focus && boxes[focus]} />
-      {trips.map(({ key, points, at, text }) => (
-        <Packet key={key} {...{ points, at, text }} w={62} />
-      ))}
+      <Cloud
+        box={boxes.cloudflare}
+        name="Cloudflare"
+        note={`${made || "no"} connection${made === 1 ? "" : "s"}`}
+      />
+      <Connector
+        name="cloudflared"
+        label="below"
+        box={boxes.cloudflared}
+        down={!running}
+        {...passing("cloudflared")}
+      />
+      <Connector
+        name="Envoy Gateway"
+        work="fork"
+        label="below"
+        box={boxes.envoy}
+        {...passing("envoy")}
+      />
+      <System kind="service" name="echo" box={boxes.echo} />
+      <Spots
+        focus={focus}
+        boxes={{
+          ...boxes,
+          crossing: {
+            x: first - 9,
+            y: boxes.router.y - 3,
+            w: last - first + 18,
+            h: boxes.router.h + 6,
+          },
+        }}
+      />
     </>
   );
 }
@@ -524,7 +603,7 @@ export function Tunnel() {
   const { busy, running } = live.state;
   return (
     <Stage<Place, State, Layout>
-      label="A browser, Cloudflare, a home router, and the basement behind it, where cloudflared, Envoy and echo run on Kubernetes on three computers"
+      label="A browser, Cloudflare, a home router, and the basement behind it, where cloudflared, Envoy Gateway and echo run on Kubernetes on three computers. cloudflared holds four connections open to Cloudflare, and requests come in over them"
       live={live}
       layouts={{ wide, narrow }}
       draw={(l) => <Route l={l} state={live.state} />}

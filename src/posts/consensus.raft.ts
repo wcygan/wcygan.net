@@ -47,3 +47,11 @@ export function candidates(machines: Machines): Machine[] {
   const old = on.filter(({ log }) => compare(log, newest.log) < 0).at(-1);
   return old ? [old, newest] : [newest];
 }
+
+/** One possible election. A candidate with a shorter log may still win if the
+ * missing write wasn't committed. At most one of the five servers is down. */
+export function elect(machines: Machines): Machine {
+  return candidates(machines).find(
+    (candidate) => votes(machines, candidate).length >= majority,
+  )!;
+}

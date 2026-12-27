@@ -1,7 +1,7 @@
 ---
 title: LLM Tool Calling
 date: August 2, 2026
-description: A practical guide to model-driven APIs
+description: Who decides which files a model sees
 idea: The model asks. Your code does the work.
 tags: [AI, LLMs, APIs]
 image: /llm-tool-calling/toolbox.webp
@@ -12,13 +12,13 @@ imageCaption: "A well-organized toolbox."
 import { Sources } from "~/pieces";
 import { ToolCall } from "./llm-tool-calling";
 
-A model can only write text. To let it look at your files, you tell it which tools it has and how to ask for one:
+Say you ask a coding agent what’s in `src/components`. It sends the model your question and a description of a tool called `list_directory`.
 
 <ToolCall />
 
-The orange text is a tool call: the name of a tool and its arguments, in a format that your code can read. Then the model [stops](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works) until your code answers.
+The model replies with a [tool call](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works). The request in orange gives the tool’s name and one argument, the path.
 
-Your code decides what happens next. It can check the path, read the folder, and add the file names to the conversation, or it can say no. Either way the model gets a result, and goes on from there.
+Your code can check the path, open the folder and send back the file names. It can also say no. Either way, the model gets a result to use in its reply.
 
 <Sources
   items={[

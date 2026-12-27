@@ -40,6 +40,9 @@ describe("the busiest keys of the last 24 hours", () => {
       avatar: 1,
     });
     expect(texts()).toContain("theme, language, timezone");
+    expect(screen.getByRole("figure").ariaLabel).toContain(
+      "timezone 7, currency 4",
+    );
     expect(says()).toContain("these 4 reads are too old");
     await press("Wait 6 hours");
     expect(counts()).toEqual({
@@ -56,6 +59,12 @@ describe("the busiest keys of the last 24 hours", () => {
         "theme, language, currency",
       ]),
     );
+    expect(screen.getByRole("figure").ariaLabel).toContain(
+      "currency 4, timezone 3",
+    );
+    expect(screen.getByRole("figure").ariaLabel).toContain(
+      "theme, language, currency.",
+    );
     expect(says()).toBe(
       "Nobody read a key, but timezone lost 4 reads. Now currency is third.",
     );
@@ -69,7 +78,20 @@ describe("the busiest keys of the last 24 hours", () => {
     await press("Read timezone");
     expect(counts()).toMatchObject({ timezone: 5, currency: 4 });
     expect(texts()).toContain("theme, language, timezone");
+    expect(screen.getByRole("figure").ariaLabel).toContain(
+      "timezone 5, currency 4",
+    );
     expect(says()).toBe("With 5 reads, timezone is third.");
+  });
+  it("keeps the focus off the names when the first read moves the window", async () => {
+    await press("Read timezone");
+    await press("Wait 6 hours");
+    // The box belongs on the result above the rows, not on the four old dots.
+    expect(drawn(".spot[data-on] .focus")[0]!.getAttribute("style")).toContain(
+      "y: 11px",
+    );
+    expect(counts()).toMatchObject({ timezone: 4, currency: 4 });
+    expect(texts()).toContain("theme, language, currency");
   });
   it("has an empty answer after a day without a read, until the next one", async () => {
     for (let i = 0; i < 4; i += 1) await press("Wait 6 hours");

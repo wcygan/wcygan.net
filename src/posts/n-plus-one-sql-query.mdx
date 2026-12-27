@@ -12,15 +12,17 @@ imageCaption: "Looking through a drawer for documents."
 import { Sources } from "~/pieces";
 import { Trips } from "./n-plus-one-sql-query";
 
-The classic N+1 query problem is one query to find a list, followed by N more queries, one for each thing in it. Say the app already has a list of ten order IDs. If it asks for the orders one by one, it makes ten round trips to the database.
+One query returns ten distinct order IDs. A query for each order brings the total to eleven. That's the **N+1 query problem**.
 
-Suppose one of those trips takes 25&nbsp;ms, and a larger query for all ten orders takes 35&nbsp;ms. One by one, the orders then take 250&nbsp;ms. These are the traces of the two functions below:
+These traces start after the first query. Suppose each lookup takes 25&nbsp;ms. Ten in a row take 250&nbsp;ms. In this example, one query for all ten takes 35&nbsp;ms.
+
+The arrows count bytes of SQL and [row data](https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_query_response_text_resultset_row.html), excluding headers and metadata. An example row with ID `101` and total `10.00` takes ten bytes, including [one length byte](https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_dt_integers.html) for each value.
 
 <Trips />
 
-With only one order, both make one trip, so a small test doesn't show the problem.
+Test with a single order and both functions make one trip. It's easy to miss the problem.
 
-The slow version has the query inside the loop:
+The first function runs a query inside the loop.
 
 ```python {4-5}
 def n_plus_one(db, order_ids):
@@ -36,7 +38,7 @@ def n_plus_one(db, order_ids):
     return orders
 ```
 
-The fast version returns the same orders, and asks for all of them in one query:
+The second asks for all ten orders in one query. The rows can [come back in any order](https://dev.mysql.com/doc/refman/8.4/en/sorting-rows.html).
 
 ```python {4-5}
 def batch_query(db, order_ids):

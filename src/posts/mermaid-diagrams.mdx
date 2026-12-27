@@ -2,44 +2,41 @@
 title: Mermaid Diagrams
 date: June 25, 2025
 description: Embedding Mermaid diagrams on the web
-idea: Write a diagram as text, and ship it as a plain picture.
+idea: Write a diagram as text and publish it as an image.
 tags: [Mermaid, Visualization, Diagrams]
 ---
 
-[Mermaid](https://mermaid.js.org/) draws diagrams from text. This is all it takes to describe a deployment:
+[Mermaid](https://mermaid.js.org/) draws this [Git graph](https://mermaid.js.org/syntax/gitgraph.html) from a few lines of text. Two commits on the post branch merge into main.
 
-```text
-flowchart TD
-  push[Push] --> tests{Tests pass?}
-  tests -- yes --> deploy[Deploy]
-  tests -- no --> fix[Fix it]
-  fix --> push
-```
+<figure className="pieces-drawn">
+  <img
+    src="/mermaid-diagrams/git-flow.svg"
+    alt="The post branch splits off from main. After two commits, it merges back into main."
+    width={266}
+    height={83}
+  />
+</figure>
+
+A [flowchart](https://mermaid.js.org/syntax/flowchart.html) shows what happens when you push.
 
 <figure className="pieces-drawn">
   <img
     src="/mermaid-diagrams/flow-chart.svg"
-    alt="A flowchart. A push leads to the question whether the tests pass. Yes leads to deploy. No leads to fix it, and from there back to push."
+    alt="A push runs the tests. If they pass, deploy. If they fail, fix the problem and push again."
     width={237}
     height={325}
   />
 </figure>
 
-It also knows [many other kinds](https://mermaid.js.org/intro/), such as who says what to whom:
-
-```text
-sequenceDiagram
-  Browser->>Server: GET /writing
-  Server-->>Browser: 200 OK
-```
+Once the post is live, your browser asks for the writing page. A [sequence diagram](https://mermaid.js.org/syntax/sequenceDiagram.html) pairs the request with the reply.
 
 <figure className="pieces-drawn">
   <img
     src="/mermaid-diagrams/sequence.svg"
-    alt="A sequence diagram. The browser sends GET /writing to the server, and the server answers 200 OK."
+    alt="The browser sends GET /writing. The server replies with 200 OK."
     width={298}
     height={140}
   />
 </figure>
 
-The text lives in a `.mmd` file in this site's code. [A script](https://github.com/wcygan/wcygan.net/blob/main/scripts/render-diagrams.mjs) opens it in Chrome, runs Mermaid once, and saves the result as an SVG. Your browser only has to load that picture, not Mermaid.
+Each diagram starts as a text file. When this site builds, [a script](https://github.com/wcygan/wcygan.net/blob/main/scripts/render-diagrams.mjs) runs Mermaid in Chrome and saves the result as an SVG. Your browser loads just the image.

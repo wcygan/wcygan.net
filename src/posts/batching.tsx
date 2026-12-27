@@ -1,14 +1,21 @@
 import { Choice } from "~/pieces";
-import { Bar, Levels, Playhead, Ruler, Screen } from "~/pieces/screen";
+import {
+  clock,
+  submitted,
+  syncEnd,
+  overnight,
+  complete,
+  ticketAt,
+} from "./batching.time";
+import { Check, Bar, Levels, Ruler, Screen } from "~/pieces/screen";
 import {
   pathOf,
-  Spot,
+  Spots,
   Stage,
   useServer,
   type Box,
   type Live,
   type Point,
-  type Tools,
 } from "~/pieces/server";
 
 /**
@@ -30,289 +37,341 @@ const steps = [
   [20, 218],
   [20.5, 278],
 ] as const;
-const all = 278;
+const all = Math.max(...steps.map(([, count]) => count));
+const low = Math.min(...steps.map(([, count]) => count));
 const day = 24;
-/** When some machines are free, and when most of them are. */
-const night = [12, 20.5] as const;
-const quiet = [15.5, 18.5] as const;
 
-type Place = "now" | "later" | "day" | "night" | "quiet" | "morning";
+type Place = "other" | "sync" | "batch";
 interface State extends Live<Place> {
-  /** Hours since noon. */
-  now: number;
-  /** Whether the answers may come later, in a batch. */
   later: boolean;
-  /** For how many hours the tickets can wait, as far as the bar shows it. */
-  wait: number;
+  seconds: number;
 }
-const over = (later: boolean): State => ({
+const ready = (later: boolean): State => ({
   lines: [],
   flights: [],
   busy: false,
-  now: day,
   later,
-  wait: later ? day : 0,
-  focus: later ? "night" : "now",
+  seconds: later ? complete : syncEnd,
+  focus: later ? "batch" : "sync",
   says: later
-    ? "A batch can wait for free machines, so it costs half: $20."
-    : "Answered right away, the tickets can’t wait for free machines: $40.",
+    ? "The batch can wait until 3:30 a.m. All three answers arrive together."
+    : "For an immediate answer, the calls run at noon during peak demand.",
 });
-const fresh: State = {
-  ...over(false),
-  now: 0,
-  focus: null,
-  says: "10,000 tickets are ready at 12:00.",
-};
-
 function useDay() {
-  const { state, now, set, run, stop } = useServer<Place, State>(over(true));
-  const until = (tools: Tools<Place>, from: number, to: number, ms: number) =>
-    tools.over(ms, (at) => set({ now: from + (to - from) * at }));
-
-  const play = () =>
-    run(async (tools) => {
-      const { look, pause } = tools;
-      set({ now: 0, later: false, wait: 0 });
-      await look(
-        "now",
-        "10,000 tickets are ready at 12:00. Answered right away, they cost $40.",
-        2600,
-      );
-      set({
-        focus: "day",
-        says: "Until midnight, all 278 machines of this provider are in use.",
-      });
-      await until(tools, 0, night[0], 2600);
-      set({
-        focus: "night",
-        says: "At night, fewer requests come, and machines become free.",
-      });
-      await until(tools, night[0], quiet[0], 2400);
-      set({
-        focus: "quiet",
-        says: "From 3:30 to 6:30, only 68 are in use. The other 210 are free.",
-      });
-      await until(tools, quiet[0], quiet[1], 1000);
-      await pause(1800);
-      set({
-        focus: "morning",
-        says: "In the morning, all of them are needed again.",
-      });
-      await until(tools, quiet[1], day, 2000);
-      set({
-        later: true,
-        focus: "later",
-        says: "In a batch, they may be answered at any time in these 24 hours.",
-      });
-      await tools.over(1200, (at) => set({ wait: at * day }));
-      await pause(1400);
-      await look("night", over(true).says, 0);
-    });
-
-  /** The bar becomes longer, or shorter. */
+  const { state, set, run, stop } = useServer<Place, State>(ready(true));
+  const initial = {
+    ...ready(true),
+    seconds: 0,
+    focus: null,
+    says: "At noon, one client sends a ticket. The other submits all three in a batch.",
+  };
   const choose = (later: boolean) =>
-    run(async (tools) => {
-      const [from, to] = [now.current.wait, later ? day : 0];
-      set({ ...over(later), wait: from, busy: true });
-      await tools.over(700, (at) => set({ wait: from + (to - from) * at }));
+    run(async ({ over, pause }) => {
+      set({ ...initial, later, busy: true });
+      const tick = (start: number, end: number, ms: number) =>
+        over(ms, (t) => set({ seconds: start + (end - start) * t }));
+      await tick(0, submitted, 1100);
+      set({
+        says: "The batch API returns an ID. The answers will come later.",
+      });
+      await tick(submitted, 3, 2350);
+      set({
+        says: "The synchronous client sends the next ticket each time an answer arrives.",
+      });
+      await tick(3, syncEnd, 3150);
+      if (!later) return set(ready(false));
+      set({
+        focus: "sync",
+        says: "All three synchronous calls have finished. The batch is still queued.",
+      });
+      await pause(1350);
+      set({
+        focus: null,
+        says: "The clock speeds up. The provider can wait for demand to fall.",
+      });
+      await tick(syncEnd, overnight, 5600);
+      set({
+        focus: "other",
+        says: "At 3:30 a.m. DeepSeek needed 68 machines for live traffic. A batch could use some of the rest.",
+      });
+      await tick(overnight, complete, 3800);
+      set(ready(true));
     });
-  const again = () => {
-    stop();
-    set(fresh);
+  return {
+    state,
+    choose,
+    play: () => void choose(true),
+    stop,
+    again: () => {
+      stop();
+      set(initial);
+    },
   };
-  return { state, choose, again, play: () => void play(), stop };
 }
-
-interface Layout {
-  width: number;
-  height: number;
-  /** Time runs to the right, and the number of machines goes up. */
-  chart: Box;
-}
-const wide: Layout = {
-  width: 644,
-  height: 384,
-  chart: { x: 56, y: 64, w: 572, h: 200 },
-};
-const narrow: Layout = {
-  width: 342,
-  height: 384,
-  chart: { x: 46, y: 64, w: 282, h: 200 },
-};
-/** The provider, and below it, on the same clock, the tickets. */
-const [provider, tickets] = [
-  { y: 0, h: 278 },
-  { y: 288, h: 96 },
-];
-/** The bar that shows for how long the tickets can wait. */
-const strip = { y: tickets.y + 12, h: 24 };
-
-function Day({ l, state }: { l: Layout; state: State }) {
-  const { now, later, wait, focus } = state;
-  const { chart } = l;
-  const x = (hour: number) => chart.x + (hour / day) * chart.w;
-  const y = (n: number) => chart.y + (1 - n / all) * chart.h;
-
-  /** The top of what is in use, as far as the day has come. */
-  const top = steps.flatMap(([from, n], i): Point[] => {
-    const to = Math.min(steps[i + 1]?.[0] ?? day, now);
-    return from < now
-      ? [
-          [x(from), y(n)],
-          [x(to), y(n)],
-        ]
-      : [];
-  });
-  const free = top.filter(([, at]) => at > y(all));
-  /** It stays clear of the times above the chart, and the numbers beside it. */
-  const box = (from: number, to: number, low = 0): Box => {
-    const left = from ? x(from) - 2 : x(0) + 5;
-    return {
-      x: left,
-      y: y(all) + 5,
-      w: x(to) + 2 - left,
-      h: y(low) - y(all) - 3,
-    };
-  };
-  const allowed: Box = {
-    x: x(0),
-    ...strip,
-    w: Math.max((wait / day) * chart.w, 8),
-  };
-  const spots: Record<Place, Box> = {
-    now: { x: x(0) - 2, y: strip.y - 2, w: 88, h: strip.h + 4 },
-    later: { x: x(0) - 2, y: strip.y - 2, w: chart.w + 4, h: strip.h + 22 },
-    day: box(0, night[0]),
-    night: box(...night, 68),
-    quiet: box(quiet[0] - 0.3, quiet[1] + 0.3),
-    morning: box(night[1], day),
-  };
-  /** How many there are, in the middle of what they are. */
-  const counts = [
-    { n: 278, what: "in use", hour: 6, top: y(all) + 52, from: 9 },
-    { n: 210, what: "free", hour: 17, top: y(all) + 52, from: quiet[1] },
-    { n: 68, what: "in use", hour: 17, top: y(0) - 21, from: quiet[1] },
-  ].filter(({ from }) => now >= from);
-
+const extra = 210;
+function Tickets({ width, state }: { width: number; state: State }) {
+  const { seconds, focus } = state;
+  const gap = 8;
+  const cell = (width - 32 - 2 * gap) / 3;
+  const wide = width > 500;
   return (
     <>
       <Screen
-        box={{ x: 0, w: l.width, ...provider }}
-        title="Machines in use"
-        note="DeepSeek, 27–28 Feb 2025"
+        box={{ x: 0, y: 0, w: width, h: extra - 14 }}
+        title="Three tickets · example"
+        note={clock(seconds)}
       />
-      <Ruler
-        box={chart}
-        marks={["12:00", "18:00", "00:00", "06:00", "12:00"].map((t, i) => [
-          i / 4,
-          t,
-        ])}
-      />
-      <Levels
-        box={chart}
-        marks={[0, 100, 200, all].map((n) => [n / all, String(n)])}
-      />
-      {top.length > 0 && (
-        <path
-          data-kind="used"
-          d={`${pathOf([[x(0), y(0)], ...top, [x(now), y(0)]])}Z`}
-          fill="#57554d"
-        />
-      )}
-      {free.length > 0 && (
-        <path
-          data-kind="free"
-          d={`${pathOf([
-            [free[0]![0], y(all)],
-            ...free,
-            [free.at(-1)![0], y(all)],
-          ])}Z`}
-          fill="var(--pieces-follow)"
-        />
-      )}
-      {top.length > 0 && (
-        <path d={pathOf(top)} fill="none" stroke="#d8d3c5" strokeWidth={2} />
-      )}
-      {counts.map(({ n, what, hour, top }) => (
-        <g
-          key={n}
-          textAnchor="middle"
-          style={{ fill: what === "free" ? "var(--pieces-ink)" : "#fdfdfc" }}
-        >
-          <text
-            className="tally"
-            x={x(hour)}
-            y={top}
-            style={{ fill: "inherit" }}
-          >
-            {n}
-          </text>
-          <text
-            className="aside"
-            x={x(hour)}
-            y={top + 16}
-            style={{ fill: "inherit" }}
-          >
-            {what}
-          </text>
-        </g>
-      ))}
-      {now > 0 && now < day && <Playhead x={x(now)} y={chart.y} h={chart.h} />}
-
-      <Screen box={{ x: 0, w: l.width, ...tickets }} />
-      <Bar box={allowed} second>
-        {allowed.w > 220 && (
-          <text x={allowed.x + 10} y={allowed.y + 16}>
-            any time in these 24 hours
-          </text>
-        )}
-      </Bar>
-      {later ? (
-        <>
-          <text className="tick" x={x(0)} y={tickets.y + 52}>
-            created_at
-          </text>
-          {wait === day && (
+      {[false, true].map((batch) => {
+        const y = batch ? 132 : 54;
+        const tickets = [0, 1, 2].map((i) => ticketAt(seconds, batch, i));
+        const done = tickets.filter((t) => t.done).length;
+        const status =
+          batch && seconds < complete
+            ? seconds < submitted
+              ? "Submitting"
+              : "ID after 1 s"
+            : `${done} of 3 answers`;
+        return (
+          <g key={y} data-mode={batch ? "batch" : "sync"}>
             <text
-              className="tick"
-              x={x(day)}
-              y={tickets.y + 52}
-              textAnchor="end"
+              className="title"
+              data-second={batch || undefined}
+              data-hot={!batch || undefined}
+              x={16}
+              y={y - 5}
             >
-              expires_at
+              {batch ? "Async · one batch" : "Sync · one at a time"}
+            </text>
+            <text className="aside" x={width - 16} y={y - 5} textAnchor="end">
+              {status}
+            </text>
+            {tickets.map(({ label, progress, done }, i) => {
+              const x = 16 + i * (cell + gap);
+              return (
+                <g key={i} data-ticket={i + 1}>
+                  <rect
+                    className="switch"
+                    x={x}
+                    y={y + 10}
+                    width={cell}
+                    height={36}
+                    rx={4}
+                  />
+                  <text
+                    className="typed"
+                    data-small
+                    x={x + (wide ? 15 : 7)}
+                    y={y + 31}
+                  >
+                    #{i + 1}
+                  </text>
+                  <text
+                    className="typed"
+                    data-small
+                    data-when=""
+                    x={x + cell - (wide ? 15 : 7)}
+                    y={y + 31}
+                    textAnchor="end"
+                  >
+                    {label}
+                  </text>
+                  <path
+                    d={`M${x + 2} ${y + 45}h${(cell - 4) * progress}`}
+                    strokeWidth={3}
+                    strokeLinecap="round"
+                    stroke={
+                      progress === 0
+                        ? "none"
+                        : batch
+                          ? "var(--pieces-second)"
+                          : "var(--pieces-follow)"
+                    }
+                  />
+                  {done && <Check x={x + cell - 8} y={y + 14} small />}
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+      <Spots
+        focus={focus}
+        boxes={{
+          sync: { x: 15, y: 63, w: width - 30, h: 39 },
+          batch: { x: 15, y: 141, w: width - 30, h: 39 },
+        }}
+      />
+    </>
+  );
+}
+interface Layout {
+  width: number;
+  height: number;
+  chart: Box;
+}
+const wide = {
+  width: 644,
+  height: 323 + extra,
+  chart: { x: 56, y: 106, w: 572, h: 200 },
+};
+const narrow = {
+  width: 342,
+  height: 323 + extra,
+  chart: { x: 46, y: 106, w: 282, h: 200 },
+};
+
+/** A measured workload and a hypothetical deadline share one clock. */
+function Day({ l, state }: { l: Layout; state: State }) {
+  const { focus, seconds, later } = state;
+  const wait = later ? day : 0;
+  const { chart, width, height } = l;
+  const x = (hour: number) => chart.x + (hour / day) * chart.w;
+  const y = (n: number) => chart.y + (1 - n / all) * chart.h;
+  const top = steps.flatMap(([from, n], i): Point[] => [
+    [x(from), y(n)],
+    [x(steps[i + 1]?.[0] ?? day), y(n)],
+  ]);
+  const other = top.filter(([, at]) => at > y(all));
+  const band: Box = {
+    x: x(0),
+    y: 43,
+    w: Math.max(8, (wait / day) * chart.w),
+    h: 25,
+  };
+  const peakX = x(6);
+  const nightX = x(17);
+  const labels = [
+    { place: "peak", hour: peakX, n: all, what: "serving", top: y(all) + 75 },
+    {
+      place: "other",
+      // Center “other work” between the steps at 01:15 and 07:30.
+      hour: x(16.375),
+      n: all - low,
+      what: "other work",
+      top: y(all) + 37,
+    },
+    { place: "low", hour: nightX, n: low, what: "serving", top: y(0) - 24 },
+  ] as const;
+  const boxes = Object.fromEntries(
+    labels.map(({ place, top, hour }) => {
+      const w = place === "other" ? 74 : 54;
+      return [place, { x: hour - w / 2, y: top - 14, w, h: 36 }];
+    }),
+  );
+  // Interrupt the playhead at the chart labels, including the time scale.
+  const current = x(seconds / 3600);
+  let start = chart.y;
+  let line = "M0 68V80";
+  for (const box of Object.values(boxes).sort((a, b) => a.y - b.y)) {
+    if (current < box.x - 6 || current > box.x + box.w + 6) continue;
+    if (start < box.y - 8) line += `M0 ${start}V${box.y - 8}`;
+    start = box.y + box.h + 8;
+  }
+  if (start < y(0)) line += `M0 ${start}V${y(0)}`;
+  return (
+    <>
+      <Tickets {...{ width, state }} />
+      <g transform={`translate(0 ${extra})`}>
+        {" "}
+        <Screen
+          box={{ x: 0, y: 0, w: width, h: height - extra }}
+          title="DeepSeek machines"
+          note="27–28 Feb · UTC+8"
+        />
+        <Bar box={band} second>
+          {wait === day && (
+            <text x={band.x + 12} y={band.y + 17}>
+              24-hour window
             </text>
           )}
-        </>
-      ) : (
-        wait === 0 && (
-          <text className="aside" x={allowed.x + 18} y={allowed.y + 17}>
-            right away
+        </Bar>
+        {wait === 0 && (
+          <text className="aside" x={band.x + 18} y={band.y + 17}>
+            Due at noon
           </text>
-        )
-      )}
-      <text className="tally" x={16} y={tickets.y + 82}>
-        {later ? "$20" : "$40"}
-      </text>
-      <text className="aside" x={54} y={tickets.y + 82}>
-        for 10,000 tickets
-      </text>
-      <Spot box={focus && spots[focus]} />
+        )}
+        <Ruler
+          box={chart}
+          marks={["12:00", "18:00", "00:00", "06:00", "12:00"].map((t, i) => [
+            i / 4,
+            t,
+          ])}
+        />
+        <Levels
+          box={chart}
+          marks={[0, 100, 200, all].map((n) => [n / all, String(n)])}
+        />
+        <path
+          data-kind="used"
+          d={`${pathOf([[x(0), y(0)], ...top, [x(day), y(0)]])}Z`}
+          fill="#57554d"
+        />
+        <path
+          data-kind="other"
+          d={`${pathOf([[other[0]![0], y(all)], ...other, [other.at(-1)![0], y(all)]])}Z`}
+          fill="var(--pieces-follow)"
+        />
+        <path d={pathOf(top)} fill="none" stroke="#d8d3c5" strokeWidth={2} />
+        {later && (
+          <g transform={`translate(${current} 0)`}>
+            <path
+              d={line}
+              stroke="var(--pieces-second)"
+              strokeWidth={2}
+              strokeDasharray="4 4"
+            />
+            <circle
+              cy={68}
+              r={5}
+              fill="var(--pieces-page)"
+              stroke="var(--pieces-code)"
+              strokeWidth={2}
+            />
+          </g>
+        )}
+        {labels.map(({ place, hour, n, what, top }) => (
+          <g
+            key={place}
+            textAnchor="middle"
+            fill={
+              place === "other" ? "var(--pieces-ink)" : "var(--pieces-page)"
+            }
+          >
+            <text
+              className="tally"
+              x={hour}
+              y={top}
+              style={{ fill: "inherit" }}
+            >
+              {n}
+            </text>
+            <text
+              className="aside"
+              x={hour}
+              y={top + 16}
+              style={{ fill: "inherit" }}
+            >
+              {what}
+            </text>
+          </g>
+        ))}
+        <Spots focus={focus} boxes={boxes} />
+      </g>
     </>
   );
 }
 
-/** A day at a provider: when its machines are free, and what waiting saves. */
 export function Idle() {
   const { choose, ...live } = useDay();
   return (
     <Stage<Place, State, Layout>
-      label="How many of DeepSeek's 278 machines answered requests, from noon to noon. All of them until midnight, and only 68 from 3:30 to 6:30. Below, on the same clock, is the time that the tickets can wait, and what they cost"
+      label={`In this example the synchronous calls finish after two, four and six seconds. The batch returns an ID after one second and can deliver the answers overnight. At noon all 278 DeepSeek machines served requests. At 3:30 a.m. only 68 did. DeepSeek used 210 for other work. ${live.state.later ? "A job with a 24-hour window could wait until then." : "A job due at noon could not wait."}`}
       live={live}
       layouts={{ wide, narrow }}
       draw={(l) => <Day l={l} state={live.state} />}
     >
       <Choice
-        label="You need the answers"
+        label="A job arrives at noon. You need the answers"
         value={live.state.later ? "later" : "now"}
         options={[
           { value: "now", label: "Right away" },

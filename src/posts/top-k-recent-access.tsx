@@ -1,6 +1,6 @@
 import { Button } from "~/pieces";
 import { Screen } from "~/pieces/screen";
-import { Spot, Stage, useServer, type Box, type Live } from "~/pieces/server";
+import { Spots, Stage, useServer, type Box, type Live } from "~/pieces/server";
 
 const keys = ["theme", "language", "timezone", "currency", "avatar"] as const;
 type Key = (typeof keys)[number];
@@ -153,7 +153,8 @@ function useReads() {
       set(result(before, rank(now.current.reads, to)));
     });
   const wait = () => {
-    const early = now.current.until < evening;
+    // Follow those four dots only during the first six hours.
+    const early = now.current.until === start;
     return pass(
       6,
       early ? 4200 : 3000,
@@ -173,7 +174,10 @@ function useReads() {
     pass(
       0.5,
       600,
-      { reads: [...now.current.reads, { key, at: now.current.until + 0.5 }] },
+      {
+        focus: null,
+        reads: [...now.current.reads, { key, at: now.current.until + 0.5 }],
+      },
       (_, after) => ({ focus: "counts", says: read(key, after) }),
     );
   const again = () => {
@@ -222,10 +226,17 @@ function clock(hours: number) {
   return `${days[d % 7]} ${String(h).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-function Reads({ l, state }: { l: Layout; state: State }) {
+function Reads({
+  l,
+  state,
+  ranking,
+}: {
+  l: Layout;
+  state: State;
+  ranking: Ranking;
+}) {
   const { reads, now, asked, focus } = state;
   const { frame, dot, letter } = l;
-  const ranking = rank(reads, now);
   const answer = asked ? answerOf(ranking) : [];
   const answered = asked ? answer.join(", ") || "[]" : "";
   const hour = (frame.w - dot - 4) / day;
@@ -369,7 +380,7 @@ function Reads({ l, state }: { l: Layout; state: State }) {
           </g>
         );
       })}
-      <Spot box={focus && spots[focus]} />
+      <Spots focus={focus} boxes={spots} />
     </>
   );
 }
@@ -377,12 +388,21 @@ function Reads({ l, state }: { l: Layout; state: State }) {
 /** The reads of five keys, and the three keys with the most in the last day. */
 export function Busiest() {
   const { wait, readOne, ...live } = useReads();
+  const { reads, now, asked } = live.state;
+  const ranking = rank(reads, now);
+  const counts = ranking.map(({ key, count }) => key + " " + count).join(", ");
+  const answer = answerOf(ranking);
+  const result = !asked
+    ? ""
+    : answer.length
+      ? " The query returns " + answer.join(", ") + "."
+      : " The answer is empty.";
   return (
     <Stage<Place, State, Layout>
-      label="Every read of five keys as a dot at its time. Those of the last 24 hours count: theme 18, language 12, timezone 7, currency 4, avatar 1. The busiest three are the answer, but four reads of timezone are almost too old"
+      label={`Each dot is a read. Reads in the last 24 hours ending ${clock(now)}. ${counts}.${result}`}
       live={live}
       layouts={{ wide, narrow }}
-      draw={(l) => <Reads l={l} state={live.state} />}
+      draw={(l) => <Reads l={l} state={live.state} ranking={ranking} />}
     >
       <Button onClick={() => void wait()}>Wait 6 hours</Button>
       <Button kind="other" onClick={() => void readOne("timezone")}>
