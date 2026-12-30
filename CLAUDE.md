@@ -81,11 +81,35 @@ A drawing replaces the paragraph that would describe it. Never invent
 experience, numbers or opinions for the author, and link the source of a fact that
 readers may want to check.
 
-Use `$write-clearly` when drafting or revising article prose, and load
-`$descriptive-technical-writing` for technical explanations. That skill owns the
-descriptive heading, mechanism, terminology, sourcing, and table-of-contents
-review guidance. Preserve the genre of narrative posts and the existing rules
-for article titles and UI labels.
+Use `$write` when drafting or revising article prose. For technical
+explanations, write descriptively: concrete, accurate language and recognizable
+terminology. First person, personal examples, and reasoned judgments remain
+welcome. Apply the rules below to explanatory prose and section headings.
+Preserve the genre of narrative posts and the existing rules for article titles
+and UI labels.
+
+- Name the concept, mechanism, or concrete tradeoff in a section heading. Prefer
+  established terms that readers can recognize and search for. Plain phrases such
+  as “Paying for faster reads” work when they describe an actual cost.
+- Explain what the system does, how it works, and the conditions or costs that
+  matter. Keep terminology consistent across the explanation and its examples.
+- Use instructional headings when a section gives actual steps to perform a
+  task. Avoid vague journey language in sections that explain a concept.
+- Link technical definitions where a source helps readers verify the explanation
+  or explore further. Prefer primary documentation for the version discussed and
+  immutable commit permalinks for code references. Link the first substantive
+  mention rather than every occurrence.
+
+Examples for explanatory sections:
+
+| Prefer                 | Replace              |
+| ---------------------- | -------------------- |
+| Table scans            | Start with a scan    |
+| Index and page routing | Follow the tree      |
+| Secondary indexes      | Index another column |
+
+When a post has several sections, read its headings as a list before finishing.
+Readers should be able to predict each section's subject without reading its body.
 
 ## Canonical color system
 
